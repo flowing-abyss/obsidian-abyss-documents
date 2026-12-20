@@ -90,9 +90,10 @@ interface MutableAnnotationStorage {
   [Symbol.iterator](): IterableIterator<[string, unknown]>;
   addEditor: ReturnType<typeof vi.fn<(type: number, id?: string) => void>>;
   editorSnapshot(id: string): Record<string, unknown> | null;
+  importEditor(id: string, mode: number, changed?: boolean): void;
   isModified(): boolean;
   mutateEditor(id: string, value: Record<string, unknown>): void;
-  onAnnotationEditor: ((type: number | null) => void) | null;
+  onAnnotationEditor: ((type: number | string | null) => void) | null;
   onResetModified: (() => void) | null;
   onSetModified: (() => void) | null;
   resetModified: ReturnType<typeof vi.fn<() => void>>;
@@ -119,6 +120,16 @@ function storage(): MutableAnnotationStorage {
     editorSnapshot: (id) => {
       const editor = entries.get(id);
       return typeof editor === 'object' && editor !== null ? { ...editor } : null;
+    },
+    importEditor: (id, mode, changed = false) => {
+      const editor = selectedEditor(id, mode);
+      entries.set(`runtime-${id}`, {
+        ...editor,
+        annotationElementId: id,
+        hasBeenModified: changed,
+      });
+      markModified();
+      value.onAnnotationEditor?.(editor.editorType);
     },
     isModified: () => modified,
     mutateEditor: (id, patch) => {
@@ -3074,7 +3085,7 @@ describe('PdfAnnotationEditor lifecycle', () => {
     });
     current.commentBridge.focusAnnotation.mockImplementation(async () => {
       expect(toolbar.hidden).toBe(true);
-      expect(toolbar.style.getPropertyValue('display')).toBe('none');
+      expect(toolbar.style.getPropertyValue('display')).toBe('flex');
       return true;
     });
 
@@ -3087,7 +3098,7 @@ describe('PdfAnnotationEditor lifecycle', () => {
     secondToolbar.setCssProps({ display: 'grid' });
     await vi.waitFor(() => {
       expect(secondToolbar.hidden).toBe(true);
-      expect(secondToolbar.style.getPropertyValue('display')).toBe('none');
+      expect(secondToolbar.style.getPropertyValue('display')).toBe('grid');
     });
 
     current.editor.detachFromDocument();
@@ -4933,16 +4944,16 @@ describe('PdfAnnotationEditor lifecycle', () => {
       get: getMode,
       set(request: { readonly editId?: string; readonly mode: number }) {
         if (request.editId === 'imported-highlight') {
-          current.annotationStorage.addEditor(9, request.editId);
+          current.annotationStorage.importEditor(request.editId, 9);
         }
         setMode(request);
       },
     });
     uiManager.updateParams.mockImplementation(() => {
-      current.annotationStorage.mutateEditor('imported-highlight', { color: '#64d8cb' });
+      current.annotationStorage.mutateEditor('runtime-imported-highlight', { color: '#64d8cb' });
     });
     current.saveDocument.mockImplementation(async () => {
-      const snapshot = current.annotationStorage.editorSnapshot('imported-highlight');
+      const snapshot = current.annotationStorage.editorSnapshot('runtime-imported-highlight');
       current.annotationStorage.resetModified();
       return new TextEncoder().encode(JSON.stringify(snapshot));
     });
@@ -4969,6 +4980,76 @@ describe('PdfAnnotationEditor lifecycle', () => {
     expect(JSON.parse(new TextDecoder().decode(saved))).toMatchObject({ color: '#64d8cb' });
   });
 
+  it.each([
+    ['384R', 'highlight', 9],
+    ['386R', 'highlight', 9],
+    ['389R', 'ink', 15],
+  ] as const)(
+    'opens %s without marking any of its persisted neighbors dirty',
+    async (id, type, mode) => {
+      const current = fixture({ dispatchModeChanges: false });
+      const dirty = vi.fn();
+      const mutations = vi.fn();
+      current.editor.onDirty(dirty);
+      current.editor.onMutation(mutations);
+      current.editor.setAnnotationProjection([
+        { annotation: createdAnnotation('', { id, type }), stableId: id },
+      ]);
+      current.eventBus.dispatch('annotationeditoruimanager', {
+        source: current.viewer,
+        uiManager: manager(selectedEditor(id, mode)),
+      });
+      const activation = current.editor.focusAnnotation(id, { kind: 'sidebar' });
+      await vi.waitFor(() => {
+        expect(current.viewer.currentMode).toBe(mode);
+      });
+      current.annotationStorage.importEditor('384R', 9);
+      current.annotationStorage.importEditor('386R', 9);
+      current.annotationStorage.importEditor('389R', 15);
+      current.eventBus.dispatch('annotationeditormodechanged', { source: current.viewer, mode });
+      await expect(activation).resolves.toBe('editable');
+      expect(dirty).not.toHaveBeenCalled();
+      expect(mutations).not.toHaveBeenCalled();
+      expect(current.annotationStorage.isModified()).toBe(false);
+      current.annotationStorage.mutateEditor(`runtime-${id}`, { color: '#64d8cb' });
+      expect(dirty).toHaveBeenCalledExactlyOnceWith(true);
+      current.editor.destroy();
+    },
+  );
+
+  it.each(['field', 'stored edit', 'new editor', 'changed editor', 'runtime ID collision'])(
+    'retains a genuine %s between imported editors during activation',
+    async (change) => {
+      const current = fixture({ dispatchModeChanges: false });
+      const dirty = vi.fn();
+      current.editor.onDirty(dirty);
+      current.editor.setAnnotationProjection([
+        { annotation: createdAnnotation('', { id: '384R' }), stableId: '384R' },
+      ]);
+      current.eventBus.dispatch('annotationeditoruimanager', {
+        source: current.viewer,
+        uiManager: manager(selectedEditor('384R', 9)),
+      });
+      const activation = current.editor.focusAnnotation('384R', { kind: 'sidebar' });
+      await vi.waitFor(() => {
+        expect(current.viewer.currentMode).toBe(9);
+      });
+      if (change === 'runtime ID collision') current.annotationStorage.addEditor(9, '384R');
+      else current.annotationStorage.importEditor('384R', 9);
+      if (change === 'field') current.annotationStorage.setValue('field', { value: 'edited' });
+      if (change === 'stored edit')
+        current.annotationStorage.mutateEditor('runtime-384R', { color: '#64d8cb' });
+      if (change === 'new editor') current.annotationStorage.addEditor(9, 'new-editor');
+      if (change === 'changed editor') current.annotationStorage.importEditor('385R', 9, true);
+      current.annotationStorage.importEditor('386R', 9);
+      current.eventBus.dispatch('annotationeditormodechanged', { source: current.viewer, mode: 9 });
+      await expect(activation).resolves.toBe('editable');
+      expect(dirty).toHaveBeenCalledExactlyOnceWith(true);
+      expect(current.annotationStorage.isModified()).toBe(true);
+      current.editor.destroy();
+    },
+  );
+
   it('never clears a genuine dirty baseline while materializing an imported editor', async () => {
     const current = fixture();
     const projected = createdAnnotation('', { id: 'imported-highlight' });
@@ -4992,7 +5073,7 @@ describe('PdfAnnotationEditor lifecycle', () => {
       get: getMode,
       set(request: { readonly editId?: string; readonly mode: number }) {
         if (request.editId === 'imported-highlight') {
-          current.annotationStorage.addEditor(9, request.editId);
+          current.annotationStorage.importEditor(request.editId, 9);
         }
         setMode(request);
       },
@@ -5006,7 +5087,7 @@ describe('PdfAnnotationEditor lifecycle', () => {
     expect(current.annotationStorage.isModified()).toBe(true);
   });
 
-  it('owns only the target callbacks after asynchronous PDF.js editor materialization', async () => {
+  it('keeps a genuine storage mutation during asynchronous PDF.js editor materialization', async () => {
     const current = fixture();
     const projected = createdAnnotation('', { id: 'deferred-highlight' });
     const selected = selectedEditor('deferred-highlight', 9);
@@ -5037,7 +5118,7 @@ describe('PdfAnnotationEditor lifecycle', () => {
         setterStarted.resolve();
         materialization = rendering.promise.then(() => {
           if (request.editId !== undefined)
-            current.annotationStorage.addEditor(request.mode, request.editId);
+            current.annotationStorage.importEditor(request.editId, request.mode);
           setMode(request);
         });
       },

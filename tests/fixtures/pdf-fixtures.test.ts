@@ -88,6 +88,7 @@ async function saveWithNativePdfjsEditors(
     null,
     null,
     true,
+    false,
   );
   const page = await pdf.getPage(1);
   const drawLayer = new DrawLayer({ pageIndex: 0 });
@@ -203,6 +204,7 @@ async function createNativeSelectionHighlight(
     null,
     null,
     true,
+    false,
   );
   const page = await pdf.getPage(1);
   const viewport = page.getViewport({ scale: 1 });
@@ -387,6 +389,7 @@ async function editExistingNativeComment(
     null,
     null,
     true,
+    false,
   );
   const page = await pdf.getPage(1);
   const viewport = page.getViewport({ scale: 1 });
@@ -970,8 +973,15 @@ describe('native PDF.js annotation save qualification', () => {
       expected: {
         annotationType: 15,
         color: [180, 30, 80],
-        inkLists: [[157.5, 495.0000305175781, 197.5, 520, 237.5, 485.0000305175781]],
-        rect: [153.7499931157, 491.2500301301, 221.2499890924, 506.2500143498],
+        // The native copy is translated on paste. Preserve both stroke segments
+        // (+40, +25), (+40, -35) and the bounding box used by PDF.js 6.5.
+        inkLists: [
+          [
+            177.5, 476.46319580078125, 217.5, 501.46319580078125, 257.5000305175781,
+            466.46319580078125,
+          ],
+        ],
+        rect: [173.7500056028, 462.7132093906, 261.2500140667, 496.2500145435],
       },
     },
   ])(

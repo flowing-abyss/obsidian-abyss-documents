@@ -184,12 +184,15 @@ interface PdfNativeEditorReference {
   getData?(): { readonly id?: string | undefined };
   getNonHCMColor?(): ArrayLike<number> | null;
   readonly mode?: number | undefined;
+  readonly hasBeenModified?: boolean;
   readonly uid?: string | undefined;
 }
 
+type StorageEditorType = number | string | null;
+
 interface MutableAnnotationStorage {
   [Symbol.iterator]?(): IterableIterator<[string, unknown]>;
-  onAnnotationEditor: ((type: number | null) => void) | null;
+  onAnnotationEditor: ((type: StorageEditorType) => void) | null;
   onResetModified: (() => void) | null;
   onSetModified: (() => void) | null;
   resetModified(): void;
@@ -201,6 +204,7 @@ interface PdfAnnotationEditorDependencies {
   readonly annotationEditorType: AnnotationEditorTypeConstants;
   readonly eventBus: PdfAnnotationEventBus;
   readonly onAnnotationSelectionClear?: () => void;
+  readonly onModeTransition?: (entering: boolean) => void;
   readonly pdf: PDFDocumentProxy;
   readonly commentBridge: Pick<
     PdfCommentBridge,
@@ -232,10 +236,10 @@ interface PdfAnnotationEditorDependencies {
 
 interface CallbackOwnership {
   readonly restoreCommands: () => void;
-  readonly ownedEditor: (type: number | null) => void;
+  readonly ownedEditor: (type: StorageEditorType) => void;
   readonly ownedReset: () => void;
   readonly ownedSet: () => void;
-  readonly previousEditor: ((type: number | null) => void) | null;
+  readonly previousEditor: ((type: StorageEditorType) => void) | null;
   readonly previousReset: (() => void) | null;
   readonly previousSet: (() => void) | null;
 }
@@ -250,11 +254,9 @@ interface PendingModeChange {
 
 interface ActivationMaterialization {
   readonly activation: AnnotationActivation;
-  readonly baselineEditors: ReadonlySet<object>;
-  editorConsumed: boolean;
-  readonly mode: number;
+  readonly seenEditors: Set<object>;
+  pendingEditorMode: number | null;
   resetInProgress: boolean;
-  setConsumed: boolean;
 }
 
 interface PendingAnnotationFocus {
@@ -318,7 +320,7 @@ interface ContextualEditSession {
   readonly onEditorsRendered: (event: unknown) => void;
   phase: 'awaiting-selection' | 'selected' | 'closing';
   readonly restoreUid: string | null;
-  readonly suppressedToolbars: Map<HTMLElement, SuppressedNativeToolbar>;
+  readonly suppressedToolbars: Map<HTMLElement, HTMLElement['hidden']>;
   toolbarObserver: MutationObserver | null;
 }
 
@@ -330,12 +332,6 @@ interface ContextualActivationFailureOwner {
   interrupt: ((cause: Error) => void) | null;
   readonly removeActivationAbort: () => void;
   readonly session: ContextualEditSession;
-}
-
-interface SuppressedNativeToolbar {
-  readonly display: string;
-  readonly hidden: HTMLElement['hidden'];
-  readonly priority: string;
 }
 
 interface AnnotationActivation {
@@ -1996,10 +1992,10 @@ export class PdfAnnotationEditor {
     transaction: PendingSelectionTransaction,
     reservation: SelectionHighlightReservation,
   ): Promise<DocumentAnnotation> {
-    // PDF.js 6.4.299 snapshots the live DOM selection inside this call before
+    // PDF.js 6.5.438 snapshots the live DOM selection inside this call before
     // its asynchronous mode switch. Keep it before the first await so a view
     // transition cannot invalidate the selection geometry.
-    // Source: https://github.com/mozilla/pdf.js/blob/v6.4.299/src/display/editor/tools.js
+    // Source: https://github.com/mozilla/pdf.js/blob/v6.5.438/src/display/editor/tools.js
     manager.highlightSelection('abyss-selection');
     await this.enterCapturedSelectionMode(transaction);
     return waitWithSignal(reservation.created, transaction.controller.signal);
@@ -2154,7 +2150,7 @@ export class PdfAnnotationEditor {
     if (wait.signal?.aborted === true) throw abortReason(wait.signal);
     if (this.dependencies.viewer.annotationEditorMode === mode) return;
     this.cancelPendingModeChange('The PDF annotation tool change was superseded.');
-    const materialization = this.beginActivationMaterialization(mode, options);
+    const materialization = this.beginActivationMaterialization(options);
     await new Promise<void>((resolve, reject) => {
       let timeoutId: number | null =
         wait.signal === undefined
@@ -2185,7 +2181,7 @@ export class PdfAnnotationEditor {
         clearTimeout();
         removeAbort();
         const pending = this.pendingModeChange;
-        if (pending !== null && pending.listener === listener) this.pendingModeChange = null;
+        if (pending?.listener === listener) this.pendingModeChange = null;
         resolve();
       };
       const onAbort = (): void => {
@@ -2220,7 +2216,7 @@ export class PdfAnnotationEditor {
   }
 
   private requestNativeMode(mode: number, options: PdfAnnotationModeOptions): void {
-    this.dependencies.viewer.annotationEditorMode = {
+    this.setNativeMode({
       mode,
       ...(options.isFromKeyboard === undefined ? {} : { isFromKeyboard: options.isFromKeyboard }),
       ...(options.editId === undefined
@@ -2229,11 +2225,10 @@ export class PdfAnnotationEditor {
             editComment: options.editComment === true,
             editId: options.editId,
           }),
-    };
+    });
   }
 
   private beginActivationMaterialization(
-    mode: number,
     options: PdfAnnotationModeOptions,
   ): ActivationMaterialization | null {
     const activation = this.activeActivation;
@@ -2241,11 +2236,9 @@ export class PdfAnnotationEditor {
     if (options.editId !== this.nativeEditorUid(activation.id)) return null;
     const materialization: ActivationMaterialization = {
       activation,
-      baselineEditors: new Set(this.nativeStorageEditors()),
-      editorConsumed: false,
-      mode,
+      seenEditors: new Set(this.nativeStorageEditors()),
+      pendingEditorMode: null,
       resetInProgress: false,
-      setConsumed: false,
     };
     this.activationMaterialization = materialization;
     return materialization;
@@ -2266,16 +2259,17 @@ export class PdfAnnotationEditor {
     materialization: ActivationMaterialization,
     type: number | null | undefined,
   ): boolean {
-    if (materialization.editorConsumed || type !== materialization.mode) return false;
-    if (this.materializedActivationEditor(materialization) === null) return false;
-    materialization.editorConsumed = true;
-    return true;
+    // PDF.js calls onSetModified only for clean storage, then onAnnotationEditor
+    // for every editor. An already dirty document only gets the latter callback.
+    const mode = materialization.pendingEditorMode ?? this.takeMaterializedMode(materialization);
+    materialization.pendingEditorMode = null;
+    return mode !== null && type === mode;
   }
 
   private consumeMaterializedSet(materialization: ActivationMaterialization): boolean {
-    if (materialization.setConsumed || materialization.editorConsumed) return false;
-    if (this.materializedActivationEditor(materialization) === null) return false;
-    materialization.setConsumed = true;
+    const mode = this.takeMaterializedMode(materialization);
+    if (mode === null) return false;
+    materialization.pendingEditorMode = mode;
     materialization.resetInProgress = true;
     try {
       this.storage.resetModified();
@@ -2285,15 +2279,18 @@ export class PdfAnnotationEditor {
     return true;
   }
 
-  private materializedActivationEditor(
-    materialization: ActivationMaterialization,
-  ): PdfNativeEditorReference | null {
-    for (const editor of this.nativeStorageEditors()) {
-      if (materialization.baselineEditors.has(editor)) continue;
-      if (editor.mode !== materialization.mode) continue;
-      if (nativeEditorAnnotationId(editor) === materialization.activation.id) return editor;
-    }
-    return null;
+  private takeMaterializedMode(materialization: ActivationMaterialization): number | null {
+    const added = this.nativeStorageEditors().filter(
+      (editor) => !materialization.seenEditors.has(editor),
+    );
+    for (const editor of added) materialization.seenEditors.add(editor);
+    const editor = added[0];
+    if (added.length !== 1 || editor?.mode === undefined) return null;
+    // PDF.js enables neighboring persisted annotations too. New editors have
+    // no annotationElementId and must always propagate their first change.
+    if (this.editableKindForMode(editor.mode) === null || !isUnchangedImportedEditor(editor))
+      return null;
+    return editor.mode;
   }
 
   private nativeStorageEditors(): PdfNativeEditorReference[] {
@@ -2303,12 +2300,7 @@ export class PdfAnnotationEditor {
     try {
       for (const [, value] of iterator.call(this.storage)) {
         const candidate = record(value) as PdfNativeEditorReference | null;
-        if (
-          candidate !== null &&
-          typeof candidate.mode === 'number' &&
-          nativeEditorAnnotationId(candidate) !== undefined
-        )
-          editors.push(candidate);
+        if (typeof candidate?.mode === 'number') editors.push(candidate);
       }
     } catch {
       return [];
@@ -2895,8 +2887,16 @@ export class PdfAnnotationEditor {
     );
     if (request === null || !this.isCurrentNativeModeRequest(request, manager)) return;
     if (this.enterCurrentNativeTextEditor(request, manager)) return;
-    this.dependencies.viewer.annotationEditorMode = request;
+    this.setNativeMode(request);
   };
+
+  private setNativeMode(request: PdfAnnotationModeRequest): void {
+    const { viewer, annotationEditorType, onModeTransition } = this.dependencies;
+    const entering = request.mode !== annotationEditorType.NONE;
+    if ((viewer.annotationEditorMode === annotationEditorType.NONE) === entering)
+      onModeTransition?.(entering);
+    viewer.annotationEditorMode = request;
+  }
 
   private enterCurrentNativeTextEditor(
     request: PdfAnnotationModeRequest,
@@ -3141,14 +3141,10 @@ export class PdfAnnotationEditor {
       const selector = root === anchor ? '.editToolbar' : '.selectedEditor .editToolbar';
       for (const toolbar of Array.from(root.querySelectorAll<HTMLElement>(selector))) {
         if (!session.suppressedToolbars.has(toolbar)) {
-          session.suppressedToolbars.set(toolbar, {
-            display: toolbar.style.getPropertyValue('display'),
-            hidden: toolbar.hidden,
-            priority: toolbar.style.getPropertyPriority('display'),
-          });
+          session.suppressedToolbars.set(toolbar, toolbar.hidden);
         }
+        // The scoped reader stylesheet overrides PDF.js inline display rules.
         toolbar.hidden = true;
-        toolbar.setCssProps({ display: 'none' });
       }
     };
     suppress();
@@ -3261,11 +3257,7 @@ export class PdfAnnotationEditor {
     session.finishClosePaint?.();
     session.toolbarObserver?.disconnect();
     session.toolbarObserver = null;
-    for (const [toolbar, state] of session.suppressedToolbars) {
-      toolbar.hidden = state.hidden;
-      if (state.display.length === 0) toolbar.style.removeProperty('display');
-      else toolbar.style.setProperty('display', state.display, state.priority);
-    }
+    for (const [toolbar, hidden] of session.suppressedToolbars) toolbar.hidden = hidden;
     session.suppressedToolbars.clear();
     if (session.guarded) {
       this.dependencies.eventBus.off('editorsrendered', session.onEditorsRendered);
@@ -3391,8 +3383,9 @@ export class PdfAnnotationEditor {
     const previousEditor = this.storage.onAnnotationEditor;
     const previousSet = this.storage.onSetModified;
     const previousReset = this.storage.onResetModified;
-    const ownedEditor = (type: number | null): void => {
-      previousEditor?.(type);
+    const ownedEditor = (nativeType: StorageEditorType): void => {
+      previousEditor?.(nativeType);
+      const type = typeof nativeType === 'string' ? this.storageEditorMode(nativeType) : nativeType;
       if (this.consumeActivationMaterializationCallback('editor', type)) return;
       this.emitMutation();
       for (const listener of [...this.editorAddedListeners]) listener(type);
@@ -3420,6 +3413,11 @@ export class PdfAnnotationEditor {
     this.storage.onAnnotationEditor = ownedEditor;
     this.storage.onSetModified = ownedSet;
     this.storage.onResetModified = ownedReset;
+  }
+
+  private storageEditorMode(type: string): number | null {
+    if (type === 'highlight' || type === 'ink' || type === 'freetext') return this.modeFor(type);
+    return null;
   }
 
   private restoreCallbacks(): void {
@@ -3766,6 +3764,16 @@ class SelectionHighlightOwnership {
       candidate = editor;
     }
     return candidate;
+  }
+}
+
+function isUnchangedImportedEditor(editor: PdfNativeEditorReference): boolean {
+  if ((editor.annotationElementId?.trim().length ?? 0) === 0) return false;
+  try {
+    // This PDF.js getter may serialize the editor. If that fails, keep the edit.
+    return editor.hasBeenModified === false;
+  } catch {
+    return false;
   }
 }
 

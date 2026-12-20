@@ -12,7 +12,7 @@ import {
   readPdfElectronVersion,
 } from './pdf-runtime-compatibility.js';
 
-const PDFJS_VERSION = '6.4.299';
+const PDFJS_VERSION = '6.5.438';
 const PDF_EDITOR_DOCUMENT_METRICS = {
   '--freetext-padding': '2px',
   '--outline-width': '2px',

@@ -184,7 +184,7 @@ describe('SearchPanel', () => {
     expect(preview?.textContent).toBe('Before NeedLe and NEEDLE <script>alert(1)</script> after');
     expect(preview?.querySelector('script')).toBeNull();
     expect(row?.getAttribute('aria-label')).toBe(
-      'Page 5: Before NeedLe and NEEDLE <script>alert(1)</script> after',
+      'Page 5, Before NeedLe and NEEDLE <script>alert(1)</script> after',
     );
   });
 
@@ -232,6 +232,27 @@ describe('SearchPanel', () => {
     expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(25);
     panel.root.querySelector<HTMLButtonElement>('[data-action="show-previous-results"]')?.click();
     expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(50);
+  });
+
+  it('preserves the visible group and focused result as more matches arrive', () => {
+    const host = document.body.createDiv();
+    try {
+      const panel = new SearchPanel(host, callbacks());
+      enterQuery(panel, 'many');
+      const partial = results('many', 75, false);
+      panel.setResults(partial);
+      panel.root.querySelector<HTMLButtonElement>('[data-action="show-next-results"]')?.click();
+      const focused = panel.root.querySelector<HTMLButtonElement>('[data-search-result="hit-51"]');
+      if (focused === null) throw new Error('Second group missing');
+      focused.focus();
+      panel.setResults({ ...partial, hits: [...partial.hits, hit(75)], complete: true });
+      expect(panel.root.querySelector('[data-search-result="hit-75"]')).not.toBeNull();
+      expect(focused.isConnected).toBe(true);
+      expect(document.activeElement).toBe(focused);
+      expect(panel.root.querySelector('[data-search-count]')?.textContent).toBe('76 results');
+    } finally {
+      host.remove();
+    }
   });
 
   it('keeps the selected snippet, PDF occurrence direction, and page target synchronized', () => {

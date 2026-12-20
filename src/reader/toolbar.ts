@@ -6,11 +6,7 @@ import {
   type ReadingProfileId,
 } from '../document-core/reading.js';
 import { createIconButton } from './icon-button.js';
-import {
-  bindMenuTriggerKeyboardToggle,
-  ReaderMenu,
-  shouldRestoreMenuTriggerFocus,
-} from './menu-focus.js';
+import { bindMenuTriggerEvents, ReaderMenu, shouldRestoreMenuTriggerFocus } from './menu-focus.js';
 
 export type ReaderToolbarIntent =
   | { readonly type: 'toggle-sidebar' }
@@ -83,8 +79,13 @@ export class LongPressMenuGesture {
     this.startX = event.clientX;
     this.startY = event.clientY;
     this.clearClickSuppression();
-    if (typeof this.trigger.setPointerCapture === 'function')
-      this.trigger.setPointerCapture(this.pointerId);
+    try {
+      if (typeof this.trigger.setPointerCapture === 'function')
+        this.trigger.setPointerCapture(this.pointerId);
+    } catch (cause) {
+      // Capture is optional if the pointer has already left the active set.
+      if (!(cause instanceof DOMException && cause.name === 'NotFoundError')) throw cause;
+    }
     this.timer = this.ownerWindow.setTimeout(() => {
       this.timer = null;
       if (this.pointerId === null) return;
@@ -300,7 +301,7 @@ export class ReaderToolbar {
 
   private bindMenuKeyboardToggle(): void {
     this.cleanups.push(
-      bindMenuTriggerKeyboardToggle(
+      bindMenuTriggerEvents(
         this.root,
         () => this.activeMenu?.trigger ?? null,
         () => {
@@ -341,12 +342,12 @@ export class ReaderToolbar {
     const split = parent.createDiv({
       cls: ['abyss-reader-split-control', 'abyss-reader-fit-control'],
       attr: {
-        'aria-label': 'Fit width — more fit options',
+        'aria-label': 'Fit width',
         'data-control-group': 'fit',
         role: 'group',
       },
     });
-    const fit = this.iconButton('fit', 'Fit width — more fit options', 'scan-line', split);
+    const fit = this.iconButton('fit', 'Fit width', 'scan-line', split);
     fit.addClass('abyss-reader-split-main');
     fit.setAttribute('aria-haspopup', 'menu');
     fit.setAttribute('aria-expanded', 'false');

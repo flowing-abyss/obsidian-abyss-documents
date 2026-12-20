@@ -69,7 +69,10 @@ describe('Community installer package smoke', () => {
       }
     });
     await cdpSession.send('Network.setBlockedURLs', {
-      urls: ['http', 'https', 'ws', 'wss', 'ftp'].map((protocol) => `${protocol}://*`),
+      urlPatterns: ['http', 'https', 'ws', 'wss', 'ftp'].map((protocol) => ({
+        urlPattern: `${protocol}://*:*/*`,
+        block: true,
+      })),
     });
 
     await browser.execute(() => {
@@ -230,10 +233,10 @@ describe('Community installer package smoke', () => {
       await app.workspace.openLinkText('Documents/text-12-pages.pdf', '', false);
     });
     await $('[data-abyss-document]').waitForDisplayed();
-    await expect($('[data-page-number="1"] canvas')).toExist();
+    await expect($('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)')).toExist();
 
     const runtime = await metrics();
-    expect(runtime.versions).toEqual({ pdfjs: '6.4.299', plugin: manifest.version });
+    expect(runtime.versions).toEqual({ pdfjs: '6.5.438', plugin: manifest.version });
     expect(runtime.counters.pdfRuntimeLoads).toBe(1);
     expect(runtime.counters.workerUrlsActive).toBe(1);
     const network = await browser.execute(() => {

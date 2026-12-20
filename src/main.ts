@@ -304,7 +304,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
   }
 
   private async loadPlugin(): Promise<void> {
-    this.register(installPdfEditorDocumentMetrics(document));
+    this.register(installPdfEditorDocumentMetrics(this.app.workspace.containerEl.ownerDocument));
     const store = new PluginDataStore(this);
     this.data = await store.load();
     this.reportMigrationDiagnostics(store.migrationResult.diagnostics);

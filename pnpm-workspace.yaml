@@ -5,8 +5,7 @@ catalog:
   typescript: ^6.0.3
 
 packageExtensions:
-  # Browsers 3 made proxy support optional. Retain HTTP(S)_PROXY behavior for
-  # Obsidian/ChromeDriver downloads when replacing Puppeteer's older downloader.
+  # Retain HTTP(S)_PROXY for browser downloads when proxy support is optional.
   '@puppeteer/browsers@3':
     dependencies:
       proxy-agent: ^8.0.2
@@ -15,52 +14,31 @@ minimumReleaseAge: 1440
 blockExoticSubdeps: true
 saveExact: true
 strictPeerDependencies: true
-peerDependencyRules:
-  # eslint-plugin-obsidianmd@0.4.2 pins its `obsidian` peer to the exact version that
-  # was current when it was published — it only reads `obsidian`'s stable, long-lived
-  # PluginManifest type shape, not runtime behavior, so a newer `obsidian` (which this
-  # template pins for reproducible API typings) is fine here.
-  allowedVersions:
-    'eslint-plugin-obsidianmd@0.4.2>obsidian': '1.14.4'
-
 overrides:
   # SonarJS inspects the parser's TypeFlags. TS 5 and TS 6 assign different bits,
   # so both must use the root compiler rather than a separately locked TS 5.
   'eslint-plugin-sonarjs>typescript': 'catalog:'
-  # Security patch for a transitive dep of mocha/wdio; drop-in bump everywhere it's
-  # pulled in.
-  serialize-javascript: '>=7.0.7'
   # brace-expansion's DoS fixes (GHSA-mh99-v99m-4gvg, GHSA-rgw5-rvv9-x895) were
   # backported to the 1.x line minimatch@3 (eslint's) still depends on, but `pnpm
   # update` keeps the locked 1.1.16 even though minimatch's ^1.1.7 allows the fix.
   # Scoped to minimatch@3 so the 2.x/5.x lines keep their own, already-patched ranges.
   'minimatch@3>brace-expansion': '^1.1.18'
-  # Browser downloads must use validated extraction instead of extract-zip
-  # (GHSA-7pqw-9j4j-h8q3, GHSA-jmr9-qjv8-65gv). Browsers 3 retains the APIs used by
-  # WDIO 9 and Puppeteer 24, which the Obsidian E2E service still requires.
-  '@wdio/utils>@puppeteer/browsers': '^3.2.0'
-  'puppeteer-core>@puppeteer/browsers': '^3.2.6'
-  # Appium pins 2.3.0; the same-major patch fixes compressed-body denial of service
-  # (GHSA-27r3-jxmh-p828). Express also needs its own compatible transitive update.
-  '@appium/base-driver>body-parser': '^2.4.0'
+  # Express allows body-parser versions before the compressed body fix.
   'express>body-parser': '^2.4.0'
-  # Puppeteer 24's chromium-bidi still needs Zod 3's ZodError.errors. Zod 4 removes
-  # it, so GHSA-mrhx-c7xc-m3w5 currently has no compatible fix in this dev-only path.
-  # get-uri 8 also retains basic-ftp 5: v6 changes PASV transfer-host defaults, and
-  # get-uri cannot opt into its prior behavior. GHSA-c475-qrg2-pj4r remains dev-only.
-  # @appium/base-driver pins morgan to exactly 1.11.0; 1.12 fixes log forging
-  # (GHSA-jxfw-x594-9x9m) with no API change. Drop once appium lifts the pin.
-  morgan: '^1.12.0'
 
-  # obsidian-test-mocks pins Moment 2.29.4; 2.31.0 fixes locale path traversal
-  # (GHSA-4p3w-j4w9-5jqw). Remove when the mock package lifts its pin.
-  'obsidian-test-mocks>moment': '^2.31.0'
-  # Android screenshot tooling pins sharp 0.35.4; patch its librsvg dependency
-  # (GHSA-wq5f-xc86-pv6w) without changing the sharp minor version.
-  'appium-uiautomator2-driver>sharp': '^0.35.5'
-  # @appium/support pins shell-quote 1.10.0; 1.12 includes the command injection
-  # fix (GHSA-pqg4-j6r4-53mv). Remove when Appium updates its pin.
-  '@appium/support>shell-quote': '^1.12.0'
+  # Appium 3 pins these below the patched releases. WDIO 10 still requires 3.x.
+  'appium>ws': '^8.23.0'
+  'appium>semver': '^7.8.6'
+  '@appium/support>semver': '^7.8.6'
+  'normalize-package-data@8>semver': '^7.8.6'
+  # The test runner and lint tools still request older glob/selector parsers.
+  # Limit overrides to these majors; minimatch 3 has a different API.
+  'glob@13': '^14.0.6'
+  'minimatch@9': '^11.0.8'
+  'minimatch@10': '^11.0.8'
+  'css-what@6': '^8.1.0'
+  # The mobile vault packager uses tar.create(), also supported by tar 8.
+  'wdio-obsidian-service>tar': '^8.0.2'
 
 allowBuilds:
   # webdriverio's Firefox/Edge driver managers — Obsidian is Electron/Chromium-only,

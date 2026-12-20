@@ -623,7 +623,7 @@ describe('AbyssDocumentsSettingTab', () => {
     controls.toggles.get('Debug logging')?.setValue(true);
 
     await vi.waitFor(() => {
-      expect(notice).toHaveBeenCalledWith('Could not save document settings: disk full', undefined);
+      expect(notice).toHaveBeenCalledWith('Could not save document settings. disk full', undefined);
     });
     expect(log).toHaveBeenCalledWith('[abyss-documents] Failed to save document settings', {
       cause,
@@ -698,7 +698,7 @@ describe('AbyssDocumentsSettingTab', () => {
 
     await vi.waitFor(() => {
       expect(notice).toHaveBeenCalledWith(
-        'Could not save document settings: storage offline',
+        'Could not save document settings. storage offline',
         undefined,
       );
     });

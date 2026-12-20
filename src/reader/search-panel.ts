@@ -24,6 +24,7 @@ export class SearchPanel {
   private results: SearchResultSet = { query: '', hits: [], complete: true };
   private windowStart = 0;
   private selectedIndex = -1;
+  private readonly visibleHits = new Map<number, { hit: SearchHit; item: HTMLLIElement }>();
 
   constructor(
     host: HTMLElement,
@@ -96,7 +97,7 @@ export class SearchPanel {
     this.results = results;
     this.selectedIndex = this.nextSelectedIndex(results, selectedId);
     if (this.selectedIndex < 0 && results.hits.length > 0) this.selectedIndex = 0;
-    this.windowStart = this.windowStartFor(this.selectedIndex, results.hits.length);
+    this.windowStart = this.windowStartFor(-1, results.hits.length);
     this.render();
   }
 
@@ -111,7 +112,6 @@ export class SearchPanel {
   }
 
   private render(): void {
-    this.list.replaceChildren();
     const hitCount = this.results.hits.length;
     if (this.input.value.length === 0) this.count.textContent = '';
     else if (this.results.complete)
@@ -119,27 +119,58 @@ export class SearchPanel {
     else this.count.textContent = `${hitCount}+ results`;
 
     const end = Math.min(hitCount, this.windowStart + RESULT_BATCH_SIZE);
-    if (this.windowStart > 0)
-      this.list.append(
-        this.windowButton(
-          'show-previous-results',
-          `Show previous ${Math.min(RESULT_BATCH_SIZE, this.windowStart)}`,
-          Math.max(0, this.windowStart - RESULT_BATCH_SIZE),
-        ),
-      );
-    const visible = this.results.hits.slice(this.windowStart, end);
-    for (const [offset, hit] of visible.entries())
-      this.list.append(this.resultItem(hit, this.windowStart + offset));
-    if (end < hitCount)
-      this.list.append(
-        this.windowButton(
-          'show-next-results',
-          `Show next ${Math.min(RESULT_BATCH_SIZE, hitCount - end)}`,
-          end,
-        ),
-      );
+    this.renderRows(end);
+    this.updatePagingButton('previous', this.windowStart);
+    this.updatePagingButton('next', hitCount - end);
     this.previous.disabled = hitCount === 0;
     this.next.disabled = hitCount === 0;
+  }
+
+  private renderRows(end: number): void {
+    // Preserve mounted buttons and focus when a search appends a batch.
+    for (const [index, row] of this.visibleHits) {
+      if (index >= this.windowStart && index < end && this.results.hits[index] === row.hit)
+        continue;
+      row.item.remove();
+      this.visibleHits.delete(index);
+    }
+    let before: Element | null =
+      this.list.querySelector('[data-action="show-next-results"]')?.parentElement ?? null;
+    for (let index = end - 1; index >= this.windowStart; index -= 1) {
+      const row = this.getResultRow(index);
+      if (row === null) continue;
+      if (row.parentElement === null) this.list.insertBefore(row, before);
+      before = row;
+    }
+  }
+
+  private getResultRow(index: number): HTMLLIElement | null {
+    const hit = this.results.hits[index];
+    if (hit === undefined) return null;
+    const existing = this.visibleHits.get(index);
+    if (existing === undefined) {
+      const item = this.resultItem(hit, index);
+      this.visibleHits.set(index, { hit, item });
+      return item;
+    }
+    const button = existing.item.firstElementChild;
+    if (index === this.selectedIndex) button?.setAttribute('aria-current', 'true');
+    else button?.removeAttribute('aria-current');
+    return existing.item;
+  }
+
+  private updatePagingButton(direction: 'next' | 'previous', remaining: number): void {
+    const action = `show-${direction}-results`;
+    const existing = this.list.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
+    if (remaining === 0) {
+      existing?.parentElement?.remove();
+      return;
+    }
+    const label = `Show ${direction} ${Math.min(RESULT_BATCH_SIZE, remaining)}`;
+    if (existing !== null) existing.textContent = label;
+    else if (direction === 'previous')
+      this.list.prepend(this.windowButton(action, label, -RESULT_BATCH_SIZE));
+    else this.list.append(this.windowButton(action, label, RESULT_BATCH_SIZE));
   }
 
   private resultItem(hit: SearchHit, index: number): HTMLLIElement {
@@ -150,7 +181,7 @@ export class SearchPanel {
     button.type = 'button';
     button.className = 'abyss-reader-search-result';
     button.dataset['searchResult'] = hit.id;
-    button.setAttribute('aria-label', `Page ${hit.pageIndex + 1}: ${hit.preview}`);
+    button.setAttribute('aria-label', `Page ${hit.pageIndex + 1}, ${hit.preview}`);
     if (index === this.selectedIndex) button.setAttribute('aria-current', 'true');
     const page = ownerWindow(this.root).createSpan();
     page.className = 'abyss-reader-search-page';
@@ -236,7 +267,7 @@ export class SearchPanel {
     );
   }
 
-  private windowButton(action: string, label: string, nextStart: number): HTMLLIElement {
+  private windowButton(action: string, label: string, offset: number): HTMLLIElement {
     const owner = ownerWindow(this.root);
     const item = owner.createEl('li');
     item.className = 'abyss-reader-search-result-item';
@@ -246,7 +277,7 @@ export class SearchPanel {
     button.dataset['action'] = action;
     button.textContent = label;
     button.addEventListener('click', () => {
-      this.windowStart = nextStart;
+      this.windowStart += offset;
       this.render();
     });
     item.append(button);
@@ -258,7 +289,6 @@ export class SearchPanel {
     button.type = 'button';
     button.className = 'clickable-icon abyss-reader-search-button';
     button.setAttribute('aria-label', label);
-    button.title = label;
     setIcon(button, icon);
     return button;
   }

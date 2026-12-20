@@ -218,7 +218,7 @@ describe('AnnotationsPanel', () => {
         (node) =>
           node === before ||
           node === beforeRow ||
-          (node.instanceOf(ownerWindow(root).Element) && node.contains(before)),
+          (node instanceof ownerWindow(root).Element && node.contains(before)),
       ),
       focusedRowId: root.doc.activeElement?.getAttribute('data-annotation-row-id'),
       rowId: after?.dataset['annotationRowId'],
@@ -542,6 +542,42 @@ describe('AnnotationsPanel', () => {
     expect(root.querySelector<HTMLElement>('[data-annotations-status]')?.hidden).toBe(true);
   });
 
+  it('settles loading when the verified list is still empty after deletion', () => {
+    vi.useFakeTimers();
+    const root = createDiv();
+    const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
+    try {
+      panel.setProjectedAnnotations([]);
+      panel.setLoading();
+      panel.setProjectedAnnotations([]);
+      vi.advanceTimersByTime(251);
+      expect(root.querySelector('[data-annotations-spinner]')).toBeNull();
+      expect(root.querySelector('[data-annotations-status]')?.textContent).toBe('No annotations');
+    } finally {
+      panel.destroy();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps keyboard focus on the same color when the chosen filter moves to the front', () => {
+    const root = createDiv();
+    root.doc.body.append(root);
+    const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
+    try {
+      panel.setAnnotations([annotation(0), annotation(1, { color: '#123456' })]);
+      const chip = root.querySelectorAll<HTMLButtonElement>('[data-annotation-color]')[1];
+      if (chip === undefined) throw new Error('Expected two color filters');
+      chip.focus();
+      chip.click();
+      const focused = root.doc.activeElement;
+      expect(focused?.getAttribute('data-annotation-color')).toBe(chip.dataset['annotationColor']);
+      expect(focused?.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      panel.destroy();
+      root.remove();
+    }
+  });
+
   it('delays the textless loading spinner for 250 ms and cancels it on resolution', () => {
     vi.useFakeTimers();
     const root = createDiv();
@@ -801,7 +837,9 @@ describe('AnnotationsPanel', () => {
     ) {
       const id = this.dataset['annotationId'] ?? this.dataset['annotationCardId'];
       const index = id === undefined ? -1 : Number(id.slice('annotation-'.length));
-      const height = index < 0 ? 0 : (heights[index % heights.length] ?? 0);
+      // The middle window must have a different mean from the first 48 rows.
+      const extra = index > 100 ? 8 : 0;
+      const height = index < 0 ? 0 : (heights[index % heights.length] ?? 0) + extra;
       return DOMRect.fromRect({ height });
     });
     const panel = new AnnotationsPanel(host, { onNavigate: vi.fn() });
@@ -1150,8 +1188,8 @@ describe('AnnotationsPanel', () => {
     const names = chips.map((chip) => chip.getAttribute('aria-label'));
     expect(new Set(names).size).toBe(4);
     expect(names).toEqual([
-      'Review — Blue, 1 annotation',
-      'Review — Green, 1 annotation',
+      'Review, Blue, 1 annotation',
+      'Review, Green, 1 annotation',
       'Color 1, 1 annotation',
       'Color 2, 1 annotation',
     ]);
@@ -1172,7 +1210,7 @@ describe('AnnotationsPanel', () => {
         repeatedRoot.querySelectorAll<HTMLButtonElement>('[data-annotation-color]'),
         (chip) => chip.getAttribute('aria-label'),
       ),
-    ).toEqual(['Later — Color 1 of 2, 1 annotation', 'Later — Color 2 of 2, 1 annotation']);
+    ).toEqual(['Later, Color 1 of 2, 1 annotation', 'Later, Color 2 of 2, 1 annotation']);
   });
 
   it('filters without scanning rendered DOM', () => {
@@ -1604,22 +1642,22 @@ describe('AnnotationsPanel', () => {
     const action = root.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit');
     if (action === null) throw new Error('Expected the writable edit trigger.');
     expect({ label: action.getAttribute('aria-label'), title: action.title }).toEqual({
-      label: 'Edit color, comment, or delete — Green',
-      title: 'Edit color, comment, or delete — Green',
+      label: 'Edit annotation, Green',
+      title: '',
     });
 
     panel.setProjectedAnnotations([{ ...row, annotation: annotation(0, { color: '#00aa44' }) }]);
     expect(root.querySelector('.abyss-annotation-card-edit')).toBe(action);
     expect({ label: action.getAttribute('aria-label'), title: action.title }).toEqual({
-      label: 'Edit color, comment, or delete — Question',
-      title: 'Edit color, comment, or delete — Question',
+      label: 'Edit annotation, Question',
+      title: '',
     });
 
     panel.setProjectedAnnotations([{ ...row, annotation: annotation(0, { color: '#123456' }) }]);
     expect(root.querySelector('.abyss-annotation-card-edit')).toBe(action);
     expect({ label: action.getAttribute('aria-label'), title: action.title }).toEqual({
-      label: 'Edit color, comment, or delete — Custom color',
-      title: 'Edit color, comment, or delete — Custom color',
+      label: 'Edit annotation, Custom color',
+      title: '',
     });
     panel.destroy();
   });
@@ -2063,13 +2101,13 @@ describe('AnnotationsPanel retained presentation', () => {
     );
     panel.setProjectedAnnotations(rows.slice(0, 17));
     const first = root.querySelector<HTMLButtonElement>('[data-annotation-color="#000000"]');
-    expect(first?.getAttribute('aria-label')).toBe('Important — Color 1 of 17, 1 annotation');
+    expect(first?.getAttribute('aria-label')).toBe('Important, Color 1 of 17, 1 annotation');
 
     panel.setProjectedAnnotations(rows);
 
     const current = root.querySelector<HTMLButtonElement>('[data-annotation-color="#000000"]');
     if (current === null) throw new Error('Expected the first visible facet.');
-    expect(current.getAttribute('aria-label')).toBe('Important — Color 1 of 18, 1 annotation');
+    expect(current.getAttribute('aria-label')).toBe('Important, Color 1 of 18, 1 annotation');
     current.click();
     expect(panel.visibleIds()).toEqual(['annotation-0']);
     const search = root.querySelector<HTMLInputElement>('[data-annotation-color-search]');

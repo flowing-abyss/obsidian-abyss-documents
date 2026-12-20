@@ -1,4 +1,5 @@
 .abyss-documents {
+  --no-tooltip: true;
   --abyss-reader-sidebar-width: 20rem;
 
   position: relative;
@@ -11,6 +12,21 @@
   overflow: hidden;
   container-name: abyss-reader;
   container-type: inline-size;
+}
+
+.abyss-documents .abyss-annotation-paint {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+}
+
+/* Obsidian also looks up aria-label on ancestors of a hovered element. */
+.abyss-documents .abyss-reader-icon-button,
+.abyss-documents .abyss-reader-sidebar-close,
+.abyss-documents .abyss-reader-search-button,
+.abyss-documents .abyss-annotation-editor-delete {
+  --no-tooltip: false;
 }
 
 .abyss-documents [data-region='toolbar'] {
@@ -29,13 +45,14 @@
 .abyss-documents .abyss-reader-toolbar {
   --abyss-reader-toolbar-control-size: 2rem;
   --abyss-reader-split-control-size: 2rem;
-  --abyss-reader-split-disclosure-height: 8px;
-  --abyss-reader-split-main-height: 24px;
+  --abyss-reader-split-menu-width: 24px;
 
   display: grid;
   min-width: 0;
   align-items: center;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+
+  /* Keep navigation centered until either side needs its full intrinsic width. */
+  grid-template-columns: minmax(max-content, 1fr) max-content minmax(max-content, 1fr);
   gap: var(--size-2-1);
   padding: var(--size-2-1) var(--size-4-1);
   border-bottom: var(--border-width) solid var(--background-modifier-border);
@@ -142,34 +159,31 @@
 
 .abyss-documents .abyss-reader-split-control {
   display: inline-grid;
-  width: var(--abyss-reader-split-control-size);
   height: var(--abyss-reader-split-control-size);
   flex: 0 0 auto;
-  grid-template-rows:
-    var(--abyss-reader-split-main-height)
-    var(--abyss-reader-split-disclosure-height);
+  grid-template-columns: var(--abyss-reader-split-control-size) var(--abyss-reader-split-menu-width);
 }
 
 .abyss-documents .abyss-reader-split-control .abyss-reader-split-main {
   width: var(--abyss-reader-split-control-size);
   min-width: var(--abyss-reader-split-control-size);
-  min-height: var(--abyss-reader-split-main-height);
-  height: var(--abyss-reader-split-main-height);
-  border-radius: var(--radius-s) var(--radius-s) 0 0;
+  min-height: var(--abyss-reader-split-control-size);
+  height: var(--abyss-reader-split-control-size);
+  border-radius: var(--radius-s) 0 0 var(--radius-s);
 }
 
 .abyss-documents .abyss-reader-split-control .abyss-reader-split-menu {
-  width: var(--abyss-reader-split-control-size);
-  min-width: var(--abyss-reader-split-control-size);
-  min-height: var(--abyss-reader-split-disclosure-height);
-  height: var(--abyss-reader-split-disclosure-height);
+  width: var(--abyss-reader-split-menu-width);
+  min-width: var(--abyss-reader-split-menu-width);
+  min-height: var(--abyss-reader-split-control-size);
+  height: var(--abyss-reader-split-control-size);
   padding-inline: 0;
-  border-radius: 0 0 var(--radius-s) var(--radius-s);
+  border-radius: 0 var(--radius-s) var(--radius-s) 0;
 }
 
 .abyss-documents .abyss-reader-split-menu :where(.svg-icon) {
-  width: 10px;
-  height: 10px;
+  width: 14px;
+  height: 14px;
 }
 
 .abyss-documents .abyss-annotation-tool[aria-pressed='true'] {
@@ -278,20 +292,26 @@
 
 .abyss-documents .abyss-annotation-editor-swatch {
   display: grid;
-  width: 22px;
-  min-width: 22px;
-  height: 22px;
+  width: 26px;
+  min-width: 26px;
+  height: 26px;
   place-items: center;
   padding: 0;
   border: 0;
+  border-radius: var(--radius-s);
   background: transparent;
+  box-shadow: none;
+}
+
+.abyss-documents .abyss-annotation-editor-swatch:hover {
+  background: var(--background-modifier-hover);
 }
 
 .abyss-documents .abyss-annotation-editor-swatch::before {
-  width: 22px;
-  height: 22px;
+  width: 19px;
+  height: 19px;
   border: var(--border-width) solid var(--background-modifier-border);
-  border-radius: var(--radius-xs);
+  border-radius: 50%;
   background: var(--abyss-annotation-swatch-color);
   content: '';
 }
@@ -751,7 +771,7 @@
   padding-inline: 0.35em;
   border-radius: var(--radius-l);
   background: var(--background-modifier-hover);
-  color: var(--text-faint);
+  color: var(--text-normal);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -1003,6 +1023,8 @@
 .abyss-documents .abyss-reader-search-preview {
   display: -webkit-box;
   overflow: hidden;
+  padding: 3px;
+  margin: -3px;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
   line-height: var(--line-height-tight);
@@ -1011,10 +1033,25 @@
 
 .abyss-documents .abyss-reader-search-preview [data-search-match] {
   padding: 0;
-  border-radius: 2px;
-  background: var(--text-highlight-bg, var(--background-modifier-hover));
   color: inherit;
 }
+
+/* Preserve PDF.js contrast filters when the OS forces a color palette. */
+/* stylelint-disable selector-class-pattern -- PDF.js requires these public class names. */
+@media (forced-colors: none) {
+  .abyss-documents :is(.textLayer, .xfaLayer) .highlight,
+  .abyss-documents :is(.textLayer, .xfaLayer) .highlight.selected,
+  .abyss-documents .abyss-reader-search-preview [data-search-match] {
+    border-radius: 2px;
+    background-color: var(--highlight-background, rgb(255 255 0 / 40%));
+  }
+
+  .abyss-documents :is(.textLayer, .xfaLayer) .highlight.selected,
+  .abyss-documents .abyss-reader-search-result[aria-current='true'] [data-search-match] {
+    box-shadow: 0 0 0 3px var(--text-accent);
+  }
+}
+/* stylelint-enable selector-class-pattern */
 
 .abyss-documents .abyss-reader-sidebar-empty {
   padding: var(--size-4-2);
@@ -1126,6 +1163,12 @@
     padding-inline: var(--size-4-1);
   }
 
+  /* Reserve the Select button's space in the left track while retaining DOM order. */
+  .abyss-documents [data-toolbar-zone='left']::after {
+    width: var(--abyss-reader-toolbar-control-size);
+    content: '';
+  }
+
   .abyss-documents .abyss-annotation-toolbar > [data-annotation-tool='select'] {
     position: absolute;
     inset-block-start: 50%;
@@ -1154,8 +1197,24 @@
   .abyss-documents .abyss-reader-toolbar {
     --abyss-reader-toolbar-control-size: 2.75rem;
     --abyss-reader-split-control-size: 44px;
-    --abyss-reader-split-disclosure-height: 10px;
-    --abyss-reader-split-main-height: 34px;
+    --abyss-reader-split-menu-width: 44px;
+  }
+
+  /* Eight touch targets plus gaps and padding need 368px in a single row. */
+  @container abyss-reader (inline-size < 368px) {
+    .abyss-documents [data-toolbar-zone='right'] {
+      grid-column: 1 / -1;
+      justify-content: center;
+    }
+
+    .abyss-documents [data-toolbar-zone='left']::after {
+      content: none;
+    }
+
+    .abyss-documents .abyss-annotation-toolbar > [data-annotation-tool='select'] {
+      position: static;
+      transform: none;
+    }
   }
 
   .abyss-documents .abyss-annotation-editor-popover {
@@ -1240,12 +1299,6 @@
   .abyss-documents .abyss-annotation-color-chip {
     min-width: 2.75rem;
     min-height: 2.75rem;
-  }
-
-  .abyss-documents .abyss-reader-split-control .abyss-reader-split-menu {
-    width: var(--abyss-reader-split-control-size);
-    min-width: var(--abyss-reader-split-control-size);
-    min-height: var(--abyss-reader-split-disclosure-height);
   }
 
   .abyss-documents

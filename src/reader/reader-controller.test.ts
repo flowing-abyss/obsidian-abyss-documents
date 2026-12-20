@@ -307,6 +307,7 @@ function interactiveViewport(pageCount = 3) {
   Object.assign(created.value, { annotationInteraction: interaction, projectSelectionRects });
   return {
     ...created,
+    interaction,
     abortInteraction,
     commitNativeTextEdit,
     commitSelection,
@@ -841,6 +842,58 @@ describe('ReaderController', () => {
     ).toBe('220px');
     createdViewport.emit({ type: 'annotation-select', nativeId: null });
     expect(shell.created.annotationEditorOpen).toBe(false);
+    await controller.close();
+  });
+
+  it('keeps the reading position for a visible sidebar target but scrolls to a clipped one', async () => {
+    const [pdf] = files('Books/Visible.pdf');
+    if (pdf === undefined) throw new Error('Expected a PDF fixture.');
+    const created = interactiveViewport();
+    const resolveAnnotationAnchor = vi.fn(() => new DOMRect(100, 200, 120, 10));
+    Object.assign(created.interaction, { resolveAnnotationAnchor });
+    const opened = session(pdf.path, created);
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, opened).value]),
+      shell.createShell,
+    );
+    await controller.open(pdf, createDiv());
+    vi.spyOn(shell.created.documentHost, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 100, 600, 400),
+    );
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    created.emit({
+      type: 'annotation-change',
+      change: {
+        operation: 'upsert',
+        annotation: {
+          nativeId: 'visible',
+          pageIndex: 0,
+          type: 'highlight',
+          rects: [{ x: 50, y: 100, width: 60, height: 5 }],
+          selectedText: 'Visible text',
+          color: '#ffd400',
+          comment: '',
+          tags: [],
+          links: [],
+          writable: true,
+        },
+      },
+    });
+    await waitForAnimationFrame();
+    const card = shell.created.root.querySelector<HTMLButtonElement>(
+      '[data-annotation-id="visible"]',
+    );
+    if (card === null) throw new Error('Expected a visible card');
+    card.click();
+    openAnnotationContext(card);
+    await vi.waitFor(() => {
+      expect(created.focusAnnotation).toHaveBeenCalledOnce();
+    });
+    expect(created.goTo).not.toHaveBeenCalled();
+    resolveAnnotationAnchor.mockReturnValue(new DOMRect(100, 495, 120, 10));
+    card.click();
+    expect(created.goTo).toHaveBeenCalledOnce();
     await controller.close();
   });
 
@@ -2472,7 +2525,7 @@ describe('ReaderController', () => {
 
     await vi.waitFor(() => {
       expect(notice).toHaveBeenCalledWith(
-        'Could not create selection annotation: writer rejected annotation',
+        'Could not create selection annotation. writer rejected annotation',
         undefined,
       );
     });
@@ -3115,7 +3168,7 @@ describe('ReaderController', () => {
       refreshed?.root
         .querySelector('[data-annotation-tool="highlight"]')
         ?.getAttribute('aria-label'),
-    ).toContain('Ocean — Question to revisit');
+    ).toContain('Ocean, Question to revisit');
     expect(refreshed?.color).toBe('#123456');
   });
 
@@ -3875,7 +3928,7 @@ describe('ReaderController', () => {
     await vi.waitFor(() => {
       expect(createdViewport.setTool.mock.calls).toEqual([['highlight'], ['select']]);
       expect(notices).toHaveBeenCalledWith(
-        'Could not change annotation tool: color failed',
+        'Could not change annotation tool. color failed',
         undefined,
       );
     });
@@ -4778,9 +4831,9 @@ describe('ReaderController', () => {
       layout: { pages: 'facing', scrolling: 'continuous' },
     });
 
-    expect(notices).toHaveBeenCalledWith('Could not change zoom: scale failed', undefined);
-    expect(notices).toHaveBeenCalledWith('Could not change zoom: step failed', undefined);
-    expect(notices).toHaveBeenCalledWith('Could not change page layout: layout failed', undefined);
+    expect(notices).toHaveBeenCalledWith('Could not change zoom. scale failed', undefined);
+    expect(notices).toHaveBeenCalledWith('Could not change zoom. step failed', undefined);
+    expect(notices).toHaveBeenCalledWith('Could not change page layout. layout failed', undefined);
     expect(log).toHaveBeenCalledTimes(3);
   });
 
@@ -4806,16 +4859,16 @@ describe('ReaderController', () => {
 
     expect(notices).toHaveBeenCalledOnce();
     expect(notices).toHaveBeenCalledWith(
-      'Could not save PDF annotation comment: comment setter rejected',
+      'Could not save PDF annotation comment. comment setter rejected',
       undefined,
     );
     expect(log).toHaveBeenCalledTimes(2);
   });
 
   it.each([
-    ['change-color', 'Could not change PDF annotation color: native rejected'],
-    ['delete-comment', 'Could not delete PDF annotation comment: native rejected'],
-    ['delete-annotation', 'Could not delete PDF annotation: native rejected'],
+    ['change-color', 'Could not change PDF annotation color. native rejected'],
+    ['delete-comment', 'Could not delete PDF annotation comment. native rejected'],
+    ['delete-annotation', 'Could not delete PDF annotation. native rejected'],
   ] as const)('labels the %s native failure action precisely', async (action, message) => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
@@ -5096,6 +5149,54 @@ describe('ReaderController', () => {
     expect(shell.created.sidebar?.isOpen).toBe(false);
   });
 
+  it('keeps outline navigation and scrolling in sync without a page change', async () => {
+    const [pdf] = files('Books/Headings.pdf');
+    if (pdf === undefined) throw new Error('Expected a PDF fixture.');
+    const createdViewport = viewport(4);
+    const createdSession = session(pdf.path, createdViewport);
+    const at = (y: number) => ({
+      coordinateSpace: 'pdf-points-bottom-left' as const,
+      pageIndex: 1,
+      y,
+    });
+    createdSession.value.getOutline = vi.fn(async () => [
+      { id: 'early', label: 'Early', target: at(668), children: [] },
+      { id: 'late', label: 'Late', target: at(177), children: [] },
+    ]);
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, createdSession).value]),
+      shell.createShell,
+    );
+    await controller.open(pdf, createDiv());
+    createdViewport.emit({ type: 'page-change', pageIndex: 1 });
+    createdViewport.emit({ type: 'reading-position', location: at(600) });
+    shell.send({ type: 'toggle-sidebar' });
+    const root = shell.created.sidebar?.outlinePanel.root;
+    const active = () =>
+      root?.querySelector('[aria-current="location"]')?.getAttribute('aria-label');
+    await vi.waitFor(() => {
+      expect(active()).toBe('Early');
+    });
+    root?.querySelector<HTMLElement>('[data-outline-id="late"]')?.click();
+    await vi.waitFor(() => {
+      expect(active()).toBe('Late');
+    });
+    expect(createdViewport.goTo).toHaveBeenLastCalledWith(at(177));
+    root
+      ?.querySelector<HTMLElement>('[data-outline-id="early"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    await vi.waitFor(() => {
+      expect(active()).toBe('Early');
+    });
+    expect(createdViewport.goTo).toHaveBeenLastCalledWith(at(668));
+    createdViewport.emit({ type: 'reading-position', location: at(150) });
+    expect(active()).toBe('Late');
+    createdViewport.emit({ type: 'page-change', pageIndex: 2 });
+    shell.send({ type: 'next-page' });
+    expect(createdViewport.goTo).toHaveBeenLastCalledWith({ pageIndex: 3 });
+  });
+
   it('contains an outline-loading failure at one visible and diagnostic boundary', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
@@ -5118,7 +5219,7 @@ describe('ReaderController', () => {
 
     await vi.waitFor(() => {
       expect(notice).toHaveBeenCalledWith(
-        'Could not load document outline: destination table is damaged',
+        'Could not load document outline. destination table is damaged',
         undefined,
       );
     });
@@ -5309,7 +5410,7 @@ describe('ReaderController', () => {
 
     await vi.waitFor(() => {
       expect(notice).toHaveBeenCalledWith(
-        'Could not select search result: PDF search selection timed out.',
+        'Could not select search result. PDF search selection timed out.',
         undefined,
       );
     });
@@ -5361,7 +5462,7 @@ describe('ReaderController', () => {
     shell.send({ type: 'set-profile', profile: 'dark' });
     await vi.waitFor(() => {
       expect(notice).toHaveBeenCalledWith(
-        'Could not remember reading profile: settings write failed',
+        'Could not remember reading profile. settings write failed',
         undefined,
       );
     });
@@ -5399,7 +5500,7 @@ describe('ReaderController', () => {
     shell.send({ type: 'set-layout', layout });
     await vi.waitFor(() => {
       expect(notice).toHaveBeenCalledWith(
-        'Could not remember page layout: layout settings write failed',
+        'Could not remember page layout. layout settings write failed',
         undefined,
       );
     });
@@ -5510,7 +5611,7 @@ describe('ReaderController', () => {
     shell.send({ type: 'go-to-page', pageIndex: 1 });
     await vi.waitFor(() => {
       expect(notice).toHaveBeenCalledWith(
-        'Could not go to page 2: destination is unavailable',
+        'Could not go to page 2. destination is unavailable',
         undefined,
       );
     });
@@ -6210,6 +6311,7 @@ describe('ReaderController', () => {
       });
       await closing;
 
+      expect(host.inert).toBe(false);
       expect(operations).toEqual(['update', 'save', 'destroy']);
     } finally {
       vi.useRealTimers();
@@ -7619,7 +7721,7 @@ describe('ReaderController', () => {
       const message = notice.mock.calls[0]?.[0];
       expect(message).toBeInstanceOf(DocumentFragment);
       expect((message as DocumentFragment).textContent).toContain(
-        'Could not autosave PDF annotations: disk full',
+        'Could not autosave PDF annotations. disk full',
       );
       expect(log).toHaveBeenCalledWith('[abyss-documents] Failed to autosave PDF annotations', {
         path: pdf.path,

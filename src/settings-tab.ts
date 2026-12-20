@@ -203,7 +203,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
     const { reading } = this.store.snapshot.settings;
     new Setting(container)
       .setName('Default profile')
-      .setDesc('Used when a document has no remembered profile.')
+      .setDesc('Use this profile when you first open a document.')
       .addDropdown((dropdown) => {
         dropdown
           .addOptions(PROFILE_OPTIONS)
@@ -279,7 +279,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
   private renderAdvanced(container: HTMLElement): void {
     new Setting(container)
       .setName('Debug logging')
-      .setDesc('Writes additional reader diagnostics to the developer console.')
+      .setDesc('Show reader details in the developer console.')
       .addToggle((toggle) => {
         toggle.setValue(this.store.snapshot.settings.debugLogging).onChange((debugLogging) => {
           this.updateSettings((settings) => ({ ...settings, debugLogging }), {
@@ -296,7 +296,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
     const { layout } = this.store.snapshot.settings;
     new Setting(container)
       .setName('Default pages')
-      .setDesc('Used when a document has no remembered page layout.')
+      .setDesc('Use this layout when you first open a document.')
       .addDropdown((dropdown) => {
         dropdown
           .addOptions({ single: 'Single', facing: 'Facing' })
@@ -322,7 +322,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
       });
     new Setting(container)
       .setName('Default scrolling')
-      .setDesc('Chooses continuous flow or discrete page navigation by default.')
+      .setDesc('Scroll continuously or move one page at a time.')
       .addDropdown((dropdown) => {
         dropdown
           .addOptions({ continuous: 'Continuous', 'page-by-page': 'Page by page' })
@@ -435,7 +435,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
     });
     const colorSetting = new Setting(paletteEntry)
       .setName(`${entry.name} color`)
-      .setDesc('Color used by this annotation palette entry.')
+      .setDesc('Choose a color for annotations.')
       .setClass('abyss-documents-settings-palette-field')
       .setClass('is-color')
       .addColorPicker((picker) => {
@@ -454,7 +454,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
     colorInput?.setAttribute('aria-label', `${entry.name} color`);
     new Setting(paletteEntry)
       .setName(`${entry.name} name`)
-      .setDesc('Short label shown in annotation color tooltips.')
+      .setDesc('Name shown in the color menu.')
       .setClass('abyss-documents-settings-palette-field')
       .setClass('is-name')
       .addText((text) => {
@@ -472,7 +472,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
       });
     new Setting(paletteEntry)
       .setName(`${entry.name} meaning`)
-      .setDesc(`${entry.color} annotation palette color.`)
+      .setDesc(`Describe how you use this color.`)
       .setClass('abyss-documents-settings-palette-field')
       .setClass('is-meaning')
       .addText((text) => {
@@ -578,7 +578,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
           this.failedFields.set(synchronization.field, { ...synchronization, generation });
         }
         const reason = cause instanceof Error ? cause.message : String(cause);
-        new Notice(`Could not save document settings: ${reason}`);
+        new Notice(`Could not save document settings. ${reason}`);
         console.error('[abyss-documents] Failed to save document settings', { cause });
       })
       .finally(() => {

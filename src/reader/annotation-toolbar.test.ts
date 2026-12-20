@@ -18,14 +18,6 @@ function captureMenuHide(): { hide: () => void } {
   };
 }
 
-async function nextAnimationFrame(owner: Window): Promise<void> {
-  await new Promise<void>((resolve) => {
-    owner.requestAnimationFrame(() => {
-      resolve();
-    });
-  });
-}
-
 describe('AnnotationToolbar', () => {
   it('shows semantic Quick Highlight color and pressed state', () => {
     const host = document.body.createDiv();
@@ -43,7 +35,7 @@ describe('AnnotationToolbar', () => {
     expect(host.textContent).not.toContain('Text Note');
     expect(
       host.querySelector('[data-annotation-tool="freetext"]')?.getAttribute('aria-label'),
-    ).toContain('Text — Yellow — Key idea');
+    ).toContain('Text, Yellow, Key idea');
     expect(
       host.querySelector('[data-annotation-tool="highlight"]')?.getAttribute('aria-haspopup'),
     ).toBe('menu');
@@ -136,12 +128,12 @@ describe('AnnotationToolbar', () => {
         .querySelector('[data-control="quick-highlight-menu"]')
         ?.getAttribute('aria-label'),
     ).toContain('Sticky Highlight colors');
-    expect(highlight?.getAttribute('aria-label')).toContain('Select mode');
+    expect(highlight?.getAttribute('aria-pressed')).toBe('false');
 
     toolbar.setTool('highlight');
 
     expect(toolbar.root.dataset['annotationMode']).toBe('sticky-highlight');
-    expect(highlight?.getAttribute('aria-label')).toContain('active');
+    expect(highlight?.getAttribute('aria-pressed')).toBe('true');
     expect(highlight?.getAttribute('aria-label')).not.toContain('Select mode');
 
     toolbar.destroy();
@@ -290,10 +282,14 @@ describe('AnnotationToolbar', () => {
       .PointerEvent;
     const OwnerMouseEvent = (trigger.win as Window & { MouseEvent: typeof MouseEvent }).MouseEvent;
 
+    const touchEnd = (): boolean =>
+      trigger.dispatchEvent(new Event('touchend', { bubbles: true, cancelable: true }));
+    expect(touchEnd()).toBe(true);
     trigger.dispatchEvent(
       new OwnerPointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }),
     );
     expect(addItem).toHaveBeenCalledTimes(palette.length);
+    expect(touchEnd()).toBe(false);
     trigger.dispatchEvent(new OwnerMouseEvent('click', { bubbles: true, detail: 1 }));
     expect(addItem).toHaveBeenCalledTimes(palette.length);
 
@@ -320,6 +316,29 @@ describe('AnnotationToolbar', () => {
 
     toolbar.destroy();
     host.remove();
+  });
+
+  it('consumes Escape on the focused menu trigger only while the palette is open', () => {
+    const host = document.body.createDiv();
+    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
+    try {
+      const trigger = host.querySelector<HTMLButtonElement>(
+        '[data-control="quick-highlight-menu"]',
+      );
+      if (trigger === null) throw new Error('Expected Quick Highlight menu.');
+      const escape = (): boolean =>
+        trigger.dispatchEvent(
+          new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }),
+        );
+      trigger.click();
+      trigger.focus();
+      expect(escape()).toBe(false);
+      expect(trigger.getAttribute('aria-expanded')).toBe('false');
+      expect(escape()).toBe(true);
+    } finally {
+      toolbar.destroy();
+      host.remove();
+    }
   });
 
   it('opens the Quick Highlight palette with ArrowDown and leaves other keys untouched', () => {
@@ -560,7 +579,13 @@ describe('AnnotationToolbar', () => {
     host.remove();
   });
 
-  it('restores Quick menu focus conditionally and ignores a disconnected trigger', async () => {
+  it('restores Quick menu focus conditionally and ignores a disconnected trigger', ({
+    onTestFinished,
+  }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const menu = captureMenuHide();
     const host = document.body.createDiv();
     const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
@@ -571,28 +596,28 @@ describe('AnnotationToolbar', () => {
     trigger.click();
     outside.focus();
     menu.hide();
-    await nextAnimationFrame(host.win);
+    vi.advanceTimersToNextFrame();
     expect(document.activeElement).toBe(outside);
 
     trigger.click();
     outside.focus();
     trigger.click();
-    await nextAnimationFrame(host.win);
+    vi.advanceTimersToNextFrame();
     expect(document.activeElement).toBe(outside);
     menu.hide();
-    await nextAnimationFrame(host.win);
+    vi.advanceTimersToNextFrame();
 
     trigger.click();
     outside.remove();
     trigger.blur();
     menu.hide();
-    await nextAnimationFrame(host.win);
+    vi.advanceTimersToNextFrame();
     expect(document.activeElement).toBe(trigger);
 
     trigger.click();
     trigger.remove();
     menu.hide();
-    await nextAnimationFrame(host.win);
+    vi.advanceTimersToNextFrame();
     expect(document.activeElement).not.toBe(trigger);
 
     toolbar.destroy();

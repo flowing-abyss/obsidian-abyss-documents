@@ -228,7 +228,7 @@ describe('ReaderToolbar', () => {
         'Previous page',
         'Next page',
         'Zoom out',
-        'Fit width — more fit options',
+        'Fit width',
         'Zoom in',
         'More options',
       ]),
@@ -293,8 +293,8 @@ describe('ReaderToolbar', () => {
     const menu = split?.querySelector('[data-control="fit-menu"]');
 
     expect(split?.getAttribute('role')).toBe('group');
-    expect(split?.getAttribute('aria-label')).toBe('Fit width — more fit options');
-    expect(main?.getAttribute('aria-label')).toBe('Fit width — more fit options');
+    expect(split?.getAttribute('aria-label')).toBe('Fit width');
+    expect(main?.getAttribute('aria-label')).toBe('Fit width');
     expect(main?.getAttribute('aria-haspopup')).toBe('menu');
     expect(main?.getAttribute('aria-expanded')).toBe('false');
     expect(menu?.getAttribute('aria-haspopup')).toBe('menu');

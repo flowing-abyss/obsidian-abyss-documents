@@ -27,6 +27,8 @@ export interface PdfSelectionObserver {
 }
 
 interface SelectionIdentity {
+  // Selection includes rendered line breaks. A restored DOM Range only includes text nodes.
+  readonly rangeText: string;
   readonly anchorNode: Node;
   readonly anchorOffset: number;
   readonly focusNode: Node;
@@ -142,9 +144,11 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     const active = this.active;
     if (!this.canResolveAnchor(token, active)) return null;
     const range = rangeFromSelectionIdentity(this.ownerDocument, active);
-    if (range?.toString() !== active.text) return null;
+    if (range?.toString() !== active.rangeText) return null;
     const rects = Array.from(range.getClientRects());
-    const rect = rects[rects.length - 1] ?? range.getBoundingClientRect();
+    rects.reverse();
+    const rect =
+      rects.find(({ width, height }) => width > 0 && height > 0) ?? range.getBoundingClientRect();
     return rect.width === 0 && rect.height === 0 ? null : DOMRect.fromRect(rect);
   }
 
@@ -392,9 +396,9 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     if (text.trim().length === 0) return null;
     const anchorLayer = closestTextLayer(anchorNode, this.root);
     const focusLayer = closestTextLayer(focusNode, this.root);
-    // PDF.js 6.4.299 highlightSelection only accepts one text layer, so a
+    // PDF.js 6.5.438 highlightSelection only accepts one text layer, so a
     // cross-page selection has no palette instead of risking an invalid action.
-    // Source: https://raw.githubusercontent.com/mozilla/pdf.js/v6.4.299/src/display/editor/tools.js
+    // Source: https://raw.githubusercontent.com/mozilla/pdf.js/v6.5.438/src/display/editor/tools.js
     if (anchorLayer === null || anchorLayer !== focusLayer) return null;
     const pageIndex = selectionPageIndex(anchorLayer);
     if (pageIndex === null) return null;
@@ -404,6 +408,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
       focusNode,
       focusOffset,
       textLayer: anchorLayer,
+      rangeText: selection.getRangeAt(0).toString(),
       text,
       pageIndex,
     };

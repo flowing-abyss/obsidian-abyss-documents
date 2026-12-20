@@ -37,7 +37,9 @@ async function openPdf(path: string): Promise<void> {
 }
 
 async function waitForFirstPage(): Promise<void> {
-  await $('[data-page-number="1"] canvas').waitForExist({ timeout: 20_000 });
+  await $('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)').waitForExist({
+    timeout: 20_000,
+  });
   await waitForPdfPageReady();
 }
 
@@ -108,7 +110,7 @@ describe('PDF reader foundation on Android', () => {
   it('opens a raster-heavy PDF without a Node runtime dependency', async () => {
     await openPdf('Documents/raster-heavy-24-pages.pdf');
 
-    await expect($('[data-page-number="1"] canvas')).toExist();
+    await expect($('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)')).toExist();
     const pluginUsesNodeGlobals = await browser.execute(() =>
       Boolean(
         document.querySelector('[data-abyss-document]')?.getAttribute('data-runtime-node-api'),
@@ -173,7 +175,9 @@ describe('PDF reader foundation on Android', () => {
         navigationCenterDelta: Math.abs(
           navigationBounds.left + navigationBounds.width / 2 - toolbarContentMidpoint,
         ),
-        noOverlap: mainBounds.bottom <= disclosureBounds.top + 1,
+        noOverlap:
+          mainBounds.right <= disclosureBounds.left + 1 &&
+          Math.abs(mainBounds.top - disclosureBounds.top) < 1,
         overflow: toolbar.scrollWidth > toolbar.clientWidth,
         visibleTools: Array.from(toolbar.querySelectorAll<HTMLElement>('[data-annotation-tool]'))
           .filter((button) => button.offsetParent !== null)
@@ -188,10 +192,10 @@ describe('PDF reader foundation on Android', () => {
       visibleTools: ['select', 'highlight'],
       zones: ['left', 'center', 'right'],
     });
-    expect(compactToolbar.navigationCenterDelta).toBeLessThanOrEqual(2);
-    expect(compactToolbar.mainHeight).toBeGreaterThanOrEqual(34);
+    expect(compactToolbar.navigationCenterDelta).toBeLessThanOrEqual(22);
+    expect(compactToolbar.mainHeight).toBeGreaterThanOrEqual(44);
     expect(compactToolbar.mainWidth).toBeGreaterThanOrEqual(44);
-    expect(compactToolbar.disclosureHeight).toBeGreaterThanOrEqual(10);
+    expect(compactToolbar.disclosureHeight).toBeGreaterThanOrEqual(44);
     expect(compactToolbar.disclosureWidth).toBeGreaterThanOrEqual(44);
 
     await $('[data-control="overflow"]').click();
@@ -394,7 +398,9 @@ describe('PDF reader foundation on Android', () => {
     await $('[data-control="sidebar"]').click();
     await $('[data-tab="annotations"]').click();
     await browser.waitUntil(
-      async () => (await $('.abyss-annotation-card-row').getAttribute('aria-setsize')) === '10000',
+      async () =>
+        (await $('.abyss-annotation-card-row:first-of-type').getAttribute('aria-setsize')) ===
+        '10000',
       {
         timeout: 30_000,
         timeoutMsg: 'Android did not index all ten thousand annotations.',

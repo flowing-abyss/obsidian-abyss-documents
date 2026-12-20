@@ -224,6 +224,7 @@ async function nativeSession(bytes: Uint8Array, includeTextLayer = false): Promi
     null,
     null,
     true,
+    false,
   );
   const page = await pdf.getPage(1);
   const viewport = page.getViewport({ scale: 1 });

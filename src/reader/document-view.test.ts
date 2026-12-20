@@ -207,7 +207,7 @@ describe('AbyssDocumentView', () => {
       fixture.view.setState({ file: fixture.file.path }, { history: false }),
     ).resolves.toBeUndefined();
 
-    expect(notice).toHaveBeenCalledWith('Could not open Guide.pdf: The PDF is damaged.', undefined);
+    expect(notice).toHaveBeenCalledWith('Could not open Guide.pdf. The PDF is damaged.', undefined);
     expect(log).toHaveBeenCalledWith('[abyss-documents] Failed to open PDF', {
       path: 'Books/Guide.pdf',
       cause,
@@ -376,7 +376,7 @@ describe('AbyssDocumentView', () => {
     await fixture.view.setState({ file: fixture.file.path }, { history: false });
 
     expect(reader.open).toHaveBeenCalledOnce();
-    expect(notice).toHaveBeenCalledWith('Could not open Guide.pdf: Unknown failure.', undefined);
+    expect(notice).toHaveBeenCalledWith('Could not open Guide.pdf. Unknown failure.', undefined);
     expect(log).toHaveBeenCalledOnce();
   });
 });

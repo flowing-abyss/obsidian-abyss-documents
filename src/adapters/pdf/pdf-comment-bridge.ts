@@ -191,7 +191,7 @@ export interface PdfJsCommentManagerRuntime {
   updatePopupColor(editor: PdfCommentEditor): void;
 }
 
-/** Headless structural seam consumed by pdfjs-dist 6.4.299's comment manager. */
+/** Headless structural seam consumed by pdfjs-dist 6.5.438's comment manager. */
 export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
   readonly dialogElement: HTMLElement;
 
@@ -1183,7 +1183,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
     const runtimeId = source.uid?.trim();
     if (runtimeId === undefined || runtimeId.length === 0) return true;
     const anchor = source.elementBeforePopup;
-    return anchor instanceof Element && this.host.contains(anchor);
+    return anchor instanceof ownerWindow(this.host).Element && this.host.contains(anchor);
   }
 
   private retainActiveBinding(

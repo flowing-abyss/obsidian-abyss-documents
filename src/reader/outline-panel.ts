@@ -22,6 +22,46 @@ interface SourceRange {
   readonly start: number;
 }
 
+interface Heading {
+  readonly id: string;
+  readonly page: number;
+  readonly offset: number;
+}
+
+function readingOffset(location: DocumentLocation): number {
+  if (location.y === undefined) return Number.NEGATIVE_INFINITY;
+  return location.coordinateSpace === 'pdf-points-bottom-left' ? -location.y : location.y;
+}
+
+function indexHeadings(items: readonly OutlineItem[]): Heading[] {
+  const headings: Heading[] = [];
+  const visit = (nodes: readonly OutlineItem[]): void => {
+    for (const { id, target, children } of nodes) {
+      if (target !== null)
+        headings.push({ id, page: target.pageIndex, offset: readingOffset(target) });
+      visit(children);
+    }
+  };
+  visit(items);
+  return headings.sort((a, b) => {
+    if (a.page !== b.page) return a.page - b.page;
+    return a.offset === b.offset ? 0 : a.offset - b.offset;
+  });
+}
+
+function firstHeadingAfter(headings: readonly Heading[], page: number, offset: number): number {
+  let low = 0;
+  let high = headings.length;
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+    const heading = headings[mid];
+    if (heading === undefined) break;
+    if (heading.page < page || (heading.page === page && heading.offset <= offset)) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
 export class OutlinePanel {
   readonly root: HTMLElement;
 
@@ -31,7 +71,10 @@ export class OutlinePanel {
   private readonly rows: OutlineRow[] = [];
   private readonly expanded = new Map<string, boolean>();
   private items: readonly OutlineItem[] = [];
-  private currentPageIndex = 0;
+  private headings: Heading[] = [];
+  private readonly rowsById = new Map<string, HTMLLIElement>();
+  private currentRow: HTMLLIElement | null = null;
+  private currentLocation: DocumentLocation = { pageIndex: 0 };
   private query = '';
 
   constructor(
@@ -62,6 +105,7 @@ export class OutlinePanel {
 
   render(items: readonly OutlineItem[]): void {
     this.items = items;
+    this.headings = indexHeadings(items);
     this.query = '';
     this.searchInput.value = '';
     this.expanded.clear();
@@ -70,7 +114,11 @@ export class OutlinePanel {
   }
 
   setCurrentPage(pageIndex: number): void {
-    this.currentPageIndex = Math.max(0, Math.floor(pageIndex));
+    this.setCurrentLocation({ pageIndex: Math.max(0, Math.floor(pageIndex)) });
+  }
+
+  setCurrentLocation(location: DocumentLocation): void {
+    this.currentLocation = location;
     this.updateCurrentPage();
   }
 
@@ -121,6 +169,8 @@ export class OutlinePanel {
   private renderTree(): void {
     const focusedId = this.focusedRowId();
     this.rows.length = 0;
+    this.rowsById.clear();
+    this.currentRow = null;
     this.tree.replaceChildren();
     const visibleItems = this.filteredItems(this.items);
     for (const item of visibleItems) this.appendItem(this.tree, item, 1, null);
@@ -185,7 +235,7 @@ export class OutlinePanel {
     listItem.dataset['outlineId'] = item.id;
     listItem.setAttribute('aria-label', item.label);
     listItem.tabIndex = -1;
-    listItem.title = item.label;
+    this.rowsById.set(item.id, listItem);
     if (item.target === null) listItem.setAttribute('aria-disabled', 'true');
     parent.append(listItem);
     return listItem;
@@ -353,7 +403,7 @@ export class OutlinePanel {
     const row = this.rows[index];
     if (row === undefined) return;
     event.preventDefault();
-    if (row.group !== null && row.group.hidden === false && this.query === '') {
+    if (row.group?.hidden === false && this.query === '') {
       this.setExpanded(index, false);
       return;
     }
@@ -437,30 +487,21 @@ export class OutlinePanel {
 
   private updateCurrentPage(): void {
     const currentId = this.currentHeadingId();
-    for (const row of this.rows) {
-      if (row.item.id === currentId) row.element.setAttribute('aria-current', 'location');
-      else row.element.removeAttribute('aria-current');
-    }
+    const row = currentId === null ? null : (this.rowsById.get(currentId) ?? null);
+    if (row === this.currentRow) return;
+    this.currentRow?.removeAttribute('aria-current');
+    row?.setAttribute('aria-current', 'location');
+    this.currentRow = row;
   }
 
   private currentHeadingId(): string | null {
-    let candidateId: string | null = null;
-    let candidatePage = -1;
-    const visit = (items: readonly OutlineItem[]): void => {
-      for (const item of items) {
-        const pageIndex = item.target?.pageIndex;
-        if (
-          pageIndex !== undefined &&
-          pageIndex <= this.currentPageIndex &&
-          pageIndex >= candidatePage
-        ) {
-          candidateId = item.id;
-          candidatePage = pageIndex;
-        }
-        visit(item.children);
-      }
-    };
-    visit(this.items);
-    return candidateId;
+    const page = this.currentLocation.pageIndex;
+    const offset = readingOffset(this.currentLocation);
+    const index = firstHeadingAfter(this.headings, page, offset);
+    const previous = this.headings[index - 1];
+    const next = this.headings[index];
+    if (previous?.page !== page && next?.page === page && this.currentLocation.y === undefined)
+      return next.id;
+    return previous?.id ?? null;
   }
 }

@@ -84,6 +84,7 @@ export interface SearchResultSet {
 
 export type ViewportEvent =
   | { readonly type: 'page-change'; readonly pageIndex: number }
+  | { readonly type: 'reading-position'; readonly location: DocumentLocation }
   | { readonly type: 'scale-change'; readonly scale: ReaderScale }
   | { readonly type: 'geometry-change'; readonly reason: 'layout' | 'refit' | 'scale' }
   | { readonly type: 'annotation-layer-rendered'; readonly pageIndex: number }

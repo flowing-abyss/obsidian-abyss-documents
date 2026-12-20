@@ -28,6 +28,7 @@ import {
   type PdfAnnotationInteraction,
   type PdfEditableAnnotationKind,
 } from './pdf-annotation-editor.js';
+import { PdfAnnotationPaint } from './pdf-annotation-paint.js';
 import { PdfCommentBridge, type PdfJsCommentManagerRuntime } from './pdf-comment-bridge.js';
 import {
   PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE,
@@ -50,6 +51,8 @@ const MIN_SCALE = 0.1;
 const MAX_SCALE = 25;
 const SCALE_DELTA = 1.1;
 const VERTICAL_PADDING = 5;
+const NAVIGATION_MARGIN_POINTS = 32;
+const SCROLL_ROUNDING_TOLERANCE_POINTS = 2;
 const ANNOTATION_MODE_EXIT_FALLBACK_FRAMES = 5;
 const PDF_TO_CSS_UNITS = 96 / 72;
 const ANNOTATION_HIGHLIGHT_COLORS =
@@ -80,18 +83,12 @@ interface ViewerCreationContext {
   readonly eventBus: PdfEventBus;
   readonly findController: PdfFindController;
   readonly linkService: PdfLinkService;
-  readonly pageColors: { readonly background: string; readonly foreground: string };
   readonly root: HTMLDivElement;
   readonly viewerElement: HTMLDivElement;
 }
 
-type PreservedScale =
-  | { readonly type: 'preset'; readonly value: 'page-width' | 'page-fit' | 'page-height' }
-  | { readonly type: 'numeric'; readonly value: number };
-
-interface PreservedViewState {
-  readonly pageNumber: number;
-  readonly scale: PreservedScale;
+interface ColorablePageView {
+  pageColors: ResolvedReadingProfile['pageColors'];
 }
 
 interface RetryablePdfPageView {
@@ -289,16 +286,6 @@ function sameViewportAnnotation(
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function resolvedPageColors(host: HTMLElement): { background: string; foreground: string } {
-  const style = getComputedStyle(host);
-  const background = style.getPropertyValue('--background-primary').trim();
-  const foreground = style.getPropertyValue('--text-normal').trim();
-  return {
-    background: background.length > 0 ? background : 'Canvas',
-    foreground: foreground.length > 0 ? foreground : 'CanvasText',
-  };
-}
-
 export class PdfDocumentViewport implements DocumentViewport {
   readonly pageCount: number;
 
@@ -308,6 +295,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private linkService: PdfLinkService | null = null;
   private findController: PdfFindController | null = null;
   private viewer: PdfViewer | null = null;
+  private readonly annotationPaint = new PdfAnnotationPaint();
   private annotationEditorInstance: PdfAnnotationEditor | null = null;
   private commentBridge: PdfCommentBridge | null = null;
   private selectionObserverInstance: PdfDomSelectionObserver | null = null;
@@ -326,23 +314,18 @@ export class PdfDocumentViewport implements DocumentViewport {
   private lastQuery = '';
   private readonly failedPages = new Set<number>();
   private pagesInitialized = false;
-  private colorRequestRevision = 0;
-  private colorRebindRevision = 0;
-  private colorRebindActive = false;
-  private requestedPageColors: { background: string; foreground: string } | null = null;
-  private preservedViewState: PreservedViewState | null = null;
-  private pendingPagesInit: PdfEventListener | null = null;
+  private requestedPageColors: ResolvedReadingProfile['pageColors'] = null;
+  private appliedPageColors: ResolvedReadingProfile['pageColors'] | undefined = null;
   private resizeObserver: ResizeObserver | null = null;
   private resizeFrame: number | null = null;
   private resizeTargetHasArea = true;
   private pendingLocation: DocumentLocation | null = null;
-  private latestLocation: DocumentLocation | null = null;
+  private lastReadingPosition: DocumentLocation | null = null;
   private navigationRequestRevision = 0;
   private navigationLifecycleRevision = 0;
   private requestedLayout: ReaderLayout = { pages: 'single', scrolling: 'continuous' };
   private requestedScale: ScaleRequest = 'page-width';
   private scaleRequestRevision = 0;
-  private explicitScaleRequest = false;
   private applyingScale: ScaleRequest | null = null;
   private applyingLayout = false;
 
@@ -382,12 +365,10 @@ export class PdfDocumentViewport implements DocumentViewport {
       linkService,
     });
     this.findController = findController;
-    const pageColors = resolvedPageColors(host);
     const viewer = this.createViewer({
       eventBus,
       findController,
       linkService,
-      pageColors,
       root,
       viewerElement,
     });
@@ -408,7 +389,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private createViewer(context: ViewerCreationContext): PdfViewer {
-    const { eventBus, findController, linkService, pageColors, root, viewerElement } = context;
+    const { eventBus, findController, linkService, root, viewerElement } = context;
     const commentBridge =
       this.annotationCapabilities.readOnlyReason === null
         ? new PdfCommentBridge(root, {
@@ -441,7 +422,6 @@ export class PdfDocumentViewport implements DocumentViewport {
       enablePermissions: true,
       supportsPinchToZoom: true,
       maxCanvasPixels: MAX_CANVAS_PIXELS,
-      pageColors,
       ...(commentBridge === null ? {} : { commentManager: commentBridge }),
     });
   }
@@ -455,8 +435,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     );
     if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return;
     this.selectionObserverInstance?.invalidate();
-    this.latestLocation = { ...location };
-    if (!this.pagesInitialized || this.colorRebindActive) {
+    if (!this.pagesInitialized) {
       this.pendingLocation = { ...location };
       return;
     }
@@ -470,16 +449,8 @@ export class PdfDocumentViewport implements DocumentViewport {
     const viewer = this.requireMounted(this.viewer);
     this.selectionObserverInstance?.invalidate();
     this.requestedScale = scale;
-    this.explicitScaleRequest = true;
     this.scaleRequestRevision += 1;
     if (!this.pagesInitialized) {
-      return;
-    }
-    if (this.colorRebindActive && this.preservedViewState !== null) {
-      this.preservedViewState = {
-        ...this.preservedViewState,
-        scale: this.preservedScale(scale),
-      };
       return;
     }
     this.applyScale(viewer, scale, this.scaleRequestRevision);
@@ -500,7 +471,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.flushAnnotationModeExitBarrier();
     this.selectionObserverInstance?.invalidate();
     this.requestedLayout = { ...layout };
-    if (!this.pagesInitialized || this.colorRebindActive) {
+    if (!this.pagesInitialized) {
       return;
     }
     this.applyLayout(viewer, layout);
@@ -508,7 +479,6 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   setReadingColors(appearance: ReadingAppearance): void {
     const root = this.requireMounted(this.root);
-    this.selectionObserverInstance?.invalidate();
     const profile = readingProfile(appearance);
     if (profile.pageColors === null) {
       root.style.removeProperty('--abyss-reader-background');
@@ -525,20 +495,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       '--abyss-reader-image-dim': String(profile.imageDim),
     });
     this.requestedPageColors = profile.pageColors;
-    this.colorRequestRevision += 1;
-    if (!this.pagesInitialized) {
-      this.replacePendingPagesInit(() => {
-        this.startColorRebind();
-      });
-      return;
-    }
-    if (this.colorRebindActive) {
-      this.replacePendingPagesInit(() => {
-        this.finishColorRebind();
-      });
-      return;
-    }
-    this.startColorRebind();
+    if (this.pagesInitialized) this.applyPageColors(this.requireMounted(this.viewer));
   }
 
   search(query: string): void {
@@ -692,8 +649,8 @@ export class PdfDocumentViewport implements DocumentViewport {
     };
     this.abortSearches();
     this.destroyEditorBridges(attempt);
+    this.annotationPaint.clear();
     const eventBus = this.eventBus;
-    this.clearPendingPagesInit();
     this.resetDestroyedInteractionState();
     attempt(() => {
       this.disconnectResizeObserver();
@@ -756,9 +713,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private resetDestroyedInteractionState(): void {
-    this.colorRebindActive = false;
     this.requestedPageColors = null;
-    this.preservedViewState = null;
     this.clearPendingInteractions();
     this.currentSelection = null;
     this.mountedAnnotationSnapshots.clear();
@@ -808,6 +763,9 @@ export class PdfDocumentViewport implements DocumentViewport {
       annotationEditorType: PDFJS_ANNOTATION_EDITOR_TYPE,
       commentBridge: this.requireMounted(this.commentBridge),
       eventBus,
+      onModeTransition: (entering) => {
+        if (this.root !== null) this.annotationPaint.begin(this.root, entering);
+      },
       onAnnotationSelectionClear: () => {
         this.publishRootAnnotationSelectionCleared();
       },
@@ -828,8 +786,8 @@ export class PdfDocumentViewport implements DocumentViewport {
   private bindEvents(): void {
     this.bind('pagesinit', () => {
       this.pagesInitialized = true;
-      if (this.colorRebindActive) return;
       if (this.viewer !== null) {
+        this.applyPageColors(this.viewer);
         this.applyLayout(this.viewer, this.requestedLayout);
         this.applyScale(this.viewer, this.requestedScale, this.scaleRequestRevision);
       }
@@ -838,7 +796,11 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.bind('pagechanging', (event) => {
       this.onPageChanging(event);
     });
+    this.bind('updateviewarea', (event) => {
+      this.onViewAreaChanged(event);
+    });
     this.bind('scalechanging', (event) => {
+      this.annotationPaint.clear();
       this.onScaleChanging(event);
     });
     this.bind('pagerendered', (event) => {
@@ -861,6 +823,8 @@ export class PdfDocumentViewport implements DocumentViewport {
       this.events.emit({ type: 'annotation-layer-rendered', pageIndex: pageNumber - 1 });
     });
     this.bind('annotationeditormodechanged', (event) => {
+      if (record(event)?.['mode'] !== PDFJS_ANNOTATION_EDITOR_TYPE.NONE)
+        this.annotationPaint.editorsReady();
       this.beginAnnotationModeExitSnapshot(event);
     });
   }
@@ -1157,14 +1121,32 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.requireMounted(this.eventBus).on(name, guarded);
   }
 
+  private onViewAreaChanged(event: unknown): void {
+    const location = record(record(event)?.['location']);
+    const pageNumber = positiveInteger(location?.['pageNumber']);
+    const top = location?.['top'];
+    if (pageNumber === null || typeof top !== 'number' || !Number.isFinite(top)) return;
+    const pageIndex = pageNumber - 1;
+    // PDF.js reports the top of the first visible page in bottom-left PDF coordinates.
+    const y = top - this.navigationMargin() - SCROLL_ROUNDING_TOLERANCE_POINTS;
+    if (this.lastReadingPosition?.pageIndex === pageIndex && this.lastReadingPosition.y === y)
+      return;
+    this.lastReadingPosition = { pageIndex, coordinateSpace: 'pdf-points-bottom-left', y };
+    this.events.emit({ type: 'reading-position', location: this.lastReadingPosition });
+  }
+
+  private navigationMargin(): number {
+    const height = this.requireMounted(this.root).clientHeight;
+    if (height === 0) return NAVIGATION_MARGIN_POINTS;
+    const scale = this.requireMounted(this.viewer).currentScale * PDF_TO_CSS_UNITS;
+    return Math.min(NAVIGATION_MARGIN_POINTS, height / (4 * scale));
+  }
+
   private onPageChanging(event: unknown): void {
     const pageNumber = positiveInteger(record(event)?.['pageNumber']);
     if (pageNumber === null) return;
     const pageIndex = pageNumber - 1;
     this.selectionObserverInstance?.invalidate();
-    if (this.latestLocation?.pageIndex !== pageIndex) {
-      this.latestLocation = { pageIndex };
-    }
     this.events.emit({ type: 'page-change', pageIndex });
     if (this.viewer !== null) this.refitPageHeight(this.viewer);
   }
@@ -1177,7 +1159,6 @@ export class PdfDocumentViewport implements DocumentViewport {
     if (eventScale === null) return;
     this.selectionObserverInstance?.invalidate();
     this.requestedScale = eventScale;
-    this.explicitScaleRequest = true;
     this.scaleRequestRevision += 1;
     this.events.emit({ type: 'scale-change', scale: eventScale });
     this.events.emit({ type: 'geometry-change', reason: 'scale' });
@@ -1201,6 +1182,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     const data = record(event);
     const pageNumber = positiveInteger(data?.['pageNumber']);
     if (pageNumber === null) return;
+    this.annotationPaint.rendered(pageNumber);
     const error = data?.['error'];
     if (error !== undefined && error !== null) {
       this.handleRenderError(pageNumber, error);
@@ -1254,97 +1236,44 @@ export class PdfDocumentViewport implements DocumentViewport {
     else delete canvas.dataset['abyssPageRendered'];
   }
 
-  private startColorRebind(): void {
-    const viewer = this.requireMounted(this.viewer);
+  private applyPageColors(viewer: PdfViewer): void {
+    const next = this.requestedPageColors;
+    if (this.hasPageColors(next)) return;
     this.flushAnnotationModeExitBarrier();
-    this.navigationLifecycleRevision += 1;
     this.selectionObserverInstance?.invalidate();
-    const pageColors = this.requestedPageColors;
-    this.preservedViewState ??= this.captureViewState(viewer);
-    this.colorRebindActive = true;
-    this.pagesInitialized = false;
-    this.colorRebindRevision = this.colorRequestRevision;
-    viewer.pageColors = pageColors;
-    this.replacePendingPagesInit(() => {
-      this.finishColorRebind();
-    });
+    // setDocument would reset PDF.js editor IDs while retaining annotationStorage.
+    // PDFPageView reads its own colors on redraw. Keep its manager and layers alive.
+    const element = this.requireMounted(this.viewerElement);
+    if (next === null) element.style.removeProperty('--page-bg-color');
+    else element.style.setProperty('--page-bg-color', next.background);
+    viewer.pageColors = next;
     try {
-      const rebindableViewer = viewer as unknown as RebindablePdfViewer;
-      this.annotationEditorInstance?.detachFromDocument();
-      rebindableViewer.setDocument(null);
-      rebindableViewer.setDocument(this.pdf);
-      this.annotationEditorInstance?.resumeDocumentLifecycle();
+      this.updatePageViewColors(viewer, next);
+      viewer.refresh();
+      this.appliedPageColors = next;
     } catch (cause) {
-      this.annotationEditorInstance?.resumeDocumentLifecycle();
-      const pageNumber = this.preservedViewState.pageNumber;
-      this.clearPendingPagesInit();
-      this.colorRebindActive = false;
-      this.preservedViewState = null;
-      this.handleRenderError(pageNumber, cause);
+      this.appliedPageColors = undefined;
+      this.handleRenderError(viewer.currentPageNumber, cause);
     }
   }
 
-  private replacePendingPagesInit(listener: PdfEventListener): void {
-    const eventBus = this.requireMounted(this.eventBus);
-    this.clearPendingPagesInit();
-    this.pendingPagesInit = listener;
-    eventBus.on('pagesinit', listener);
+  private hasPageColors(next: ResolvedReadingProfile['pageColors']): boolean {
+    const previous = this.appliedPageColors;
+    return (
+      previous !== undefined &&
+      next?.background === previous?.background &&
+      next?.foreground === previous?.foreground
+    );
   }
 
-  private clearPendingPagesInit(): void {
-    if (this.pendingPagesInit === null) return;
-    this.eventBus?.off('pagesinit', this.pendingPagesInit);
-    this.pendingPagesInit = null;
-  }
-
-  private finishColorRebind(): void {
-    this.clearPendingPagesInit();
-    this.colorRebindActive = false;
-    if (this.destroyPromise !== null) {
-      this.preservedViewState = null;
-      return;
+  private updatePageViewColors(
+    viewer: PdfViewer,
+    next: ResolvedReadingProfile['pageColors'],
+  ): void {
+    for (let index = 0; index < this.pageCount; index += 1) {
+      const page = viewer.getPageView(index) as ColorablePageView | undefined;
+      if (page !== undefined) page.pageColors = next;
     }
-    if (this.colorRebindRevision !== this.colorRequestRevision) {
-      this.startColorRebind();
-      return;
-    }
-    const viewer = this.requireMounted(this.viewer);
-    const state = this.requireMounted(this.preservedViewState);
-    this.preservedViewState = null;
-    try {
-      this.applyLayout(viewer, this.requestedLayout);
-      const location = this.pendingLocation ?? this.locationForRebind(state);
-      this.pendingLocation = null;
-      this.latestLocation = { ...location };
-      const revision = ++this.navigationRequestRevision;
-      const lifecycleRevision = this.navigationLifecycleRevision;
-      void this.navigateTo(location, revision, lifecycleRevision).catch((cause: unknown) => {
-        this.handleRenderError(state.pageNumber, cause);
-      });
-      const scale = this.explicitScaleRequest ? this.requestedScale : this.scaleFromState(state);
-      this.applyScale(viewer, scale, this.scaleRequestRevision);
-    } catch (cause) {
-      this.handleRenderError(state.pageNumber, cause);
-    }
-  }
-
-  private captureViewState(viewer: PdfViewer): PreservedViewState {
-    const scaleValue = viewer.currentScaleValue;
-    let scale: PreservedScale;
-    if (this.explicitScaleRequest) {
-      scale = this.preservedScale(this.requestedScale);
-    } else if (!this.pagesInitialized) {
-      scale = { type: 'preset', value: 'page-width' };
-    } else if (
-      scaleValue === 'page-width' ||
-      scaleValue === 'page-fit' ||
-      scaleValue === 'page-height'
-    ) {
-      scale = { type: 'preset', value: scaleValue };
-    } else {
-      scale = { type: 'numeric', value: viewer.currentScale };
-    }
-    return { pageNumber: viewer.currentPageNumber, scale };
   }
 
   private applyScale(viewer: PdfViewer, scale: ScaleRequest, revision: number): void {
@@ -1389,7 +1318,6 @@ export class PdfDocumentViewport implements DocumentViewport {
       revision === this.scaleRequestRevision &&
       this.viewer === viewer &&
       this.pagesInitialized &&
-      !this.colorRebindActive &&
       this.destroyPromise === null
     );
   }
@@ -1418,22 +1346,6 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.events.emit({ type: 'geometry-change', reason: 'layout' });
   }
 
-  private preservedScale(scale: ScaleRequest): PreservedScale {
-    return typeof scale === 'number'
-      ? { type: 'numeric', value: scale }
-      : { type: 'preset', value: scale };
-  }
-
-  private scaleFromState(state: PreservedViewState): ScaleRequest {
-    return state.scale.value;
-  }
-
-  private locationForRebind(state: PreservedViewState): DocumentLocation {
-    return this.latestLocation === null
-      ? { pageIndex: state.pageNumber - 1 }
-      : { ...this.latestLocation };
-  }
-
   private async navigateTo(
     location: DocumentLocation,
     revision: number,
@@ -1447,10 +1359,17 @@ export class PdfDocumentViewport implements DocumentViewport {
       return;
     }
     let y = location.y ?? 0;
+    const margin = this.navigationMargin();
     if (location.coordinateSpace === 'page-points-top-left') {
       const pageTop = await this.pageTopForNavigation(pageNumber, revision, lifecycleRevision);
       if (pageTop === null) return;
-      y = pageTop - y;
+      y = pageTop - Math.max(0, y - margin);
+    } else {
+      const page = this.requireMounted(this.viewer).getPageView(location.pageIndex) as unknown as
+        PdfPageViewGeometry | undefined;
+      const dims = page?.viewport.rawDims;
+      const top = dims === undefined ? Number.POSITIVE_INFINITY : dims.pageY + dims.pageHeight;
+      y = Math.min(top, y + margin);
     }
     if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return;
     linkService.goToXY(pageNumber, location.x ?? 0, y);
@@ -1484,13 +1403,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private flushPendingLocation(): void {
-    if (
-      this.pendingLocation === null ||
-      !this.pagesInitialized ||
-      this.colorRebindActive ||
-      this.pendingPagesInit !== null
-    )
-      return;
+    if (this.pendingLocation === null || !this.pagesInitialized) return;
     const location = this.pendingLocation;
     this.pendingLocation = null;
     const revision = ++this.navigationRequestRevision;
@@ -1504,7 +1417,6 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.navigationRequestRevision += 1;
     this.navigationLifecycleRevision += 1;
     this.pendingLocation = null;
-    this.latestLocation = null;
   }
 
   private readonly onResize: ResizeObserverCallback = (entries): void => {
@@ -1529,7 +1441,6 @@ export class PdfDocumentViewport implements DocumentViewport {
         currentRoot.clientWidth <= 0 ||
         currentRoot.clientHeight <= 0 ||
         !this.pagesInitialized ||
-        this.colorRebindActive ||
         this.destroyPromise !== null
       )
         return;
@@ -1557,7 +1468,6 @@ export class PdfDocumentViewport implements DocumentViewport {
     if (
       this.requestedScale !== 'page-height' ||
       !this.pagesInitialized ||
-      this.colorRebindActive ||
       this.destroyPromise !== null
     )
       return;
@@ -1855,7 +1765,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   ): HTMLElement | null {
     if (editorUid !== undefined) {
       const editor = page.ownerDocument.getElementById(editorUid);
-      if (editor instanceof HTMLElement && page.contains(editor)) return editor;
+      if (editor !== null && page.contains(editor)) return editor;
     }
     return page.querySelector<HTMLElement>(
       `.annotationLayer [data-annotation-id="${CSS.escape(stableId)}"]`,

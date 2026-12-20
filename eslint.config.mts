@@ -56,10 +56,13 @@ export default defineConfig(
     },
   },
   ...obsidianmd.configs.recommended,
-  sonarjs.configs.recommended,
+  { ...sonarjs.configs.recommended, files: ['**/*.{ts,cts,mts,tsx,js,cjs,mjs,jsx}'] },
   {
     files: ['**/*.ts'],
     rules: {
+      // Obsidian 1.16 deprecated Node.instanceOf. Use the owning window's
+      // constructors so instanceof also works in popouts on older installers.
+      'obsidianmd/prefer-instanceof': 'off',
       // Complexity budgets (cyclomatic + cognitive), mirrors the reference TypeScript template.
       complexity: ['error', 10],
       'sonarjs/cognitive-complexity': ['error', 10],

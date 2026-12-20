@@ -53,7 +53,9 @@ async function openOutline(): Promise<void> {
     await app.workspace.openLinkText('Documents/outline-20-pages.pdf', '', false);
   });
   await $('[data-abyss-document]').waitForDisplayed({ timeout: 15_000 });
-  await $('[data-page-number="1"] canvas').waitForExist({ timeout: 15_000 });
+  await $('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)').waitForExist({
+    timeout: 15_000,
+  });
   await $('[data-control="sidebar"]').click();
   await expect($('[data-tab="outline"][aria-selected="true"]')).toExist();
   await expect($$('[data-outline-row]')).toBeElementsArrayOfSize({ gte: 6 });
@@ -64,7 +66,9 @@ async function openAnnotations(path: string): Promise<void> {
     await app.workspace.openLinkText(documentPath, '', false);
   }, path);
   await $('[data-abyss-document]').waitForDisplayed({ timeout: 15_000 });
-  await $('[data-page-number="1"] canvas').waitForExist({ timeout: 15_000 });
+  await $('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)').waitForExist({
+    timeout: 15_000,
+  });
   await $('[data-control="sidebar"]').click();
   await $('[data-tab="annotations"]').click();
   await expect($('[data-tab="annotations"][aria-selected="true"]')).toExist();
@@ -461,7 +465,7 @@ async function installSidebarContinuityMonitor(): Promise<void> {
     };
     const tracked = [reader, viewer, page, canvas, sidebar];
     const removedTarget = (node: Node, target: Node): boolean =>
-      node === target || (node.instanceOf(Element) && node.contains(target));
+      node === target || (node instanceof Element && node.contains(target));
     const sample = (): void => {
       if (
         document.querySelector('.abyss-documents') !== reader ||
@@ -576,7 +580,9 @@ async function prepareTenThousandDeleteScenario(): Promise<TenThousandDeleteTarg
   await resetWorkingPdf('Documents/annotations-10000.pdf', workingPath);
   await openAnnotations(workingPath);
   await browser.waitUntil(
-    async () => (await $('.abyss-annotation-card-row').getAttribute('aria-setsize')) === '10000',
+    async () =>
+      (await $('.abyss-annotation-card-row:first-of-type').getAttribute('aria-setsize')) ===
+      '10000',
     { timeout: 15_000, timeoutMsg: 'Annotation delete fixture did not load ten thousand items.' },
   );
   await waitForAnnotationWindowToSettle();
@@ -1120,7 +1126,9 @@ describe('PDF reader sidebar', () => {
   it('keeps annotation controls above an independent virtual scroll host', async () => {
     await openAnnotations('Documents/annotations-10000.pdf');
     await browser.waitUntil(
-      async () => (await $('.abyss-annotation-card-row').getAttribute('aria-setsize')) === '10000',
+      async () =>
+        (await $('.abyss-annotation-card-row:first-of-type').getAttribute('aria-setsize')) ===
+        '10000',
       { timeout: 15_000, timeoutMsg: 'Annotation panel did not load ten thousand items.' },
     );
 
@@ -1189,7 +1197,7 @@ describe('PDF reader sidebar', () => {
     }, targetScrollTop);
     await browser.waitUntil(
       async () =>
-        Number(await $('.abyss-annotation-card-row').getAttribute('aria-posinset')) >
+        Number(await $('.abyss-annotation-card-row:first-of-type').getAttribute('aria-posinset')) >
         geometry.firstPosition,
       { timeout: 5_000, timeoutMsg: 'Annotation virtual window did not move after scrolling.' },
     );
@@ -1232,7 +1240,9 @@ describe('PDF reader sidebar', () => {
   it('pins only compact color filters below the independently scrolling annotation list', async () => {
     await openAnnotations('Documents/annotations-10000.pdf');
     await browser.waitUntil(
-      async () => (await $('.abyss-annotation-card-row').getAttribute('aria-setsize')) === '10000',
+      async () =>
+        (await $('.abyss-annotation-card-row:first-of-type').getAttribute('aria-setsize')) ===
+        '10000',
       { timeout: 15_000, timeoutMsg: 'Annotation panel did not load color filters.' },
     );
 
@@ -1294,7 +1304,9 @@ describe('PDF reader sidebar', () => {
   it('renders semantic facets and unified annotation cards at narrow widths', async () => {
     await openAnnotations('Documents/annotations-10000.pdf');
     await browser.waitUntil(
-      async () => (await $('.abyss-annotation-card-row').getAttribute('aria-setsize')) === '10000',
+      async () =>
+        (await $('.abyss-annotation-card-row:first-of-type').getAttribute('aria-setsize')) ===
+        '10000',
       { timeout: 15_000, timeoutMsg: 'Annotation panel did not load semantic facets.' },
     );
     await browser.execute(() => {
@@ -1356,7 +1368,7 @@ describe('PDF reader sidebar', () => {
     });
     expect(initial).toMatchObject({
       chipCount: 12,
-      editTriggerLabel: expect.stringMatching(/^Edit color, comment, or delete — .+/u),
+      editTriggerLabel: expect.stringMatching(/^Edit annotation, .+/u),
       editTriggerNested: false,
       forbiddenCopy: false,
       hasLinkRegion: false,
@@ -1473,7 +1485,7 @@ describe('PDF reader sidebar', () => {
           tag === 'BUTTON' &&
           ariaLabel !== null &&
           ariaLabel.length > 0 &&
-          title.length > 0 &&
+          title.length === 0 &&
           hasSwatch &&
           count.length > 0,
       ),
@@ -1503,7 +1515,10 @@ describe('PDF reader sidebar', () => {
     await $('[data-annotation-search]').click();
     await browser.keys([process.platform === 'darwin' ? Key.Command : Key.Control, 'a']);
     await browser.keys(Key.Backspace);
-    await expect($('.abyss-annotation-card-row')).toHaveAttribute('aria-setsize', '10000');
+    await expect($('.abyss-annotation-card-row:first-of-type')).toHaveAttribute(
+      'aria-setsize',
+      '10000',
+    );
 
     await browser.execute(() => {
       document.querySelector<HTMLButtonElement>('.abyss-annotation-card')?.focus();
@@ -1525,7 +1540,9 @@ describe('PDF reader sidebar', () => {
       scrollHost.dispatchEvent(new Event('scroll'));
     });
     await browser.waitUntil(
-      async () => Number(await $('.abyss-annotation-card-row').getAttribute('aria-posinset')) > 500,
+      async () =>
+        Number(await $('.abyss-annotation-card-row:first-of-type').getAttribute('aria-posinset')) >
+        500,
       { timeout: 5_000, timeoutMsg: 'Annotation virtual window did not advance.' },
     );
     const virtualRoving = await browser.execute(() => {
@@ -1712,116 +1729,20 @@ describe('PDF reader sidebar', () => {
     expect(coarseRestingGeometry.cardHeight).toBeLessThanOrEqual(152);
     await setCoarseAnnotationGeometry(false);
 
-    const firstColor = $('[data-sidebar-panel="annotations"] [data-annotation-color]');
+    const firstColor = $('[data-sidebar-panel="annotations"] [data-annotation-color]:first-child');
     await firstColor.moveTo();
-    try {
-      await $('.tooltip').waitForDisplayed({
-        timeout: 2_000,
-        timeoutMsg: 'Color meaning tooltip did not become visible while its chip was hovered.',
-      });
-    } catch (cause) {
-      const diagnostic = await browser.execute(() => ({
-        hovered: document
-          .querySelector('[data-sidebar-panel="annotations"] [data-annotation-color]')
-          ?.matches(':hover'),
-        tooltips: Array.from(document.querySelectorAll<HTMLElement>('.tooltip')).map((tooltip) => ({
-          display: getComputedStyle(tooltip).display,
-          hidden: tooltip.hidden,
-          text: tooltip.textContent,
-          visibility: getComputedStyle(tooltip).visibility,
-        })),
-      }));
-      throw new Error(
-        `Color meaning tooltip did not become visible: ${JSON.stringify(diagnostic)}; ${String(cause)}`,
-      );
-    }
-    const tooltipExitPoint = await browser.execute(() => {
-      const width = window.innerWidth;
-      const height = window.innerHeight;
-      const xs = [
-        Math.round(width / 2),
-        24,
-        width - 24,
-        Math.round(width / 4),
-        Math.round((width * 3) / 4),
-      ];
-      const ys = [
-        Math.round(height / 2),
-        Math.round(height / 4),
-        Math.round((height * 3) / 4),
-        height - 24,
-      ];
-      for (const y of ys) {
-        for (const x of xs) {
-          if (x < 16 || y < 64 || x >= width - 16 || y >= height - 16) continue;
-          const hit = document.elementFromPoint(x, y);
-          if (hit === null) continue;
-          if (hit.closest('.tooltip') !== null) continue;
-          let inert = true;
-          for (
-            let element: Element | null = hit;
-            element !== null;
-            element = element.parentElement
-          ) {
-            if (
-              element.hasAttribute('aria-label') ||
-              element.hasAttribute('title') ||
-              getComputedStyle(element).getPropertyValue('-webkit-app-region') === 'drag'
-            ) {
-              inert = false;
-              break;
-            }
-          }
-          if (inert) return { x, y };
-        }
-      }
-      throw new Error(`No inert interior tooltip exit point: ${width}x${height}.`);
-    });
-    await movePointerTo(tooltipExitPoint.x, tooltipExitPoint.y);
-    try {
-      await browser.waitUntil(async () => !(await $('.tooltip').isDisplayed()), {
-        timeout: 2_000,
-        timeoutMsg: 'Color meaning tooltip did not close after pointer exit.',
-      });
-    } catch (cause) {
-      const diagnostic = await browser.execute(({ x, y }) => {
-        const hit = document.elementFromPoint(x, y);
-        let dragAncestor: string | null = null;
-        for (let element: Element | null = hit; element !== null; element = element.parentElement) {
-          if (getComputedStyle(element).getPropertyValue('-webkit-app-region') === 'drag') {
-            dragAncestor = element.outerHTML.slice(0, 400);
-            break;
-          }
-        }
-        return {
-          dragAncestor,
-          focused: document.hasFocus(),
-          hovered: document
-            .querySelector('[data-sidebar-panel="annotations"] [data-annotation-color]')
-            ?.matches(':hover'),
-          hit: hit?.outerHTML.slice(0, 400) ?? null,
-          tooltipOwner: hit?.closest('[aria-label], [title]')?.outerHTML.slice(0, 400) ?? null,
-          tooltips: Array.from(document.querySelectorAll<HTMLElement>('.tooltip'), (tooltip) => {
-            const style = getComputedStyle(tooltip);
-            return {
-              display: style.display,
-              hidden: tooltip.hidden,
-              text: tooltip.textContent,
-              visibility: style.visibility,
-            };
-          }),
-        };
-      }, tooltipExitPoint);
-      throw new Error(
-        `Color meaning tooltip did not close after pointer exit: ${JSON.stringify({ point: tooltipExitPoint, ...diagnostic })}; ${String(cause)}`,
-      );
-    }
+    await browser.pause(550);
+    await expect($('.tooltip')).not.toBeDisplayed();
+    expect(await firstColor.getAttribute('aria-label')).toBeTruthy();
+    await movePointerTo(2, 2);
 
     await browser.execute(() => {
       const reader = document.querySelector<HTMLElement>('.abyss-documents');
       const viewer = reader?.querySelector<HTMLElement>('.pdfViewerContainer') ?? null;
       const page = viewer?.querySelector<HTMLElement>('[data-page-number="1"]') ?? null;
-      const canvas = document.querySelector<HTMLCanvasElement>('[data-page-number="1"] canvas');
+      const canvas = document.querySelector<HTMLCanvasElement>(
+        '[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)',
+      );
       const panel =
         reader?.querySelector<HTMLElement>('[data-sidebar-panel="annotations"]') ?? null;
       const footer = panel?.querySelector<HTMLElement>('[data-annotation-footer]') ?? null;
@@ -1898,7 +1819,7 @@ describe('PDF reader sidebar', () => {
         scheduleSample();
       };
       const removedTarget = (node: Node, target: Node): boolean =>
-        node === target || (node.instanceOf(Element) && node.contains(target));
+        node === target || (node instanceof Element && node.contains(target));
       const processRecords = (records: readonly MutationRecord[]): void => {
         state.mutationSamples += records.length;
         for (const record of records) {
@@ -1924,10 +1845,11 @@ describe('PDF reader sidebar', () => {
       scheduleSample();
     });
     try {
-      await $('[data-sidebar-panel="annotations"] [data-annotation-color]').click();
+      await firstColor.click();
       await browser.waitUntil(
         async () =>
-          Number(await $('.abyss-annotation-card-row').getAttribute('aria-setsize')) < 1000,
+          Number(await $('.abyss-annotation-card-row:first-of-type').getAttribute('aria-setsize')) <
+          1000,
         { timeout: 5_000, timeoutMsg: 'Semantic color facet did not filter the data model.' },
       );
       const filteredColors = await browser.execute(() =>
@@ -2013,7 +1935,7 @@ describe('PDF reader sidebar', () => {
           }
         ).__abyssTask9Continuity;
         const currentCanvas = document.querySelector<HTMLCanvasElement>(
-          '[data-page-number="1"] canvas',
+          '[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)',
         );
         if (state === undefined || currentCanvas === null)
           throw new Error('Annotation continuity probe is incomplete.');

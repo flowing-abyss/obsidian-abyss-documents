@@ -16,7 +16,9 @@ async function openPdf(path = 'Documents/text-12-pages.pdf'): Promise<void> {
     { path, pluginId },
   );
   await $('[data-abyss-document]').waitForDisplayed({ timeout: 15_000 });
-  await $('.pdfViewer canvas').waitForExist({ timeout: 15_000 });
+  await $(
+    '.pdfViewer [data-page-number="1"] .canvasWrapper > canvas:not(.detailView)',
+  ).waitForExist({ timeout: 15_000 });
   await waitForPdfPageReady();
 }
 
@@ -120,7 +122,7 @@ async function startMenuMutationMonitor(): Promise<void> {
       observer: new MutationObserver((records) => {
         for (const record of records) {
           for (const added of Array.from(record.addedNodes)) {
-            if (!added.instanceOf(Element)) continue;
+            if (!(added instanceof Element)) continue;
             if (added.matches('.menu')) monitor.additions += 1;
             monitor.additions += added.querySelectorAll('.menu').length;
           }
@@ -362,11 +364,19 @@ describe('reader compact toolbar', () => {
         .filter((element) => element.offsetParent !== null)
         .map((element) => {
           const bounds = element.getBoundingClientRect();
+          const main = element.parentElement
+            ?.querySelector('.abyss-reader-split-main')
+            ?.getBoundingClientRect();
           return {
             control: element.dataset['control'] ?? element.dataset['annotationTool'] ?? null,
             height: bounds.height,
             isSplitDisclosure: element.classList.contains('abyss-reader-split-menu'),
             isSplitMain: element.classList.contains('abyss-reader-split-main'),
+            rightOfMain:
+              main !== undefined &&
+              Math.abs(bounds.left - main.right) < 1 &&
+              bounds.top === main.top &&
+              bounds.bottom === main.bottom,
             width: bounds.width,
           };
         }),
@@ -377,15 +387,15 @@ describe('reader compact toolbar', () => {
           !isSplitMain && !isSplitDisclosure && height < 32,
       ),
     ).toEqual([]);
+    const disclosures = targets.filter(({ isSplitDisclosure }) => isSplitDisclosure);
+    expect(disclosures.length).toBeGreaterThan(0);
     expect(
-      targets.filter(
-        ({ isSplitDisclosure, width, height }) => isSplitDisclosure && (width < 32 || height !== 8),
-      ),
+      disclosures.filter(({ width, rightOfMain }) => width < 24 || width > 26 || !rightOfMain),
     ).toEqual([]);
     expect(
       targets.filter(
         ({ isSplitMain, width, height }) =>
-          isSplitMain && (width < 32 || width > 36 || height !== 24),
+          isSplitMain && (width < 32 || width > 36 || height !== width),
       ),
     ).toEqual([]);
     expect(
@@ -486,14 +496,11 @@ describe('reader compact toolbar', () => {
 
     const fit = $('[data-control="fit"]');
     await fit.moveTo();
-    await browser.waitUntil(
-      async () => (await countDisplayedExactTooltips('Fit width — more fit options')) > 0,
-      {
-        interval: 100,
-        timeout: 3_000,
-        timeoutMsg: 'Fit tooltip did not become visible.',
-      },
-    );
+    await browser.waitUntil(async () => (await countDisplayedExactTooltips('Fit width')) > 0, {
+      interval: 100,
+      timeout: 3_000,
+      timeoutMsg: 'Fit tooltip did not become visible.',
+    });
 
     const iconControls = await browser.execute(() =>
       Array.from(
@@ -584,13 +591,13 @@ describe('reader compact toolbar', () => {
     });
     expect(presentations).toEqual({
       colors: {
-        freetext: { color: '#2ea8e5', hasMarker: true, label: 'Text — Blue — inactive' },
+        freetext: { color: '#2ea8e5', hasMarker: true, label: 'Text, Blue' },
         highlight: {
           color: '#ff6666',
           hasMarker: true,
-          label: 'Sticky Highlight — Red — Select mode',
+          label: 'Sticky Highlight, Red',
         },
-        ink: { color: '#5fb236', hasMarker: true, label: 'Ink — Green — inactive' },
+        ink: { color: '#5fb236', hasMarker: true, label: 'Ink, Green' },
       },
       mode: 'select',
     });
@@ -993,7 +1000,7 @@ describe('reader compact toolbar', () => {
       // PDF.js redraws pages for pageColors; the reader shell stays mounted.
       const tracked = [reader, container, viewer];
       const removedTarget = (node: Node, target: Node): boolean =>
-        node === target || (node.instanceOf(Element) && node.contains(target));
+        node === target || (node instanceof Element && node.contains(target));
       const sample = (): void => {
         if (
           document.querySelector('[data-abyss-document]') !== reader ||
@@ -1071,7 +1078,9 @@ describe('reader compact toolbar', () => {
   });
 
   it('applies Fit page and explicit Two-page Continuous layout without an empty render frame', async () => {
-    await $('.pdfViewer canvas').waitForDisplayed({ timeout: 5_000 });
+    await $(
+      '.pdfViewer [data-page-number="1"] .canvasWrapper > canvas:not(.detailView)',
+    ).waitForDisplayed({ timeout: 5_000 });
     await browser.execute(() => {
       const container = document.querySelector<HTMLElement>('.pdfViewerContainer');
       const viewer = document.querySelector<HTMLElement>('.pdfViewer');
@@ -1166,7 +1175,7 @@ describe('reader compact toolbar', () => {
             (removed) =>
               removed === monitor.page ||
               removed === monitor.canvas ||
-              (removed.instanceOf(Element) &&
+              (removed instanceof Element &&
                 (removed.contains(monitor.page) || removed.contains(monitor.canvas))),
           ),
         );
@@ -1360,7 +1369,7 @@ describe('reader compact toolbar', () => {
         await sidebarToggle.click();
         await expect(sidebarToggle).toHaveAttribute('aria-pressed', String(sidebarOpen));
       }
-      for (const width of [1440, 1024, 768, 480, 390]) {
+      for (const width of [1440, 1024, 768, 601, 600, 480, 390, 320]) {
         const geometry = await browser.execute((readerWidth) => {
           const reader = document.querySelector<HTMLElement>('.abyss-documents');
           if (reader === null) throw new Error('Reader is missing.');
@@ -1388,7 +1397,7 @@ describe('reader compact toolbar', () => {
             throw new Error('Three-zone toolbar geometry is incomplete.');
           const contentBounds = zones.map((zone) => {
             const visibleChildren = Array.from(zone.children)
-              .filter((child): child is HTMLElement => child.instanceOf(HTMLElement))
+              .filter((child): child is HTMLElement => child instanceof HTMLElement)
               .filter((child) => child.offsetParent !== null)
               .map((child) => child.getBoundingClientRect());
             return {
@@ -1403,6 +1412,10 @@ describe('reader compact toolbar', () => {
           const toolbarContentRight =
             toolbarBounds.right - Number.parseFloat(toolbarStyle.paddingRight);
           const navigationBounds = navigation.getBoundingClientRect();
+          const lastCenter =
+            (contentBounds[2]?.left ?? toolbarContentRight) -
+            Number.parseFloat(toolbarStyle.columnGap) -
+            navigationBounds.width / 2;
           const visibleTools = Array.from(
             toolbar.querySelectorAll<HTMLElement>('[data-annotation-tool]'),
           )
@@ -1420,7 +1433,7 @@ describe('reader compact toolbar', () => {
             navigationCenterDelta: Math.abs(
               navigationBounds.left +
                 navigationBounds.width / 2 -
-                (toolbarContentLeft + toolbarContentRight) / 2,
+                Math.min((toolbarContentLeft + toolbarContentRight) / 2, lastCenter),
             ),
             noZoneOverlap:
               (contentBounds[0]?.right ?? Number.POSITIVE_INFINITY) <=

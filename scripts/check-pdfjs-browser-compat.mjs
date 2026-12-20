@@ -142,7 +142,7 @@ async function extractWorkerText(workerSource) {
   context.fixtureBytes = Array.from(await createReadonlyAnnotationFixture(false));
   runInContext(
     `receive({ targetName: 'worker', sourceName: 'main', action: 'GetDocRequest',
-    callbackId: 1, data: { docId: 'd0', apiVersion: '6.4.299',
+    callbackId: 1, data: { docId: 'd0', apiVersion: '6.5.438',
       data: Uint8Array.from(fixtureBytes), disableAutoFetch: true,
       evaluatorOptions: { isOffscreenCanvasSupported: false,
         isImageDecoderSupported: false, ignoreErrors: true } } });`,

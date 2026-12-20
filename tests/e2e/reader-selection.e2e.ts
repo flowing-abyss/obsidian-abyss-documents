@@ -77,7 +77,9 @@ async function openPdf(path: string): Promise<void> {
     { path, pluginId },
   );
   await $(activeReaderSelector).waitForDisplayed({ timeout: 15_000 });
-  await $(activeReaderDescendant('[data-page-number="1"] .textLayer span')).waitForExist({
+  await $(
+    activeReaderDescendant('[data-page-number="1"] .textLayer > span:first-of-type'),
+  ).waitForExist({
     timeout: 15_000,
   });
 }
@@ -691,7 +693,7 @@ async function installOverlapContinuityTrace(expectedIds: readonly string[]): Pr
         viewerDisconnects: 0,
       };
       const removedTarget = (node: Node, target: Node): boolean =>
-        node === target || (node.instanceOf(Element) && node.contains(target));
+        node === target || (node instanceof Element && node.contains(target));
       const sample = (): void => {
         const currentCards = Array.from(
           reader.querySelectorAll<HTMLElement>('.abyss-annotation-card'),
@@ -718,7 +720,7 @@ async function installOverlapContinuityTrace(expectedIds: readonly string[]): Pr
           state.phantomOrReadOnlyRows += 1;
       };
       const cardsWithin = (node: Node): HTMLElement[] => {
-        if (!node.instanceOf(Element)) return [];
+        if (!(node instanceof Element)) return [];
         return [
           ...(node.matches('.abyss-annotation-card') ? [node as HTMLElement] : []),
           ...Array.from(node.querySelectorAll<HTMLElement>('.abyss-annotation-card')),
@@ -800,8 +802,7 @@ async function waitForInitialContextualActivation(): Promise<void> {
         const comment = popover?.querySelector<HTMLTextAreaElement>('[aria-label="Comment"]');
         return (
           document.querySelectorAll('.highlightEditor.selectedEditor').length === 1 &&
-          popover !== null &&
-          popover.hidden === false &&
+          popover?.hidden === false &&
           comment !== null &&
           comment !== undefined &&
           !comment.disabled
@@ -2412,7 +2413,7 @@ async function installCreationContinuityProbe(): Promise<void> {
     const activation = popover.querySelector<HTMLElement>('[aria-label="Comment"]');
     if (activation === null) throw new Error('Creation metadata input is unavailable.');
     const removesTarget = (removed: Node, target: Node): boolean =>
-      removed === target || (removed.instanceOf(Element) && removed.contains(target));
+      removed === target || (removed instanceof Element && removed.contains(target));
     const record = (
       type: string,
       card = document.querySelector<HTMLElement>('.abyss-annotation-card'),
@@ -2432,7 +2433,7 @@ async function installCreationContinuityProbe(): Promise<void> {
       for (const recordValue of records) {
         if (
           recordValue.type === 'attributes' &&
-          recordValue.target.instanceOf(HTMLElement) &&
+          recordValue.target instanceof HTMLElement &&
           recordValue.target.matches('.abyss-annotation-card')
         ) {
           captureCard(recordValue.target);
@@ -3453,6 +3454,36 @@ describe('reader selection-first annotations', () => {
     await expect($(selectionEditorSelector)).not.toBeDisplayed();
   });
 
+  it('saves both highlights across a reading profile change without losing the first editor', async () => {
+    let hash = await vaultFileSha256(workingPath);
+    for (const [index, color] of ['#ffd400', '#5fb236'].entries()) {
+      await selectFixtureText(index + 1);
+      const palette = $(selectionEditorSelector);
+      await palette.waitForDisplayed({ timeout: 5_000 });
+      await palette.$(`[data-editor-color="${color}"]`).click();
+      await expect($$('.highlightEditor')).toBeElementsArrayOfSize(index + 1);
+      await expect(palette.$('[data-action="delete-annotation"]')).toBeDisplayed();
+      await browser.keys(Key.Escape);
+      await expect(palette).not.toBeDisplayed();
+      hash = await waitForPdfBytesToChange(workingPath, hash);
+      if (index === 0) {
+        await $('[data-control="overflow"]').click();
+        await $('//*[contains(@class, "menu-item-title") and normalize-space(.)="Sepia"]').click();
+        await expect($('[data-abyss-document]')).toHaveAttribute('data-reading-profile', 'sepia');
+        await waitForNativeHighlightReadiness();
+        await expect($('.highlightEditor')).toBeDisplayed();
+      }
+    }
+    await reopenPdf(workingPath);
+    const annotations = await nativePageOneAnnotations();
+    expect(
+      annotations.filter((item) => item.annotationType === 9).map((item) => item.color),
+    ).toEqual([
+      [255, 212, 0],
+      [95, 178, 54],
+    ]);
+  });
+
   it('saves and reopens neutral highlight comment link and tag selections', async () => {
     let hash = await vaultFileSha256(workingPath);
 
@@ -3652,7 +3683,8 @@ describe('reader selection-first annotations', () => {
       await $('[data-tab="annotations"]').click();
       await $('.abyss-annotation-card').waitForExist({ timeout: 10_000 });
       await installPersistedActivationTrace(fixture);
-      await $('.abyss-annotation-card').click({ button: 'right' });
+      await $('.abyss-annotation-card').moveTo();
+      await $('[data-action="edit-annotation"]').click();
       await assertEditablePersistedActivation(fixture);
       await expect($(`${nativeEditorSelector} [aria-label="Comment"]`)).toHaveValue(
         fixture.kind === 'freetext' ? 'Persisted FreeText caret caret' : comment,
@@ -4093,7 +4125,9 @@ describe('reader selection-first annotations', () => {
     ].entries()) {
       if (index > 0) {
         await $('[data-control="previous-page"]').click();
-        await $('[data-page-number="1"] .textLayer span').waitForDisplayed({ timeout: 5_000 });
+        await $('[data-page-number="1"] .textLayer > span:first-of-type').waitForDisplayed({
+          timeout: 5_000,
+        });
       }
       await dragFixtureTextWhileInspectingPalette({
         endRatio: fixture.endRatio,

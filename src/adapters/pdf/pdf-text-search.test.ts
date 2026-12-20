@@ -526,13 +526,41 @@ describe('PdfTextSearch', () => {
       updates.map((update) => [update.complete, update.hits.map((hit) => hit.pageIndex)]),
     ).toEqual([
       [false, [0]],
-      [false, [0]],
       [true, [0, 2]],
     ]);
     expect(updates.every((update) => Object.isFrozen(update) && Object.isFrozen(update.hits))).toBe(
       true,
     );
     expect(updates[0]?.hits).not.toBe(updates[1]?.hits);
+    const first = updates[0]?.hits[0];
+    expect(first).toBe(updates[1]?.hits[0]);
+    expect(Object.isFrozen(first)).toBe(true);
+    expect(Object.isFrozen(first?.previewMatches)).toBe(true);
+    expect(Object.isFrozen(first?.previewMatches[0])).toBe(true);
+  });
+
+  it('publishes the first match promptly, batches bursts, and completes even inside an interval', async () => {
+    let clock = 0;
+    vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const { pdf } = pdfWithPages(
+      Array.from({ length: 700 }, () => content('needle')),
+      () => {
+        clock += 1;
+      },
+    );
+    const counts: number[] = [];
+    const result = await new PdfTextSearch(pdf).search(
+      'needle',
+      new AbortController().signal,
+      (update) => {
+        counts.push(update.hits.length);
+      },
+    );
+    expect(counts[0]).toBe(1);
+    expect(counts[counts.length - 1]).toBe(700);
+    expect(counts.length).toBeGreaterThan(2);
+    expect(counts.length).toBeLessThan(50);
+    expect(result.complete).toBe(true);
   });
 
   it('stops promptly when cancelled during page extraction', async () => {

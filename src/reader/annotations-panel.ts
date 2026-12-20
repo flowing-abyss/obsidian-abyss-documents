@@ -1,4 +1,4 @@
-import { setIcon, setTooltip } from 'obsidian';
+import { setIcon } from 'obsidian';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { DocumentLocation } from '../document-core/document.js';
 import { maximizeReaderCounter, recordReaderPerformanceSample } from '../reader-performance.js';
@@ -261,7 +261,7 @@ export class AnnotationsPanel {
   }
 
   setProjectedAnnotations(rows: readonly AnnotationProjectionRow[]): void {
-    if (sameProjectionRows(this.projectionRows, rows)) return;
+    if (this.state === this.dataState() && sameProjectionRows(this.projectionRows, rows)) return;
     this.clearResolutionFeedback();
     this.clearLoadingTimer();
     this.loadingVisible = false;
@@ -471,9 +471,14 @@ export class AnnotationsPanel {
         pressed: selected.has(normalize(facet.color)),
       }));
     if (sameColorFacetPresentation(this.renderedColors, visible)) return;
+    const focused = this.colorRows.querySelector<HTMLElement>(':focus')?.dataset['annotationColor'];
     this.renderedColors = visible;
     this.colorRows.replaceChildren();
-    for (const facet of visible) this.colorRows.append(this.createColorFacetChip(facet));
+    for (const facet of visible) {
+      const chip = this.createColorFacetChip(facet);
+      this.colorRows.append(chip);
+      if (facet.color === focused) chip.focus({ preventScroll: true });
+    }
     this.recordPanelDomMaximum();
   }
 
@@ -485,7 +490,7 @@ export class AnnotationsPanel {
     chip.dataset['annotationColor'] = facet.color;
     chip.style.setProperty('--abyss-annotation-color', facet.color);
     chip.setAttribute('aria-pressed', String(facet.pressed));
-    configureColorFacetTooltip(chip, facet, facet.accessibleLabel);
+    chip.setAttribute('aria-label', facet.accessibleLabel);
     const swatch = ownerWindow(this.root).createSpan();
     swatch.className = 'abyss-annotation-color-chip-swatch';
     swatch.setAttribute('aria-hidden', 'true');
@@ -804,11 +809,7 @@ export class AnnotationsPanel {
       (color === null ? null : colorSetting(color, this.options.colorNames)) ??
       (color === null ? null : colorSetting(color, this.options.colorMeanings)) ??
       (color === null ? 'No color' : 'Custom color');
-    const label = `Edit color, comment, or delete — ${semanticColor}`;
-    if (action.title !== label) {
-      action.title = label;
-      setTooltip(action, label, { delay: 250 });
-    }
+    const label = `Edit annotation, ${semanticColor}`;
     setAttributeIfChanged(action, 'aria-label', label);
   }
 
@@ -1282,7 +1283,7 @@ export class AnnotationsPanel {
       configuredNameIsUnique && normalize(configuredName) !== normalize(facet.meaning)
         ? configuredName
         : `Color ${String(peers.indexOf(facet) + 1)} of ${String(peers.length)}`;
-    return `${facet.meaning} — ${qualifier}, ${count}`;
+    return `${facet.meaning}, ${qualifier}, ${count}`;
   }
 }
 
@@ -1340,8 +1341,7 @@ function sameProjectionRows(
   next: readonly AnnotationProjectionRow[],
 ): boolean {
   return (
-    current !== null &&
-    current.length === next.length &&
+    current?.length === next.length &&
     current.every((row, index) => {
       const candidate = next[index];
       return (
@@ -1371,17 +1371,6 @@ function collectColorFacets(
     count,
     meaning: colorMeaning(color, meanings),
   })).sort((left, right) => left.color.localeCompare(right.color));
-}
-
-function configureColorFacetTooltip(
-  chip: HTMLButtonElement,
-  facet: AnnotationColorFacet,
-  accessibleLabel: string,
-): void {
-  const tooltip = facet.meaning.length > 0 ? facet.meaning : 'Color';
-  chip.title = tooltip;
-  setTooltip(chip, tooltip, { delay: 250 });
-  chip.setAttribute('aria-label', accessibleLabel);
 }
 
 function retainSelectedColor(counts: Map<string, number>, selectedColor: string): void {

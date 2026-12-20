@@ -3,7 +3,7 @@
   "name": "Abyss Documents",
   "version": "0.1.0",
   "minAppVersion": "1.13.4",
-  "description": "A native document reading interface for PDF files in Obsidian.",
+  "description": "Read, search, and annotate PDF files in your vault.",
   "author": "flowing-abyss",
   "authorUrl": "https://github.com/flowing-abyss",
   "fundingUrl": "https://boosty.to/flowing-abyss/donate",

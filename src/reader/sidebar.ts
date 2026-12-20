@@ -156,7 +156,6 @@ export class ReaderSidebar {
     close.className = 'clickable-icon abyss-reader-sidebar-close';
     close.dataset['action'] = 'close-sidebar';
     close.setAttribute('aria-label', 'Close document sidebar');
-    close.title = 'Close document sidebar';
     setIcon(close, 'x');
     close.addEventListener('click', () => {
       this.close();

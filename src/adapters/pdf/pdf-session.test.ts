@@ -143,7 +143,7 @@ describe('PdfDocumentSession', () => {
     expect(batches).toHaveLength(1);
   });
 
-  it('keeps successful annotation pages and diagnoses an isolated page failure', async () => {
+  it('emits readable pages but rejects an incomplete list before it can be cached', async () => {
     const cause = new Error('annotation worker failed');
     const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { session } = sessionFixture({
@@ -160,9 +160,11 @@ describe('PdfDocumentSession', () => {
     });
     const annotations: DocumentAnnotation[] = [];
 
-    await session.listAnnotations(new AbortController().signal, (batch) => {
-      annotations.push(...batch);
-    });
+    await expect(
+      session.listAnnotations(new AbortController().signal, (batch) => {
+        annotations.push(...batch);
+      }),
+    ).rejects.toThrow(/page 2/u);
 
     expect(annotations.map(({ identity }) => identity)).toEqual([
       { kind: 'stable', id: 'highlight-1' },
@@ -408,23 +410,23 @@ describe('PdfDocumentSession', () => {
     expect(search.cachedPageCount).toBe(0);
   });
 
-  it('cleans up and destroys the PDF exactly once when close is called twice', async () => {
-    const { cleanup, destroy, session } = sessionFixture();
+  it('cancels a pending render through destroy exactly once without running cleanup first', async () => {
+    const cleanup = vi.fn(async () => {
+      throw new Error('startCleanup: Page 1 is currently rendering.');
+    });
+    const { destroy, session } = sessionFixture({ cleanup });
 
     await Promise.all([session.close(), session.close()]);
     await session.close();
 
-    expect(cleanup).toHaveBeenCalledOnce();
+    expect(cleanup).not.toHaveBeenCalled();
     expect(destroy).toHaveBeenCalledOnce();
   });
 
-  it('still destroys the loading task and reports an owned close error when cleanup fails', async () => {
-    const cause = new Error('cleanup failed');
-    const { destroy, session } = sessionFixture({
-      cleanup: vi.fn(async () => {
-        throw cause;
-      }),
-    });
+  it('reports the original error if the PDF loading task cannot be destroyed', async () => {
+    const cause = new Error('destroy failed');
+    const { destroy, session } = sessionFixture();
+    destroy.mockRejectedValueOnce(cause);
 
     await expect(session.close()).rejects.toMatchObject({
       cause,

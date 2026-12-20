@@ -18,6 +18,7 @@ import { createPdfDocumentViewport, PdfDocumentViewport } from './pdf-viewport.j
 type Listener = (event: unknown) => void;
 
 interface FakePageView {
+  pageColors?: object | null;
   readonly div: HTMLElement;
   draw: ReturnType<typeof vi.fn<() => Promise<void>>>;
   hasEditableAnnotations(): boolean;
@@ -360,7 +361,7 @@ function viewerRuntime(findOptions: ViewerRuntimeOptions = {}) {
     readonly update = vi.fn();
     readonly documents: Array<PDFDocumentProxy | null> = [];
     readonly findDocumentsBeforeViewerOwnership: Array<Array<PDFDocumentProxy | null>> = [];
-    readonly pageColorsAtSetDocument: Array<object | null> = [];
+    readonly refresh = vi.fn();
     readonly pageViews: FakePageView[] = [];
     readonly annotationEditorRequests: Array<Record<string, unknown>> = [];
     annotationEditorRequestHook:
@@ -389,11 +390,11 @@ function viewerRuntime(findOptions: ViewerRuntimeOptions = {}) {
         enablePermissions: boolean;
         supportsPinchToZoom: boolean;
         maxCanvasPixels: number;
-        pageColors: object;
+        pageColors?: object;
         commentManager?: unknown;
       },
     ) {
-      this.pageColors = options.pageColors;
+      this.pageColors = options.pageColors ?? null;
       this.currentAnnotationEditorMode = options.annotationEditorMode;
       state.viewer = this;
     }
@@ -437,7 +438,6 @@ function viewerRuntime(findOptions: ViewerRuntimeOptions = {}) {
     setDocument(pdfDocument: PDFDocumentProxy | null): void {
       this.findDocumentsBeforeViewerOwnership.push([...this.options.findController.documents]);
       this.documents.push(pdfDocument);
-      this.pageColorsAtSetDocument.push(this.pageColors === null ? null : { ...this.pageColors });
       this.options.viewer.replaceChildren();
       this.pageViews.length = 0;
       if (pdfDocument === null) {
@@ -1130,14 +1130,14 @@ describe('PdfDocumentViewport', () => {
     });
   });
 
-  it('flushes before document rebind and rejects stale page-view render events', async () => {
+  it('flushes before repaint and keeps the existing page annotations', async () => {
     const { eventBus, events, runtime, viewer, viewport } = await annotationBarrierFixture([
       ['old-document-retained'],
       [],
       [],
     ]);
     eventBus.dispatch('pagesinit', {});
-    const oldPageViews = [0, 1, 2].map((pageIndex) => viewer.getPageView(pageIndex));
+    const stalePageViews = viewer.pageViews.map((page) => ({ ...page }));
 
     eventBus.dispatch('annotationeditormodechanged', { source: viewer, mode: 0 });
     viewport.setReadingColors({
@@ -1148,7 +1148,7 @@ describe('PdfDocumentViewport', () => {
       imageDim: 0.1,
     });
     for (let pageNumber = 1; pageNumber <= 3; pageNumber += 1)
-      dispatchAnnotationLayer(runtime, pageNumber, oldPageViews[pageNumber - 1]);
+      dispatchAnnotationLayer(runtime, pageNumber, stalePageViews[pageNumber - 1]);
     await nextFrame();
 
     expect(events.filter((event) => event.type === 'annotation-snapshot')).toEqual([
@@ -2672,7 +2672,7 @@ describe('PdfDocumentViewport', () => {
     expect(handleTextLayerRendered.mock.calls).toEqual([[0], [2]]);
   });
 
-  it('invalidates selection on zoom layout navigation document rebind and session change', async () => {
+  it('invalidates selection on zoom layout navigation color change and session change', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     if (eventBus === undefined) throw new Error('Expected a fake event bus.');
@@ -2707,7 +2707,7 @@ describe('PdfDocumentViewport', () => {
     expect(invalidate.mock.calls).toHaveLength(previousCalls + 1);
   });
 
-  it('clears pending and finalized selection across the actual document rebind lifecycle', async () => {
+  it('clears pending and finalized selection across a color change', async () => {
     const pendingFixture = await mountedViewport(3);
     const pendingBus = pendingFixture.runtime.state.eventBus;
     if (pendingBus === undefined) throw new Error('Expected a fake event bus.');
@@ -2857,6 +2857,7 @@ describe('PdfDocumentViewport', () => {
     const viewer = fixture.runtime.state.viewer;
     if (viewer === undefined) throw new Error('Expected a fake viewer.');
 
+    expect(viewer.pageColors).toBeNull();
     expect(viewer.options).toMatchObject({
       textLayerMode: 1,
       annotationMode: 2,
@@ -2866,7 +2867,6 @@ describe('PdfDocumentViewport', () => {
       enablePermissions: true,
       supportsPinchToZoom: true,
       maxCanvasPixels: 16_777_216,
-      pageColors: { background: '#fafafa', foreground: '#202020' },
     });
     const commentManager = viewer.options.commentManager;
     expect(commentManager).toBeTypeOf('object');
@@ -3038,7 +3038,7 @@ describe('PdfDocumentViewport', () => {
     eventBus.dispatch('pagesinit', {});
 
     expect(linkService.pages).toEqual([]);
-    expect(linkService.positions).toEqual([[1, 0, 24]]);
+    expect(linkService.positions).toEqual([[1, 0, 56]]);
     expect(viewer.currentScale).toBe(1);
     expect(viewer.currentScaleValue).toBe('page-fit');
     expect(viewer.focus).toHaveBeenCalledOnce();
@@ -3064,10 +3064,10 @@ describe('PdfDocumentViewport', () => {
       y: 49,
     });
 
-    expect(linkService.positions).toEqual([[1, 20, 771]]);
+    expect(linkService.positions).toEqual([[1, 20, 803]]);
   });
 
-  it('passes bottom-left coordinate space through unchanged', async () => {
+  it('leaves room above bottom-left destinations', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const linkService = fixture.runtime.state.linkService;
@@ -3082,7 +3082,46 @@ describe('PdfDocumentViewport', () => {
       y: 49,
     });
 
-    expect(linkService.positions).toEqual([[1, 20, 49]]);
+    expect(linkService.positions).toEqual([[1, 20, 81]]);
+  });
+
+  it('clamps the navigation margin at the top of the page for both coordinate systems', async () => {
+    const fixture = await mountedViewport(3);
+    const { eventBus, linkService } = fixture.runtime.state;
+    if (eventBus === undefined || linkService === undefined)
+      throw new Error('Expected viewer components.');
+    // eslint-disable-next-line @typescript-eslint/unbound-method -- Vitest configures the mock.
+    vi.mocked(fixture.documentProxy.getPage).mockResolvedValue({
+      view: [0, 0, 600, 800],
+    } as Awaited<ReturnType<PDFDocumentProxy['getPage']>>);
+    eventBus.dispatch('pagesinit', {});
+    await fixture.viewport.goTo({
+      coordinateSpace: 'pdf-points-bottom-left',
+      pageIndex: 0,
+      y: 490,
+    });
+    await fixture.viewport.goTo({ coordinateSpace: 'page-points-top-left', pageIndex: 0, y: 12 });
+    expect(linkService.positions).toEqual([
+      [1, 0, 500],
+      [1, 0, 800],
+    ]);
+  });
+
+  it('reports the reading line from the first visible page as scrolling moves within a page', async () => {
+    const fixture = await mountedViewport(3);
+    const { eventBus } = fixture.runtime.state;
+    if (eventBus === undefined) throw new Error('Expected viewer components.');
+    const events: ViewportEvent[] = [];
+    fixture.viewport.onEvent((event) => events.push(event));
+    for (const top of [Number.NaN, 700, 700, 210]) {
+      eventBus.dispatch('updateviewarea', { location: { pageNumber: 2, top } });
+    }
+    expect(events).toEqual(
+      [666, 176].map((y) => ({
+        type: 'reading-position',
+        location: { coordinateSpace: 'pdf-points-bottom-left', pageIndex: 1, y },
+      })),
+    );
   });
 
   it('lets only the latest deferred top-left navigation reach PDF.js', async () => {
@@ -3128,7 +3167,7 @@ describe('PdfDocumentViewport', () => {
     >);
     await first;
 
-    expect(linkService.positions).toEqual([[2, 40, 840]]);
+    expect(linkService.positions).toEqual([[2, 40, 872]]);
   });
 
   it('does not let deferred top-left navigation overtake a newer bottom-left destination', async () => {
@@ -3161,7 +3200,7 @@ describe('PdfDocumentViewport', () => {
     page.resolve({ view: [0, 0, 595, 842] } as Awaited<ReturnType<PDFDocumentProxy['getPage']>>);
     await first;
 
-    expect(linkService.positions).toEqual([[3, 70, 80]]);
+    expect(linkService.positions).toEqual([[3, 70, 112]]);
   });
 
   it('settles a stale deferred page rejection quietly after a newer destination wins', async () => {
@@ -3194,7 +3233,7 @@ describe('PdfDocumentViewport', () => {
     page.reject(new Error('stale crop lookup failed'));
 
     await expect(stale).resolves.toBeUndefined();
-    expect(linkService.positions).toEqual([[3, 70, 80]]);
+    expect(linkService.positions).toEqual([[3, 70, 112]]);
   });
 
   it('settles a stale malformed page quietly after a newer destination wins', async () => {
@@ -3227,7 +3266,7 @@ describe('PdfDocumentViewport', () => {
     page.resolve({ view: [0, 0, 595] } as Awaited<ReturnType<PDFDocumentProxy['getPage']>>);
 
     await expect(stale).resolves.toBeUndefined();
-    expect(linkService.positions).toEqual([[3, 70, 80]]);
+    expect(linkService.positions).toEqual([[3, 70, 112]]);
   });
 
   it('rejects a current coordinate lookup failure without navigating', async () => {
@@ -3302,7 +3341,7 @@ describe('PdfDocumentViewport', () => {
         y: 49,
       });
 
-      expect(linkService.positions).toEqual([[1, 20, 793]]);
+      expect(linkService.positions).toEqual([[1, 20, 825]]);
     },
   );
 
@@ -3568,7 +3607,7 @@ describe('PdfDocumentViewport', () => {
     fixture.viewport.setReadingColors(colors);
 
     expect(viewer.pageColors).toEqual({ background: '#f4ecd8', foreground: '#2d281f' });
-    expect(viewer.pageColorsAtSetDocument[viewer.pageColorsAtSetDocument.length - 1]).toEqual({
+    expect(viewer.pageViews[0]?.pageColors).toEqual({
       background: '#f4ecd8',
       foreground: '#2d281f',
     });
@@ -3576,12 +3615,12 @@ describe('PdfDocumentViewport', () => {
     const root = fixture.host.querySelector<HTMLElement>('.pdfViewerContainer');
     expect(root?.style.getPropertyValue('--abyss-reader-brightness')).toBe('0.95');
     const redrawFailure = new Error('redraw failed');
-    vi.spyOn(viewer, 'setDocument').mockImplementationOnce(() => {
+    vi.spyOn(viewer, 'refresh').mockImplementationOnce(() => {
       throw redrawFailure;
     });
 
     expect(() => {
-      fixture.viewport.setReadingColors(colors);
+      fixture.viewport.setReadingColors({ ...colors, foreground: '#222222' });
     }).not.toThrow();
     expect(events[events.length - 1]).toEqual({
       type: 'render-error',
@@ -3590,7 +3629,7 @@ describe('PdfDocumentViewport', () => {
     });
   });
 
-  it('invalidates a deferred coordinate lookup when reading colors replace the PDF lifecycle', async () => {
+  it('keeps a deferred coordinate lookup valid across a color refresh', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const linkService = fixture.runtime.state.linkService;
@@ -3621,7 +3660,7 @@ describe('PdfDocumentViewport', () => {
     page.resolve({ view: [0, 0, 595, 842] } as Awaited<ReturnType<PDFDocumentProxy['getPage']>>);
 
     await expect(navigation).resolves.toBeUndefined();
-    expect(linkService.positions).toEqual([]);
+    expect(linkService.positions).toEqual([[1, 20, 825]]);
   });
 
   it('keeps authored PDF page colors when the Default profile supplies null pageColors', async () => {
@@ -3640,10 +3679,10 @@ describe('PdfDocumentViewport', () => {
     });
 
     expect(viewer.pageColors).toBeNull();
-    expect(viewer.documents).toEqual([fixture.documentProxy, null, fixture.documentProxy]);
+    expect(viewer.documents).toEqual([fixture.documentProxy]);
   });
 
-  it('rebuilds public page views with new colors while preserving page and preset scale', async () => {
+  it('refreshes public page views with new colors while preserving page and preset scale', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -3663,23 +3702,18 @@ describe('PdfDocumentViewport', () => {
 
     fixture.viewport.setReadingColors(colors);
 
-    expect(viewer.documents).toEqual([fixture.documentProxy, null, fixture.documentProxy]);
-    expect(viewer.pageColorsAtSetDocument[viewer.pageColorsAtSetDocument.length - 1]).toEqual({
+    expect(viewer.documents).toEqual([fixture.documentProxy]);
+    expect(viewer.pageViews[0]?.pageColors).toEqual({
       background: '#f4ecd8',
       foreground: '#2d281f',
     });
-    expect(fixture.runtime.state.findController?.documents).toEqual([
-      fixture.documentProxy,
-      null,
-      fixture.documentProxy,
-    ]);
+    expect(fixture.runtime.state.findController?.documents).toEqual([fixture.documentProxy]);
     expect(fixture.runtime.state.linkService?.documents).toEqual([fixture.documentProxy]);
-    eventBus.dispatch('pagesinit', {});
     expect(viewer.currentPageNumber).toBe(3);
     expect(viewer.currentScaleValue).toBe('page-fit');
   });
 
-  it('keeps the owned comment bridge usable after PDF.js destroys a retiring UI manager', async () => {
+  it('keeps the owned comment bridge usable after a profile change', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -3701,49 +3735,42 @@ describe('PdfDocumentViewport', () => {
     await fixture.viewport.destroy();
   });
 
-  it('keeps every annotation operation unavailable until a new manager replaces the retired one', async () => {
-    const fixture = await mountedViewport(3);
-    const eventBus = fixture.runtime.state.eventBus;
-    const viewer = fixture.runtime.state.viewer;
-    const editor = fixture.viewport.annotationEditor;
-    if (eventBus === undefined || viewer === undefined || editor === null) {
+  it('preserves the live annotation manager and page across profile changes and CSS-only updates', async () => {
+    const { viewport, runtime, documentProxy, host } = await mountedViewport(3);
+    const { eventBus, viewer } = runtime.state;
+    const editor = viewport.annotationEditor;
+    if (eventBus === undefined || viewer === undefined || editor === null)
       throw new Error('Expected writable annotation viewer state.');
-    }
-    const retiredManager = annotationManager();
-    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: retiredManager });
+    const manager = annotationManager();
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: manager });
     eventBus.dispatch('pagesinit', {});
-
-    fixture.viewport.setReadingColors({
-      pageColors: null,
+    const original = viewer.getPageView(0);
+    const colors = {
+      background: '#f4ecd8',
+      foreground: '#433422',
       brightness: 1,
       contrast: 1,
       imageDim: 0,
-    });
-
-    await expect(editor.setTool('ink')).rejects.toThrow('not ready');
-    expect(() => {
-      editor.setParameter('ink-thickness', 3).catch(() => undefined);
-    }).toThrow('not ready');
-    expect(() => {
-      editor.undo().catch(() => undefined);
-    }).toThrow('not ready');
-    await expect(editor.save(new AbortController().signal)).rejects.toThrow('not ready');
-    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: retiredManager });
-    expect(() => {
-      editor.redo().catch(() => undefined);
-    }).toThrow('not ready');
-
-    const replacementManager = annotationManager();
-    eventBus.dispatch('annotationeditoruimanager', {
-      source: viewer,
-      uiManager: replacementManager,
-    });
+    };
+    viewport.setReadingColors(colors);
+    expect(viewer.documents).toEqual([documentProxy]);
+    expect(viewer.getPageView(0)).toBe(original);
     await editor.setParameter('ink-thickness', 5);
-
-    expect(replacementManager.updateParams).toHaveBeenCalledWith(22, 5);
+    expect(manager.updateParams).toHaveBeenCalledWith(22, 5);
+    viewport.setReadingColors({ ...colors, brightness: 0.8 });
+    expect(
+      host
+        .querySelector<HTMLElement>('.pdfViewerContainer')
+        ?.style.getPropertyValue('--abyss-reader-brightness'),
+    ).toBe('0.8');
+    expect(viewer.refresh).toHaveBeenCalledOnce();
+    viewport.setReadingColors({ pageColors: null, brightness: 1, contrast: 1, imageDim: 0 });
+    expect(viewer.pageViews.map((page) => page.pageColors)).toEqual([null, null, null]);
+    expect(viewer.documents).toEqual([documentProxy]);
+    expect(viewer.options.viewer.style.getPropertyValue('--page-bg-color')).toBe('');
   });
 
-  it('does not accept a replacement manager after destroy wins a profile rebind', async () => {
+  it('does not accept a replacement manager after destroy wins a profile change', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -3773,61 +3800,7 @@ describe('PdfDocumentViewport', () => {
     await expect(editor.save(new AbortController().signal)).rejects.toThrow('destroyed');
   });
 
-  it.each(['detach', 'reattach'] as const)(
-    'recovers manager lifecycle when profile %s throws without reviving the retired manager',
-    async (failurePoint) => {
-      const fixture = await mountedViewport(3);
-      const eventBus = fixture.runtime.state.eventBus;
-      const viewer = fixture.runtime.state.viewer;
-      const editor = fixture.viewport.annotationEditor;
-      if (eventBus === undefined || viewer === undefined || editor === null) {
-        throw new Error('Expected writable annotation viewer state.');
-      }
-      const retiredManager = annotationManager();
-      eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: retiredManager });
-      eventBus.dispatch('pagesinit', {});
-      const originalSetDocument = viewer.setDocument.bind(viewer);
-      let calls = 0;
-      vi.spyOn(viewer, 'setDocument').mockImplementation((document) => {
-        calls += 1;
-        if (
-          (failurePoint === 'detach' && calls === 1) ||
-          (failurePoint === 'reattach' && calls === 2)
-        ) {
-          throw new Error(`${failurePoint} failed`);
-        }
-        originalSetDocument(document);
-      });
-
-      fixture.viewport.setReadingColors({
-        pageColors: null,
-        brightness: 1,
-        contrast: 1,
-        imageDim: 0,
-      });
-
-      eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: retiredManager });
-      expect(() => {
-        editor.undo().catch(() => undefined);
-      }).toThrow('not ready');
-      const replacementManager = annotationManager();
-      eventBus.dispatch('annotationeditoruimanager', {
-        source: viewer,
-        uiManager: replacementManager,
-      });
-      await editor.undo();
-      await fixture.viewport.destroy();
-      eventBus.dispatch('annotationeditoruimanager', {
-        source: viewer,
-        uiManager: annotationManager(),
-      });
-
-      expect(replacementManager.undo).toHaveBeenCalledOnce();
-      await expect(editor.save(new AbortController().signal)).rejects.toThrow('destroyed');
-    },
-  );
-
-  it('waits for initial pages before rebinding the profile selected during mount', async () => {
+  it('waits for initial pages before applying the profile selected during mount', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -3846,8 +3819,8 @@ describe('PdfDocumentViewport', () => {
 
     expect(viewer.documents).toEqual([fixture.documentProxy]);
     eventBus.dispatch('pagesinit', {});
-    expect(viewer.documents).toEqual([fixture.documentProxy, null, fixture.documentProxy]);
-    expect(viewer.pageColorsAtSetDocument[viewer.pageColorsAtSetDocument.length - 1]).toEqual({
+    expect(viewer.documents).toEqual([fixture.documentProxy]);
+    expect(viewer.pageViews[0]?.pageColors).toEqual({
       background: '#202020',
       foreground: '#e6e1d8',
     });
@@ -3855,7 +3828,7 @@ describe('PdfDocumentViewport', () => {
     expect(viewer.currentScaleValue).toBe('page-width');
   });
 
-  it('coalesces racing Follow Obsidian theme colors so the latest rebuild wins', async () => {
+  it('uses the latest Follow Obsidian theme without resetting zoom', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -3884,10 +3857,10 @@ describe('PdfDocumentViewport', () => {
     fixture.viewport.setReadingColors(autoLight);
     fixture.viewport.setReadingColors(autoDark);
 
-    expect(eventBus.listeners.get('pagesinit')).toHaveLength(2);
-    expect(viewer.documents).toEqual([fixture.documentProxy, null, fixture.documentProxy]);
+    expect(eventBus.listeners.get('pagesinit')).toHaveLength(1);
+    expect(viewer.documents).toEqual([fixture.documentProxy]);
     eventBus.dispatch('pagesinit', {});
-    expect(viewer.pageColorsAtSetDocument[viewer.pageColorsAtSetDocument.length - 1]).toEqual({
+    expect(viewer.pageViews[0]?.pageColors).toEqual({
       background: '#202020',
       foreground: '#e6e1d8',
     });
@@ -3896,7 +3869,7 @@ describe('PdfDocumentViewport', () => {
     expect(viewer.currentScale).toBe(1.5);
   });
 
-  it('queues a scale selected while reading colors are rebinding', async () => {
+  it('applies scale immediately after a color change', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -3915,11 +3888,9 @@ describe('PdfDocumentViewport', () => {
       contrast: 1.05,
       imageDim: 0.1,
     });
-    const scaleDuringRebind = viewer.currentScale;
     fixture.viewport.setScale(1.75);
     fixture.viewport.stepScale(1);
 
-    expect(viewer.currentScale).toBe(scaleDuringRebind);
     eventBus.dispatch('pagesinit', {});
     expect(viewer.currentScale).toBe(2);
     expect(viewer.currentPageNumber).toBe(2);
@@ -3930,7 +3901,7 @@ describe('PdfDocumentViewport', () => {
     expect(viewer.currentScale).toBeCloseTo(2.8, 5);
   });
 
-  it('queues navigation while reading colors are rebinding and applies the latest destination', async () => {
+  it('accepts navigation immediately after a color change', async () => {
     const fixture = await mountedViewport(4);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -3961,15 +3932,15 @@ describe('PdfDocumentViewport', () => {
       y: 78,
     });
 
-    expect(linkService.positions).toEqual([]);
-    expect(linkService.pages).toEqual([]);
-    eventBus.dispatch('pagesinit', {});
-    expect(linkService.positions).toEqual([[4, 56, 78]]);
+    expect(linkService.positions).toEqual([
+      [3, 12, 66],
+      [4, 56, 110],
+    ]);
     expect(linkService.pages).toEqual([]);
     expect(viewer.currentPageNumber).toBe(4);
   });
 
-  it('restores an applied full logical location after a reading-color rebind', async () => {
+  it('does not jump back to an earlier logical location after a color change', async () => {
     const fixture = await mountedViewport(4);
     const eventBus = fixture.runtime.state.eventBus;
     const linkService = fixture.runtime.state.linkService;
@@ -3995,13 +3966,10 @@ describe('PdfDocumentViewport', () => {
     });
     eventBus.dispatch('pagesinit', {});
 
-    expect(linkService.positions).toEqual([
-      [3, 12, 34],
-      [3, 12, 34],
-    ]);
+    expect(linkService.positions).toEqual([[3, 12, 66]]);
   });
 
-  it('restores the latest layout after a reading-color document rebind resets PDF.js', async () => {
+  it('preserves the current layout during a color change', async () => {
     const fixture = await mountedViewport(6);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -4017,16 +3985,12 @@ describe('PdfDocumentViewport', () => {
       contrast: 0.95,
       imageDim: 0.18,
     });
-    expect(viewer.spreadMode).toBe(0);
-    expect(viewer.scrollMode).toBe(0);
-    eventBus.dispatch('pagesinit', {});
-
     expect(viewer.spreadMode).toBe(1);
     expect(viewer.scrollMode).toBe(3);
     expect(viewer.currentPageNumber).toBe(4);
   });
 
-  it('preserves a newer public scale event over an earlier requested preset during rebind', async () => {
+  it('preserves a newer public scale event over an earlier requested preset during a color change', async () => {
     const fixture = await mountedViewport(3);
     const eventBus = fixture.runtime.state.eventBus;
     const viewer = fixture.runtime.state.viewer;
@@ -4506,7 +4470,7 @@ describe('PdfDocumentViewport', () => {
       contrast: 0.95,
       imageDim: 0.18,
     });
-    expect(eventBus.listeners.get('pagesinit')).toHaveLength(2);
+    expect(eventBus.listeners.get('pagesinit')).toHaveLength(1);
 
     await fixture.viewport.destroy();
     await fixture.viewport.destroy();
@@ -4563,7 +4527,7 @@ describe('PdfDocumentViewport', () => {
     fixture.viewport.search('ignored after destroy');
   });
 
-  it('uses system color fallbacks and exposes the concrete session factory', async () => {
+  it('starts the concrete session factory with the authored document colors', async () => {
     const documentProxy = pdf(1);
     const runtime = viewerRuntime();
     const search = new PdfTextSearch(documentProxy);
@@ -4578,10 +4542,7 @@ describe('PdfDocumentViewport', () => {
 
     expect(viewport).toBeInstanceOf(PdfDocumentViewport);
     await viewport.mount(createDiv());
-    expect(runtime.state.viewer?.pageColors).toEqual({
-      background: 'Canvas',
-      foreground: 'CanvasText',
-    });
+    expect(runtime.state.viewer?.pageColors).toBeNull();
     await viewport.destroy();
   });
 

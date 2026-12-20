@@ -29,8 +29,6 @@ export async function waitForPdfPageReady(pageIndex = 0): Promise<void> {
           controller?: {
             viewport?: {
               pagesInitialized?: boolean;
-              colorRebindActive?: boolean;
-              pendingPagesInit?: unknown;
               resizeFrame?: number | null;
               viewer?: {
                 getPageView?(
@@ -45,8 +43,6 @@ export async function waitForPdfPageReady(pageIndex = 0): Promise<void> {
         const canvas = page?.div.querySelector<HTMLCanvasElement>('canvas:not(.detailView)');
         const idle = (): boolean =>
           viewport?.pagesInitialized === true &&
-          viewport.colorRebindActive === false &&
-          viewport.pendingPagesInit === null &&
           viewport.resizeFrame === null &&
           page?.renderingState === 3 &&
           canvas?.isConnected === true &&

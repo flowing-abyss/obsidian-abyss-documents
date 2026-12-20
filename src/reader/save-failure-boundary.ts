@@ -83,7 +83,7 @@ export class SaveFailureNoticeBoundary {
     let latest: SaveFailureNoticeOwner | undefined;
     for (const owner of entry.owners.values()) latest = owner;
     if (latest === undefined) return;
-    entry.text.textContent = `${latest.label}: ${entry.reason} `;
+    entry.text.textContent = `${latest.label}. ${entry.reason} `;
     entry.action.textContent = latest.actionLabel;
   }
 

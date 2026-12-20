@@ -376,7 +376,7 @@ describe('AnnotationEditorPopover', () => {
     vi.useRealTimers();
   });
 
-  it('uses semantic Obsidian tooltips for every palette swatch', () => {
+  it('keeps swatch names accessible without hover tooltips', () => {
     iconMocks.setTooltip.mockClear();
     const host = document.body.createDiv();
     const popover = new AnnotationEditorPopover(host);
@@ -385,8 +385,8 @@ describe('AnnotationEditorPopover', () => {
       popover.element.querySelectorAll<HTMLButtonElement>('[data-editor-color]'),
     );
 
-    expect(iconMocks.setTooltip).toHaveBeenCalledWith(swatches[0], 'Important', { delay: 250 });
-    expect(iconMocks.setTooltip).toHaveBeenCalledWith(swatches[1], 'Question', { delay: 250 });
+    expect(iconMocks.setTooltip).not.toHaveBeenCalledWith(swatches[0], 'Important', { delay: 250 });
+    expect(iconMocks.setTooltip).not.toHaveBeenCalledWith(swatches[1], 'Question', { delay: 250 });
     popover.destroy();
     host.remove();
   });
@@ -924,6 +924,11 @@ describe('AnnotationEditorPopover', () => {
       resolveAnchor: () => anchor,
     };
     popover.open(request);
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 800, 400));
+    anchor = new DOMRect(100, 96, 70, 8);
+    viewport.dispatchEvent(new Event('scroll'));
+    vi.advanceTimersByTime(16);
+    expect(popover.isOpen).toBe(true);
     anchor = new DOMRect(100, 900, 20, 10);
 
     viewport.dispatchEvent(new Event('scroll'));

@@ -244,7 +244,8 @@ interface PendingAnnotationSelectionRetry {
 type ContextViewportEvent = Extract<
   ViewportEvent,
   {
-    readonly type: 'annotation-layer-rendered' | 'annotation-select' | 'geometry-change';
+    readonly type:
+      'annotation-layer-rendered' | 'annotation-select' | 'geometry-change' | 'reading-position';
   }
 >;
 
@@ -320,6 +321,7 @@ export class ReaderController {
   private shell: ReaderShell | null = null;
   private unsubscribeViewport: (() => void) | null = null;
   private currentPageIndex = 0;
+  private readingPosition: DocumentLocation = { pageIndex: 0 };
   private navigationPageIndex = 0;
   private pendingNavigationPageIndex: number | null = null;
   private navigationRequestRevision = 0;
@@ -1432,7 +1434,7 @@ export class ReaderController {
       } else {
         this.saveFailureBoundary.report({
           ownerId: this.saveFailureOwner,
-          host: this.currentHost ?? document.body,
+          host: this.currentHost ?? activeDocument.body,
           path,
           reason: failureReason,
           retryAction: () => {
@@ -1465,7 +1467,7 @@ export class ReaderController {
     if (this.currentHost !== null) this.currentHost.dataset['saveConflict'] = 'true';
     this.saveFailureBoundary.report({
       ownerId: this.saveFailureOwner,
-      host: this.currentHost ?? document.body,
+      host: this.currentHost ?? activeDocument.body,
       path,
       reason: failureReason,
       retryAction: () => {
@@ -1599,8 +1601,12 @@ export class ReaderController {
       await this.prepareInteractionForRelease(interaction, host);
       await this.autosave?.flush();
     } catch (cause) {
-      this.handleReleaseFlushFailure(cause, interaction, host, hostWasInert);
+      if (!(cause instanceof SaveDiscardedError)) {
+        interaction?.resumeInteractions?.();
+        throw cause;
+      }
     } finally {
+      if (host !== null) host.inert = hostWasInert;
       this.lifecycleFlushActive = false;
     }
   }
@@ -1621,19 +1627,8 @@ export class ReaderController {
     await this.annotationInteractionController?.waitForNativeEditorNeutralization();
   }
 
-  private handleReleaseFlushFailure(
-    cause: unknown,
-    interaction: PdfAnnotationInteraction | null,
-    host: HTMLElement | null,
-    hostWasInert: boolean,
-  ): void {
-    if (cause instanceof SaveDiscardedError) return;
-    interaction?.resumeInteractions?.();
-    if (host !== null) host.inert = hostWasInert;
-    throw cause;
-  }
-
   private resetReaderState(): void {
+    this.readingPosition = { pageIndex: 0 };
     this.cancelAnnotationActivation(false);
     this.cancelPendingAnnotationSelectionRetry();
     this.selectedAnnotationNativeId = null;
@@ -1796,7 +1791,7 @@ export class ReaderController {
     const key = `${file.path}\u0000${failure.stage}\u0000${reason}`;
     if (failure.stage !== 'save' && key !== this.lastAnnotationExportPreparationFailureKey) {
       this.lastAnnotationExportPreparationFailureKey = key;
-      new Notice(`Could not prepare annotations for export: ${reason}`);
+      new Notice(`Could not prepare annotations for export. ${reason}`);
     }
     console.error('[abyss-documents] Failed to prepare PDF annotations for export', {
       path: file.path,
@@ -2006,7 +2001,7 @@ export class ReaderController {
     const reason = this.reason(cause);
     const key = `${path}\u0000${action}\u0000${reason}`;
     if (key !== this.lastAnnotationFailureKey) {
-      new Notice(`Could not ${action}: ${reason}`);
+      new Notice(`Could not ${action}. ${reason}`);
       this.lastAnnotationFailureKey = key;
     }
     console.error('[abyss-documents] Failed to edit PDF annotation', {
@@ -2054,8 +2049,8 @@ export class ReaderController {
         this.selectedAnnotationNativeId = activation.nativeId;
         const interactionController = this.annotationInteractionController;
         const selected = interactionController?.selectAnnotation(activation.nativeId) ?? false;
-        this.navigateToLocation(
-          activation.location,
+        this.navigateToAnnotation(
+          activation,
           selected ? {} : { annotationSelectionRetry: { nativeId: activation.nativeId } },
         );
       },
@@ -2070,7 +2065,11 @@ export class ReaderController {
           this.loadAnnotations(session, shell);
       },
       onOutlineNavigate: (location) => {
-        this.navigateToLocation(location);
+        this.navigateToLocation(location, {
+          onArrive: () => {
+            this.updateReadingPosition(shell, location);
+          },
+        });
       },
       onSearchNavigate: (hit) => {
         this.navigateSearchResult(hit);
@@ -2082,7 +2081,7 @@ export class ReaderController {
       },
     };
     const sidebar = shell.openSidebar(tab, callbacks);
-    sidebar.outlinePanel.setCurrentPage(this.currentPageIndex);
+    sidebar.outlinePanel.setCurrentLocation(this.readingPosition);
     if (tab === 'outline') this.loadOutline(session, shell);
     if (tab === 'annotations') {
       this.loadAnnotations(session, shell);
@@ -2294,13 +2293,13 @@ export class ReaderController {
         this.outlineLoadingFor = null;
         this.outlineLoadedFor = session;
         shell.sidebar?.outlinePanel.render(items);
-        shell.sidebar?.outlinePanel.setCurrentPage(this.currentPageIndex);
+        shell.sidebar?.outlinePanel.setCurrentLocation(this.readingPosition);
       })
       .catch((cause: unknown) => {
         if (this.session !== session || this.shell !== shell) return;
         this.outlineLoadingFor = null;
         shell.sidebar?.outlinePanel.render([]);
-        new Notice(`Could not load document outline: ${this.reason(cause)}`);
+        new Notice(`Could not load document outline. ${this.reason(cause)}`);
         console.error('[abyss-documents] Failed to load PDF outline', {
           path: session.descriptor.path,
           cause,
@@ -2322,7 +2321,7 @@ export class ReaderController {
     } catch (cause) {
       if (this.viewport !== viewport || (cause instanceof Error && cause.name === 'AbortError'))
         return;
-      new Notice(`Could not select search result: ${this.reason(cause)}`);
+      new Notice(`Could not select search result. ${this.reason(cause)}`);
       console.error('[abyss-documents] Failed to select PDF search result', {
         hitId: hit.id,
         cause,
@@ -2352,7 +2351,7 @@ export class ReaderController {
     this.cancelAnnotationActivation();
     const abort = new AbortController();
     this.annotationActivationAbort = abort;
-    this.navigateToLocation(activation.location, {
+    this.navigateToAnnotation(activation, {
       onArrive: () => {
         const interactionController =
           this.viewport === viewport && this.shell === shell
@@ -2439,6 +2438,26 @@ export class ReaderController {
     this.resumeAutomaticSaveAfterInteraction();
   }
 
+  private navigateToAnnotation(
+    activation: AnnotationPanelActivation,
+    options: NavigationOptions,
+  ): void {
+    const host = this.shell?.documentHost;
+    const rect = annotationInteractionOf(this.viewport)?.resolveAnnotationAnchor?.(
+      activation.nativeId,
+    );
+    if (
+      this.pendingNavigationPageIndex === null &&
+      options.annotationSelectionRetry === undefined &&
+      isFullyVisible(rect, host)
+    ) {
+      this.cancelPendingAnnotationSelectionRetry();
+      options.onArrive?.();
+      return;
+    }
+    this.navigateToLocation(activation.location, options);
+  }
+
   private navigateToLocation(location: DocumentLocation, options: NavigationOptions = {}): void {
     const { annotationSelectionRetry, onArrive, onFailure } = options;
     this.cancelPendingAnnotationSelectionRetry();
@@ -2455,7 +2474,7 @@ export class ReaderController {
     const target = Math.min(viewport.pageCount - 1, Math.max(0, Math.floor(location.pageIndex)));
     const destination: DocumentLocation = { ...location, pageIndex: target };
     this.navigationPageIndex = target;
-    this.pendingNavigationPageIndex = target;
+    this.pendingNavigationPageIndex = target === this.currentPageIndex ? null : target;
     const revision = ++this.navigationRequestRevision;
     if (annotationSelectionRetry !== undefined) {
       this.startPendingAnnotationSelectionRetry(
@@ -2502,7 +2521,7 @@ export class ReaderController {
     }
     shell.toolbar.setCurrentPage(this.currentPageIndex);
     const reason = this.reason(cause);
-    new Notice(`Could not go to page ${target + 1}: ${reason}`);
+    new Notice(`Could not go to page ${target + 1}. ${reason}`);
     console.error('[abyss-documents] Failed to navigate PDF page', {
       pageIndex: target,
       cause,
@@ -2576,7 +2595,7 @@ export class ReaderController {
       viewport.setScale(scale);
       shell.toolbar.setScale(scale);
     } catch (cause) {
-      new Notice(`Could not change zoom: ${this.reason(cause)}`);
+      new Notice(`Could not change zoom. ${this.reason(cause)}`);
       console.error('[abyss-documents] Failed to change PDF scale', { scale, cause });
     }
   }
@@ -2588,7 +2607,7 @@ export class ReaderController {
     try {
       viewport.stepScale(direction);
     } catch (cause) {
-      new Notice(`Could not change zoom: ${this.reason(cause)}`);
+      new Notice(`Could not change zoom. ${this.reason(cause)}`);
       console.error('[abyss-documents] Failed to step PDF scale', { direction, cause });
     }
   }
@@ -2604,7 +2623,7 @@ export class ReaderController {
       this.currentLayout = { ...layout };
       shell.setLayout(layout);
     } catch (cause) {
-      new Notice(`Could not change page layout: ${this.reason(cause)}`);
+      new Notice(`Could not change page layout. ${this.reason(cause)}`);
       console.error('[abyss-documents] Failed to change PDF layout', { layout, cause });
       return;
     }
@@ -2634,7 +2653,7 @@ export class ReaderController {
       shell.toolbar.setProfile(profile);
       shell.root.dataset['readingProfile'] = profile;
     } catch (cause) {
-      new Notice(`Could not apply ${profile} profile: ${this.reason(cause)}`);
+      new Notice(`Could not apply ${profile} profile. ${this.reason(cause)}`);
       console.error('[abyss-documents] Failed to apply PDF reading profile', {
         profile,
         cause,
@@ -2697,6 +2716,9 @@ export class ReaderController {
     switch (event.type) {
       case 'annotation-layer-rendered':
         this.retryPendingAnnotationSelection(viewport, shell, event.pageIndex);
+        return;
+      case 'reading-position':
+        this.updateReadingPosition(shell, event.location);
         return;
       case 'annotation-select':
         this.handleAnnotationSelection(shell, event.nativeId);
@@ -2769,6 +2791,11 @@ export class ReaderController {
     if (this.annotationProjectionEvents.length === 0) this.cancelAnnotationProjectionBatch();
   }
 
+  private updateReadingPosition(shell: ReaderShell, location: DocumentLocation): void {
+    this.readingPosition = location;
+    shell.sidebar?.outlinePanel.setCurrentLocation(location);
+  }
+
   private handlePageChange(
     viewport: DocumentViewport,
     shell: ReaderShell,
@@ -2786,7 +2813,8 @@ export class ReaderController {
       this.pendingNavigationPageIndex = null;
     }
     shell.toolbar.setCurrentPage(this.currentPageIndex);
-    shell.sidebar?.outlinePanel.setCurrentPage(this.currentPageIndex);
+    if (this.readingPosition.pageIndex !== this.currentPageIndex)
+      this.updateReadingPosition(shell, { pageIndex: this.currentPageIndex });
     shell.sidebar?.annotationsPanel.setCurrentPage(this.currentPageIndex);
     shell.announce(`Page ${this.currentPageIndex + 1} of ${viewport.pageCount}`);
   }
@@ -2914,7 +2942,7 @@ export class ReaderController {
     layout: ReaderLayout,
     cause: unknown,
   ): void {
-    new Notice(`Could not remember page layout: ${this.reason(cause)}`);
+    new Notice(`Could not remember page layout. ${this.reason(cause)}`);
     console.error('[abyss-documents] Failed to remember PDF page layout', {
       fingerprint,
       layout,
@@ -2927,7 +2955,7 @@ export class ReaderController {
     profile: ReadingProfileId,
     cause: unknown,
   ): void {
-    new Notice(`Could not remember reading profile: ${this.reason(cause)}`);
+    new Notice(`Could not remember reading profile. ${this.reason(cause)}`);
     console.error('[abyss-documents] Failed to remember PDF reading profile', {
       fingerprint,
       profile,
@@ -3045,6 +3073,7 @@ function isAnnotationProjectionEvent(
 
 function isContextViewportEvent(event: ViewportEvent): event is ContextViewportEvent {
   return (
+    event.type === 'reading-position' ||
     event.type === 'annotation-layer-rendered' ||
     event.type === 'annotation-select' ||
     event.type === 'geometry-change'
@@ -3081,6 +3110,19 @@ function captureLayoutPolicy(layout: PluginSettings['layout']): LayoutPolicySnap
 function annotationEditorOf(viewport: DocumentViewport | null): PdfAnnotationEditor | null {
   if (viewport === null || !('annotationEditor' in viewport)) return null;
   return (viewport as AnnotationEditorViewport).annotationEditor;
+}
+
+function isFullyVisible(rect: DOMRect | null | undefined, host: HTMLElement | undefined): boolean {
+  if (rect === null || rect === undefined || host === undefined) return false;
+  const bounds = host.getBoundingClientRect();
+  return (
+    rect.width > 0 &&
+    rect.height > 0 &&
+    rect.top >= bounds.top &&
+    rect.left >= bounds.left &&
+    rect.bottom <= bounds.bottom &&
+    rect.right <= bounds.right
+  );
 }
 
 function annotationInteractionOf(

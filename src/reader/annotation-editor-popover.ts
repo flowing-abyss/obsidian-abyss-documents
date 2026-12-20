@@ -565,7 +565,6 @@ export class AnnotationEditorPopover {
       button.style.setProperty('--abyss-annotation-swatch-color', entry.color);
       const label = semanticColorLabel(entry);
       button.setAttribute('aria-label', label);
-      setTooltip(button, label, { delay: 250 });
       button.setAttribute('aria-pressed', String(entry.color === activeColor));
       if (disableBatch) this.disableBatchAction(button);
       this.paletteElement.append(button);
@@ -1183,10 +1182,10 @@ function documentViewportBounds(
   if (rect.width <= 0 || rect.height <= 0) return bounds;
   return {
     ...bounds,
-    bottom: Math.min(bounds.bottom, rect.bottom - POPOVER_EDGE_INSET),
-    left: Math.max(bounds.left, rect.left + POPOVER_EDGE_INSET),
-    right: Math.min(bounds.right, rect.right - POPOVER_EDGE_INSET),
-    top: Math.max(bounds.top, rect.top + POPOVER_EDGE_INSET),
+    bottom: Math.min(bounds.bottom, rect.bottom),
+    left: Math.max(bounds.left, rect.left),
+    right: Math.min(bounds.right, rect.right),
+    top: Math.max(bounds.top, rect.top),
   };
 }
 

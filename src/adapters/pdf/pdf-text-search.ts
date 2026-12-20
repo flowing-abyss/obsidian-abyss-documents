@@ -6,6 +6,7 @@ import type {
 } from '../../document-core/document.js';
 
 const MAX_PREVIEW_LENGTH = 120;
+const SEARCH_UPDATE_INTERVAL_MS = 50;
 
 interface NormalizedSource {
   readonly ends: readonly number[];
@@ -311,13 +312,7 @@ function immutableResults(
   hits: readonly SearchHit[],
   complete: boolean,
 ): SearchResultSet {
-  const snapshot = hits.map((hit) =>
-    Object.freeze({
-      ...hit,
-      previewMatches: Object.freeze(hit.previewMatches.map((range) => Object.freeze({ ...range }))),
-    }),
-  );
-  return Object.freeze({ query, hits: Object.freeze(snapshot), complete });
+  return Object.freeze({ query, hits: Object.freeze(hits.slice()), complete });
 }
 
 function waitFor<T>(promise: Promise<T>, signals: readonly AbortSignal[]): Promise<T> {
@@ -374,6 +369,8 @@ export class PdfTextSearch {
     }
 
     const needle = normalizeText(normalizedQuery);
+    let nextUpdate = 0;
+    let published = 0;
     for (let pageIndex = 0; pageIndex < this.pdf.numPages; pageIndex += 1) {
       signal.throwIfAborted();
       this.lifecycle.signal.throwIfAborted();
@@ -383,9 +380,12 @@ export class PdfTextSearch {
         needle,
         pageIndex,
       });
-      const update = immutableResults(query, hits, pageIndex === this.pdf.numPages - 1);
-      emit(update);
-      if (update.complete) return update;
+      if (pageIndex + 1 === this.pdf.numPages || hits.length === published) continue;
+      const now = performance.now();
+      if (now < nextUpdate) continue;
+      emit(immutableResults(query, hits, false));
+      published = hits.length;
+      nextUpdate = now + SEARCH_UPDATE_INTERVAL_MS;
     }
 
     const complete = immutableResults(query, hits, true);
@@ -432,13 +432,15 @@ export class PdfTextSearch {
     }
     for (const [matchIndex, sourceMatch] of sourceMatches.entries()) {
       const preview = makePreview(text, sourceMatch, sourceMatches);
-      hits.push({
-        id: `page-${pageIndex}-match-${matchIndex}`,
-        pageIndex,
-        matchIndex,
-        preview: preview.text,
-        previewMatches: preview.matches,
-      });
+      hits.push(
+        Object.freeze({
+          id: `page-${pageIndex}-match-${matchIndex}`,
+          pageIndex,
+          matchIndex,
+          preview: preview.text,
+          previewMatches: Object.freeze(preview.matches.map((range) => Object.freeze(range))),
+        }),
+      );
     }
   }
 }

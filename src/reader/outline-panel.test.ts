@@ -458,6 +458,36 @@ describe('OutlinePanel', () => {
     ).toBe('location');
   });
 
+  it('tracks positions on one page, keeping the correct heading across filters', () => {
+    const panel = new OutlinePanel(createDiv(), vi.fn());
+    const at = (y: number) => ({
+      coordinateSpace: 'pdf-points-bottom-left' as const,
+      pageIndex: 1,
+      y,
+    });
+    panel.render([
+      { id: 'later', label: 'Твоя картина мира', target: at(177.45001), children: [] },
+      { id: 'first', label: 'Тогда зачем', target: at(667.97992), children: [] },
+    ]);
+    const current = () => panel.root.querySelector('[aria-current="location"]');
+    panel.setCurrentLocation(at(667.97992));
+    expect(current()?.getAttribute('aria-label')).toBe('Тогда зачем');
+    expect(current()?.hasAttribute('title')).toBe(false);
+    panel.setCurrentLocation(at(300));
+    expect(current()?.getAttribute('aria-label')).toBe('Тогда зачем');
+    panel.setCurrentLocation(at(177));
+    expect(current()?.getAttribute('aria-label')).toBe('Твоя картина мира');
+    search(panel, 'Тогда');
+    expect(current()).toBeNull();
+    search(panel, '');
+    expect(current()?.getAttribute('aria-label')).toBe('Твоя картина мира');
+    panel.setCurrentLocation(at(650));
+    expect(current()?.getAttribute('aria-label')).toBe('Тогда зачем');
+    expect(panel.root.querySelectorAll('[aria-current="location"]')).toHaveLength(1);
+    panel.setCurrentPage(2);
+    expect(current()?.getAttribute('aria-label')).toBe('Твоя картина мира');
+  });
+
   it('moves roving focus to a branch before pointer collapse hides its child', () => {
     const host = createDiv();
     host.doc.body.append(host);

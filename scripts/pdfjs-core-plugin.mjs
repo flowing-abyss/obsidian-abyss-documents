@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
-// PDF.js 6.4 requires CSS round(), introduced in Chromium 125. Obsidian can run
+// PDF.js requires CSS round(), introduced in Chromium 125. Obsidian can run
 // current app code on an older installer, so its legacy core also needs this fallback.
-// https://github.com/mozilla/pdf.js/blob/v6.4.299/src/display/display_utils.js#L419
+// https://github.com/mozilla/pdf.js/blob/v6.5.438/src/display/dom_utils.js#L333
 export function adaptPdfjsLayerDimensions(source) {
   const expressions = ['Width', 'Height'].map(
     (axis) =>
@@ -24,30 +24,30 @@ export function adaptPdfjsLayerDimensions(source) {
 }
 
 export function adaptPdfjsCoreSource(source) {
-  const loop = 'for await (const value of readableStream) {';
-  const occurrences = source.split(loop).length - 1;
-  if (occurrences !== 1) {
-    throw new Error(`Expected one PDF.js text stream loop; found ${occurrences}.`);
+  // PDF.js 6.5 reads with getReader() directly. Keep the stream cleanup on
+  // both normal completion and malformed text without changing its read loop.
+  // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/display/api.js#L1780
+  const method = source.match(
+    /const readableStream = this\.streamTextContent\(params\);\s+const reader = readableStream\.getReader\(\);\s+const textContent = [\s\S]*?return textContent;/gu,
+  );
+  if (method?.length !== 1) {
+    throw new Error('Expected one PDF.js text stream reader.');
   }
-  // ReadableStream async iteration arrived in Chromium 124. Keep the reader
-  // private to this operation and preserve cancellation/release on abrupt exit.
-  const compatibleLoop = `for await (const value of (async function* (stream) {
-    const reader = stream.getReader();
-    let finished = false;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) { finished = true; return; }
-        yield value;
-      }
-    } finally {
-      let cancellation;
-      try { if (!finished) cancellation = reader.cancel(); }
-      finally { reader.releaseLock(); }
-      await cancellation;
-    }
-  })(readableStream)) {`;
-  return adaptPdfjsLayerDimensions(source).replace(loop, compatibleLoop);
+  const body = method[0];
+  const wrapped = body
+    .replace('const textContent =', 'let cancellation; try { const textContent =')
+    .replace(
+      'return textContent;',
+      `return textContent;
+      } catch (error) {
+        cancellation = reader.cancel();
+        throw error;
+      } finally {
+        reader.releaseLock();
+        await cancellation?.catch(() => {});
+      }`,
+    );
+  return adaptPdfjsLayerDimensions(source).replace(body, wrapped);
 }
 
 export function createPdfjsCorePlugin() {

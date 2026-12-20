@@ -66,6 +66,14 @@ describe('PDF.js layer dimensions on older Obsidian installers', () => {
 });
 
 describe('PDF.js text extraction on older Obsidian installers', () => {
+  it('rejects a changed text accumulator before emitting an incomplete wrapper', () => {
+    const changed = coreSource.replace(
+      /getReader\(\);\s+const textContent =/u,
+      'getReader(); let textContent =',
+    );
+    expect(() => adaptPdfjsCoreSource(changed)).toThrow(/text stream reader/u);
+  });
+
   function loadTextContent() {
     const source = adaptPdfjsCoreSource(coreSource);
     const start = source.indexOf('  async getTextContent(params = {}) {');

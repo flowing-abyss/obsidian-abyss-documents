@@ -1,5 +1,5 @@
 // Match the pinned PDF.js legacy build's declared Chromium target.
-// https://github.com/mozilla/pdf.js/blob/v6.4.299/gulpfile.mjs#L93
+// https://github.com/mozilla/pdf.js/blob/v6.5.438/gulpfile.mjs#L87
 const MINIMUM_PDF_CHROMIUM = 125;
 // Desktop qualification starts with Electron 43, shipped in Obsidian 1.13.4.
 // Current installers remain recommended for subsequent security fixes.

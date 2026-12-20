@@ -332,40 +332,45 @@ describe('PdfDomSelectionObserver', () => {
     observer.destroy();
   });
 
-  it('normalizes a reverse selection across text nodes by document order', async () => {
-    const root = selectionRoot();
-    const layer = root.querySelector<HTMLElement>('.textLayer');
-    if (layer === null) throw new Error('Expected a text layer.');
-    const first = document.createTextNode('Alpha ');
-    const second = document.createTextNode('Beta');
-    layer.replaceChildren(first, second);
-    const observer = new PdfDomSelectionObserver(root);
-    const listener = vi.fn<(selection: PdfTextSelection | null) => void>();
-    observer.onSelection(listener);
-    const selection = document.getSelection();
-    selection?.setBaseAndExtent(second, 4, first, 1);
-    const selectedRange = selection?.rangeCount === 1 ? selection.getRangeAt(0) : null;
-    if (selectedRange !== null) setSelectionRect(selectedRange);
-    emitSelection(root, 'keyboard');
-    await nextFrame();
-    const published = listener.mock.calls.find(([value]) => value !== null)?.[0];
-    if (published === null || published === undefined)
-      throw new Error('Expected a published cross-node selection.');
-    const otherText = document.body.appendChild(document.createTextNode('Other focus'));
-    placeCaret(document, otherText, 3);
-    mockDetachedSelectionGeometry(document, {
-      start: 1,
-      end: 4,
-      startNode: first,
-      endNode: second,
-    });
+  it.each([false, true])(
+    'resolves a reverse selection across nodes with line break %s',
+    async (lineBreak) => {
+      const root = selectionRoot();
+      const layer = root.querySelector<HTMLElement>('.textLayer');
+      if (layer === null) throw new Error('Expected a text layer.');
+      const first = document.createTextNode('Alpha ');
+      const second = document.createTextNode('Beta');
+      layer.replaceChildren(first, ...(lineBreak ? [document.createElement('br')] : []), second);
+      const observer = new PdfDomSelectionObserver(root);
+      const listener = vi.fn<(selection: PdfTextSelection | null) => void>();
+      observer.onSelection(listener);
+      const selection = document.getSelection();
+      selection?.setBaseAndExtent(second, 4, first, 1);
+      if (lineBreak && selection !== null)
+        vi.spyOn(selection, 'toString').mockReturnValue('lpha \nBeta');
+      const selectedRange = selection?.rangeCount === 1 ? selection.getRangeAt(0) : null;
+      if (selectedRange !== null) setSelectionRect(selectedRange);
+      emitSelection(root, 'keyboard');
+      await nextFrame();
+      const published = listener.mock.calls.find(([value]) => value !== null)?.[0];
+      if (published === null || published === undefined)
+        throw new Error('Expected a published cross-node selection.');
+      const otherText = document.body.appendChild(document.createTextNode('Other focus'));
+      placeCaret(document, otherText, 3);
+      mockDetachedSelectionGeometry(document, {
+        start: 1,
+        end: 4,
+        startNode: first,
+        endNode: second,
+      });
 
-    expect(observer.resolveAnchor(published.token)).toEqual(
-      DOMRect.fromRect({ height: 24, width: 26, x: 12, y: 36 }),
-    );
-    expect(document.getSelection()?.anchorNode).toBe(otherText);
-    observer.destroy();
-  });
+      expect(observer.resolveAnchor(published.token)).toEqual(
+        DOMRect.fromRect({ height: 24, width: 26, x: 12, y: 36 }),
+      );
+      expect(document.getSelection()?.anchorNode).toBe(otherText);
+      observer.destroy();
+    },
+  );
 
   it('rejects saved endpoints moved outside their active text layer', async () => {
     const root = selectionRoot();

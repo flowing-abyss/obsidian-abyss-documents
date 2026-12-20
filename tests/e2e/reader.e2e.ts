@@ -196,7 +196,9 @@ async function activateLeaf(id: string): Promise<void> {
 
 async function waitForFirstPage(): Promise<void> {
   try {
-    await $('.workspace-leaf.mod-active [data-page-number="1"] canvas').waitForExist({
+    await $(
+      '.workspace-leaf.mod-active [data-page-number="1"] .canvasWrapper > canvas:not(.detailView)',
+    ).waitForExist({
       timeout: 15_000,
     });
     await waitForPdfPageReady();
@@ -777,7 +779,7 @@ describe('PDF reader foundation', () => {
     await expect($('[data-sidebar-panel="annotations"]')).not.toBeDisplayed();
     await expect($('[data-document-search]')).toBeFocused();
 
-    const firstResult = $('[data-search-result]');
+    const firstResult = $('.abyss-reader-search-result-item:first-child [data-search-result]');
     const firstResultId = await firstResult.getAttribute('data-search-result');
     if (firstResultId === null) throw new Error('The first search result has no identity.');
     await firstResult.click();
@@ -845,7 +847,9 @@ describe('PDF reader foundation', () => {
     // rendered canvas once the sidebar has reached its final width.
     await browser.execute(() => {
       document
-        .querySelector<HTMLElement>('[data-page-number="1"] canvas')
+        .querySelector<HTMLElement>(
+          '[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)',
+        )
         ?.setAttribute('data-e2e-search-canvas-identity', 'preserved');
     });
     await $('[data-document-search]').setValue('ordinary');
@@ -1026,7 +1030,7 @@ describe('PDF reader foundation', () => {
     await obsidian.disablePlugin(pluginId);
     await obsidian.enablePlugin(pluginId);
     await openPdf('Documents/text-12-pages.pdf');
-    await expect($('[data-page-number="1"] canvas')).toExist();
+    await expect($('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)')).toExist();
   });
 
   it('opens in a popout and tears down its owner-window session before reopening', async () => {
@@ -1049,7 +1053,9 @@ describe('PDF reader foundation', () => {
       if (popoutWindow === null) throw new Error('PDF popout window handle unavailable.');
       await browser.switchToWindow(popoutWindow);
       await $('[data-abyss-document]').waitForDisplayed({ timeout: 15_000 });
-      await $('[data-page-number="1"] canvas').waitForExist({ timeout: 15_000 });
+      await $('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)').waitForExist({
+        timeout: 15_000,
+      });
       expect(
         await browser.execute(() => {
           const root = document.querySelector<HTMLElement>('[data-abyss-document]');
@@ -1176,7 +1182,9 @@ describe('PDF reader foundation', () => {
       );
     });
     const filteredSize = async (): Promise<number> => {
-      const value = await $('.abyss-annotation-card-row').getAttribute('aria-setsize');
+      const value = await $('.abyss-annotation-card-row:first-of-type').getAttribute(
+        'aria-setsize',
+      );
       return Number(value);
     };
     await browser.waitUntil(async () => (await filteredSize()) === 10_000);
@@ -1298,7 +1306,9 @@ describe('PDF reader foundation', () => {
     await waitForAnnotationSave(saveBaseline, leaves.primary);
 
     await activateLeaf(leaves.secondary);
-    await $(`${active} [data-page-number="1"] canvas`).waitForExist({ timeout: 10_000 });
+    await $(
+      `${active} [data-page-number="1"] .canvasWrapper > canvas:not(.detailView)`,
+    ).waitForExist({ timeout: 10_000 });
     await $(`${active} .annotationLayer .highlightAnnotation`).waitForExist({ timeout: 10_000 });
     saveBaseline = await captureAnnotationSaveBaseline(leaves.secondary);
     if (await $(`${active} [data-annotation-tool="ink"]`).isDisplayed()) {
@@ -1322,7 +1332,9 @@ describe('PDF reader foundation', () => {
     await waitForAnnotationSave(saveBaseline, leaves.secondary);
 
     await activateLeaf(leaves.primary);
-    await $(`${active} [data-page-number="1"] canvas`).waitForExist({ timeout: 10_000 });
+    await $(
+      `${active} [data-page-number="1"] .canvasWrapper > canvas:not(.detailView)`,
+    ).waitForExist({ timeout: 10_000 });
     await $(`${active} .annotationLayer .highlightAnnotation`).waitForExist({ timeout: 10_000 });
     await $(`${active} .annotationLayer .inkAnnotation`).waitForExist({ timeout: 10_000 });
   });
@@ -1345,7 +1357,7 @@ describe('PDF reader foundation', () => {
     await $('[data-control="sidebar"]').click();
     await $('[data-tab="annotations"]').click();
     await $('[data-annotation-search]').setValue('Native FreeText round trip');
-    await expect($('.abyss-annotation-card-text')).toHaveText('Native FreeText round trip');
+    await expect($('.abyss-annotation-card-comment')).toHaveText('Native FreeText round trip');
   });
 
   it('creates, saves, and reopens a native Ink annotation', async () => {

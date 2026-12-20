@@ -2,11 +2,7 @@ import type { IconName, Menu } from 'obsidian';
 import type { PdfAnnotationTool } from '../adapters/pdf/pdf-annotation-editor.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
-import {
-  bindMenuTriggerKeyboardToggle,
-  ReaderMenu,
-  shouldRestoreMenuTriggerFocus,
-} from './menu-focus.js';
+import { bindMenuTriggerEvents, ReaderMenu, shouldRestoreMenuTriggerFocus } from './menu-focus.js';
 import { ownerWindow } from './owner-dom.js';
 import { LongPressMenuGesture } from './toolbar.js';
 
@@ -76,7 +72,7 @@ export class AnnotationToolbar {
     if (readOnlyReason !== null) this.root.setAttribute('aria-description', readOnlyReason);
     host.append(this.root);
     this.cleanups.push(
-      bindMenuTriggerKeyboardToggle(
+      bindMenuTriggerEvents(
         this.root,
         () => this.activeMenu?.trigger ?? null,
         () => {
@@ -167,7 +163,7 @@ export class AnnotationToolbar {
       const split = this.root.createDiv({
         cls: ['abyss-reader-split-control', 'abyss-reader-annotation-tool-control'],
         attr: {
-          'aria-label': `${choice.label} — more color options`,
+          'aria-label': `${choice.label} colors`,
           'data-control-group': `${choice.tool}-annotation`,
           role: 'group',
         },
@@ -261,16 +257,13 @@ export class AnnotationToolbar {
       ({ color }) => color.toLocaleLowerCase() === currentColor.toLocaleLowerCase(),
     );
     const semantic = entry === undefined ? currentColor : paletteLabel(entry);
-    let state = 'inactive';
-    if (this.currentTool === tool) state = 'active';
-    else if (tool === 'highlight' && this.currentTool === 'select') state = 'Select mode';
     const labels: Record<WritableAnnotationTool, string> = {
       freetext: 'Text',
       highlight: 'Sticky Highlight',
       ink: 'Ink',
     };
     const label = labels[tool];
-    updateIconButtonLabel(button, `${label} — ${semantic} — ${state}`);
+    updateIconButtonLabel(button, `${label}, ${semantic}`);
     button.style.setProperty('--abyss-annotation-tool-color', currentColor);
   }
 
@@ -409,5 +402,5 @@ export class AnnotationToolbar {
 
 function paletteLabel(entry: AnnotationPaletteEntry): string {
   const meaning = entry.meaning.trim();
-  return meaning.length > 0 ? `${entry.name} — ${meaning}` : entry.name;
+  return meaning.length > 0 ? `${entry.name}, ${meaning}` : entry.name;
 }

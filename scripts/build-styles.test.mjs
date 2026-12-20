@@ -168,6 +168,35 @@ describe('PDF.js style build', () => {
     });
   });
 
+  it('matches Markdown search colors in PDF layers and sidebar previews', async () => {
+    const root = postcss.parse(await readFile('styles.css', 'utf8'));
+    const normalColors = root.nodes.find(
+      (node) =>
+        node.type === 'atrule' &&
+        node.name === 'media' &&
+        node.params === '(forced-colors: none)' &&
+        node.toString().includes('[data-search-match]'),
+    );
+    const pdf = '.abyss-documents :is(.textLayer, .xfaLayer) .highlight';
+    const preview = '.abyss-documents .abyss-reader-search-preview [data-search-match]';
+    const activePreview =
+      ".abyss-documents .abyss-reader-search-result[aria-current='true'] [data-search-match]";
+    for (const selector of [pdf, `${pdf}.selected`, preview]) {
+      expect(mobileDeclarations(normalColors, selector)).toMatchObject({
+        'background-color': 'var(--highlight-background, rgb(255 255 0 / 40%))',
+        'border-radius': '2px',
+      });
+    }
+    for (const selector of [`${pdf}.selected`, activePreview]) {
+      expect(mobileDeclarations(normalColors, selector)).toMatchObject({
+        'box-shadow': '0 0 0 3px var(--text-accent)',
+      });
+    }
+    for (const selector of [pdf, preview]) {
+      expect(mobileDeclarations(normalColors, selector)).not.toHaveProperty('box-shadow');
+    }
+  });
+
   it('uses one native search geometry for every sidebar panel', async () => {
     const root = postcss.parse(await readFile('styles.css', 'utf8'));
     const searchbar = topLevelDeclarations(root, '.abyss-documents .abyss-reader-panel-searchbar');
@@ -392,7 +421,8 @@ describe('PDF.js style build', () => {
 
     expect(topLevelDeclarations(root, '.abyss-documents .abyss-reader-toolbar')).toMatchObject({
       display: 'grid',
-      'grid-template-columns': 'minmax(0, 1fr) auto minmax(0, 1fr)',
+      'grid-template-columns': 'minmax(max-content, 1fr) max-content minmax(max-content, 1fr)',
+      '--abyss-reader-split-menu-width': '24px',
       'overflow-x': 'hidden',
     });
     expect(topLevelDeclarations(root, ".abyss-documents [data-toolbar-zone='left']")).toMatchObject(
@@ -441,23 +471,42 @@ describe('PDF.js style build', () => {
       'min-width': '2.75rem',
       'min-height': '2.75rem',
     });
-    expect(
-      mobileDeclarations(
-        coarsePointer,
-        '.abyss-documents .abyss-reader-split-control .abyss-reader-split-menu',
-      ),
-    ).toMatchObject({
-      width: 'var(--abyss-reader-split-control-size)',
-      'min-width': 'var(--abyss-reader-split-control-size)',
-      'min-height': 'var(--abyss-reader-split-disclosure-height)',
+    const split = '.abyss-documents .abyss-reader-split-control';
+    expect(topLevelDeclarations(root, split)).toMatchObject({
+      'grid-template-columns':
+        'var(--abyss-reader-split-control-size) var(--abyss-reader-split-menu-width)',
+    });
+    for (const part of ['main', 'menu']) {
+      expect(topLevelDeclarations(root, `${split} .abyss-reader-split-${part}`)).toMatchObject({
+        height: 'var(--abyss-reader-split-control-size)',
+        'min-height': 'var(--abyss-reader-split-control-size)',
+      });
+    }
+    expect(topLevelDeclarations(root, `${split} .abyss-reader-split-menu`)).toMatchObject({
+      width: 'var(--abyss-reader-split-menu-width)',
+      'min-width': 'var(--abyss-reader-split-menu-width)',
     });
     expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-reader-toolbar'),
     ).toMatchObject({
       '--abyss-reader-split-control-size': '44px',
-      '--abyss-reader-split-disclosure-height': '10px',
-      '--abyss-reader-split-main-height': '34px',
+      '--abyss-reader-split-menu-width': '44px',
     });
+    const stacked = coarsePointer.nodes.find(
+      (node) =>
+        node.type === 'atrule' &&
+        node.name === 'container' &&
+        node.params === 'abyss-reader (inline-size < 368px)',
+    );
+    expect(
+      mobileDeclarations(stacked, ".abyss-documents [data-toolbar-zone='right']"),
+    ).toMatchObject({ 'grid-column': '1 / -1' });
+    expect(
+      mobileDeclarations(
+        stacked,
+        ".abyss-documents .abyss-annotation-toolbar > [data-annotation-tool='select']",
+      ),
+    ).toMatchObject({ position: 'static', transform: 'none' });
     expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-annotation-colors'),
     ).toMatchObject({

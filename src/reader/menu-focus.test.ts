@@ -16,6 +16,16 @@ describe('ReaderMenu', () => {
     },
   );
 
+  it('leaves Escape available when a late native scope closes an already dismissed menu', () => {
+    const menu = new ReaderMenu();
+    menu.hide();
+    const nextEscape = new KeyboardEvent('keydown', { cancelable: true, key: 'Escape' });
+
+    menu.hide(nextEscape);
+
+    expect(nextEscape.defaultPrevented).toBe(false);
+  });
+
   it('consumes a keyboard close from the menu owner window', () => {
     const frame = document.body.createEl('iframe');
     const owner = frame.contentWindow as Window & { KeyboardEvent: typeof KeyboardEvent };

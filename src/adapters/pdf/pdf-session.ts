@@ -104,10 +104,17 @@ export class PdfDocumentSession implements DocumentSession {
   async listAnnotations(signal: AbortSignal, sink: AnnotationSink): Promise<void> {
     this.assertOpen();
     try {
+      let incomplete: DocumentOpenError | undefined;
       await extractAnnotations(this.pdf, signal, sink, (pageNumber, cause) => {
+        incomplete ??= new DocumentOpenError(
+          this.file.path,
+          `Could not read annotations on page ${String(pageNumber)}. Try reopening the PDF.`,
+          cause,
+        );
         console.error('[abyss-documents] Could not read PDF annotations', { pageNumber, cause });
       });
       this.assertOpen();
+      if (incomplete !== undefined) throw incomplete;
     } catch (cause) {
       if (signal.aborted || isPdfAbortFailure(cause)) {
         throw new DocumentCancelledError(
@@ -202,18 +209,12 @@ export class PdfDocumentSession implements DocumentSession {
     this.search?.dispose();
     this.search = null;
 
-    let failure: unknown;
-    try {
-      await this.pdf.cleanup();
-    } catch (cause) {
-      failure = cause;
-    }
+    // PDF.js 6.5 rejects cleanup() while any page is rendering. Destroying
+    // the loading task cancels those renders and releases the document and worker.
+    // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/display/api.js
     try {
       await this.pdf.loadingTask.destroy();
-    } catch (cause) {
-      failure ??= cause;
-    }
-    if (failure !== undefined) {
+    } catch (failure) {
       throw new DocumentOpenError(
         this.file.path,
         'Could not close this PDF cleanly. Restart Obsidian before reopening it.',

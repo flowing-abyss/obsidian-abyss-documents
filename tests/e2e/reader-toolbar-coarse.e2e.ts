@@ -64,7 +64,7 @@ async function startMenuMutationMonitor(): Promise<void> {
       observer: new MutationObserver((records) => {
         for (const record of records) {
           for (const added of Array.from(record.addedNodes)) {
-            if (!added.instanceOf(Element)) continue;
+            if (!(added instanceof Element)) continue;
             if (added.matches('.menu')) monitor.additions += 1;
             monitor.additions += added.querySelectorAll('.menu').length;
           }
@@ -219,28 +219,30 @@ describe('reader toolbar under a 390px coarse pointer', () => {
       );
       if (navigation === null || zones.length !== 3)
         throw new Error('Three-zone toolbar geometry unavailable.');
-      const visible = Array.from(
-        toolbar.querySelectorAll<HTMLElement>(
-          '[data-toolbar-control]:not(.abyss-reader-split-control [data-toolbar-control]), [data-control-group], [data-control="page-field"], [data-control="page-total"]',
-        ),
-      ).filter((element) => element.offsetParent !== null);
-      const contentBounds = zones.map((zone) => {
-        const visibleChildren = Array.from(zone.children)
-          .filter((child): child is HTMLElement => child.instanceOf(HTMLElement))
-          .filter((child) => child.offsetParent !== null)
-          .map((child) => child.getBoundingClientRect());
-        if (visibleChildren.length === 0) throw new Error('Toolbar zone has no visible content.');
-        return {
-          left: Math.min(...visibleChildren.map((bounds) => bounds.left)),
-          right: Math.max(...visibleChildren.map((bounds) => bounds.right)),
-        };
-      });
+      const visible = Array.from(toolbar.querySelectorAll<HTMLElement>('button, input'))
+        .filter((element) => element.offsetParent !== null)
+        .map((element) => element.getBoundingClientRect());
+      const main = toolbar.querySelector('[data-annotation-tool="highlight"]');
+      const menu = toolbar.querySelector('[data-control="quick-highlight-menu"]');
+      if (main === null || menu === null) throw new Error('Quick highlight split unavailable.');
+      const mainBounds = main.getBoundingClientRect();
+      const menuBounds = menu.getBoundingClientRect();
       const toolbarBounds = toolbar.getBoundingClientRect();
       const toolbarStyle = getComputedStyle(toolbar);
       const toolbarContentLeft = toolbarBounds.left + Number.parseFloat(toolbarStyle.paddingLeft);
       const toolbarContentRight =
         toolbarBounds.right - Number.parseFloat(toolbarStyle.paddingRight);
       const navigationBounds = navigation.getBoundingClientRect();
+      const midpoint = (toolbarContentLeft + toolbarContentRight) / 2;
+      const stacked = toolbarBounds.width < 368;
+      const idealCenter = stacked
+        ? midpoint
+        : Math.min(
+            midpoint,
+            mainBounds.left -
+              Number.parseFloat(toolbarStyle.columnGap) -
+              navigationBounds.width / 2,
+          );
       const directNavigation = ['previous-page', 'page-field', 'next-page'].map((control) => {
         const element = toolbar.querySelector<HTMLElement>(`[data-control="${control}"]`);
         if (element === null) throw new Error(`Direct navigation control unavailable: ${control}`);
@@ -254,29 +256,29 @@ describe('reader toolbar under a 390px coarse pointer', () => {
       });
       return {
         coarse: matchMedia('(pointer: coarse)').matches,
-        controls: visible.map((element) => {
-          const bounds = element.getBoundingClientRect();
-          return {
-            center: bounds.top + bounds.height / 2,
-            height: bounds.height,
-            splitDisclosure: element.classList.contains('abyss-reader-split-menu'),
-            splitMain: element.classList.contains('abyss-reader-split-main'),
-            width: bounds.width,
-          };
-        }),
+        allTouchSized: visible.every((bounds) => bounds.width >= 44 && bounds.height >= 44),
+        correctRow: stacked
+          ? mainBounds.top >= navigationBounds.bottom
+          : visible.every((bounds) => Math.abs(bounds.top - navigationBounds.top) < 1),
         directNavigation,
         innerWidth: window.innerWidth,
         navigationCenterDelta: Math.abs(
-          navigationBounds.left +
-            navigationBounds.width / 2 -
-            (toolbarContentLeft + toolbarContentRight) / 2,
+          navigationBounds.left + navigationBounds.width / 2 - idealCenter,
         ),
-        noZoneOverlap:
-          (contentBounds[0]?.right ?? Number.POSITIVE_INFINITY) <=
-            (contentBounds[1]?.left ?? Number.NEGATIVE_INFINITY) + 1 &&
-          (contentBounds[1]?.right ?? Number.POSITIVE_INFINITY) <=
-            (contentBounds[2]?.left ?? Number.NEGATIVE_INFINITY) + 1,
+        noOverlap: visible.every((a, index) =>
+          visible
+            .slice(index + 1)
+            .every(
+              (b) =>
+                a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+            ),
+        ),
         overflow: toolbar.scrollWidth - toolbar.clientWidth,
+        splitAligned:
+          mainBounds.right === menuBounds.left &&
+          mainBounds.top === menuBounds.top &&
+          mainBounds.bottom === menuBounds.bottom,
+        splitSize: [mainBounds.width, mainBounds.height, menuBounds.width, menuBounds.height],
         zones: zones.map((zone) => zone.dataset['toolbarZone']),
       };
     });
@@ -284,7 +286,11 @@ describe('reader toolbar under a 390px coarse pointer', () => {
     expect(geometry.innerWidth).toBe(390);
     expect(geometry.overflow).toBeLessThanOrEqual(0);
     expect(geometry.navigationCenterDelta).toBeLessThanOrEqual(2);
-    expect(geometry.noZoneOverlap).toBe(true);
+    expect(geometry.allTouchSized).toBe(true);
+    expect(geometry.correctRow).toBe(true);
+    expect(geometry.noOverlap).toBe(true);
+    expect(geometry.splitAligned).toBe(true);
+    expect(geometry.splitSize).toEqual([44, 44, 44, 44]);
     expect(geometry.zones).toEqual(['left', 'center', 'right']);
     expect(
       geometry.directNavigation.map(({ control, height, visible, width }) => ({
@@ -297,35 +303,6 @@ describe('reader toolbar under a 390px coarse pointer', () => {
       { control: 'page-field', touchSized: true, visible: true },
       { control: 'next-page', touchSized: true, visible: true },
     ]);
-    expect(Math.max(...geometry.controls.map(({ center }) => Math.round(center)))).toBe(
-      Math.min(...geometry.controls.map(({ center }) => Math.round(center))),
-    );
-    const touchControls = await browser.execute(() =>
-      Array.from(
-        document.querySelectorAll<HTMLElement>(
-          '.abyss-reader-toolbar :is(button, input):not([hidden])',
-        ),
-      )
-        .filter((element) => element.offsetParent !== null)
-        .map((element) => {
-          const bounds = element.getBoundingClientRect();
-          return {
-            control: element.dataset['control'] ?? element.dataset['annotationTool'] ?? null,
-            height: bounds.height,
-            splitDisclosure: element.classList.contains('abyss-reader-split-menu'),
-            splitMain: element.classList.contains('abyss-reader-split-main'),
-            width: bounds.width,
-          };
-        }),
-    );
-    expect(
-      touchControls.filter(({ height, width, splitMain, splitDisclosure }) => {
-        if (width < 44) return true;
-        if (splitMain) return height < 34;
-        if (splitDisclosure) return height < 10;
-        return height < 44;
-      }),
-    ).toEqual([]);
 
     await touchMenu('quick-highlight-menu');
     await expect($('[data-control="quick-highlight-menu"]')).toHaveAttribute(
