@@ -50,3 +50,7 @@ allowBuilds:
   classic-level: true
   esbuild: true
   unrs-resolver: true
+
+permissions:
+  '@ui-sdk/core':
+    skills: [ui-sdk]

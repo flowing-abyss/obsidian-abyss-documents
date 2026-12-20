@@ -8,6 +8,7 @@ import {
 } from './annotations-panel.js';
 import { OutlinePanel } from './outline-panel.js';
 import { ownerWindow } from './owner-dom.js';
+import { RovingButtons } from './roving-buttons.js';
 import {
   SearchPanel,
   type SearchNavigationKind,
@@ -52,6 +53,7 @@ export class ReaderSidebar {
   activeTab: ReaderSidebarTab = 'outline';
   isOpen = false;
 
+  private readonly focus: RovingButtons<ReaderSidebarTab>;
   private readonly tabButtons = new Map<ReaderSidebarTab, HTMLButtonElement>();
   private readonly panelHost: HTMLElement;
   private readonly idPrefix: string;
@@ -87,6 +89,14 @@ export class ReaderSidebar {
       onQuery: callbacks.onSearchQuery,
     };
     this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks);
+    this.focus = new RovingButtons(this.tabButtons, (tab) => {
+      this.selectTab(tab, false);
+    });
+    for (const [tab, button] of this.tabButtons) {
+      this.focus.registerDomEvent(button, 'click', () => {
+        this.selectTab(tab, true);
+      });
+    }
     this.activateTab('outline');
   }
 
@@ -112,6 +122,7 @@ export class ReaderSidebar {
 
   destroy(): void {
     this.isOpen = false;
+    this.focus.unload();
     this.annotationsPanel.destroy();
     this.root.remove();
   }
@@ -126,18 +137,6 @@ export class ReaderSidebar {
     button.id = this.tabId(tab);
     button.setAttribute('aria-controls', this.panelId(tab));
     button.textContent = label;
-    button.addEventListener('click', () => {
-      this.selectTab(tab, false, true);
-    });
-    button.addEventListener('keydown', (event) => {
-      const index = SIDEBAR_TABS.findIndex((candidate) => candidate.id === tab);
-      const nextIndex = this.tabTargetIndex(event.key, index);
-      if (nextIndex === null) return;
-      event.preventDefault();
-      const next = SIDEBAR_TABS[nextIndex];
-      if (next === undefined) return;
-      this.selectTab(next.id, true, false);
-    });
     this.tabButtons.set(tab, button);
     return button;
   }
@@ -166,10 +165,10 @@ export class ReaderSidebar {
 
   private activateTab(tab: ReaderSidebarTab): void {
     this.activeTab = tab;
+    this.focus.select(tab);
     for (const [id, button] of this.tabButtons) {
       const active = id === tab;
       button.setAttribute('aria-selected', String(active));
-      button.tabIndex = active ? 0 : -1;
     }
     this.outlinePanel.root.hidden = tab !== 'outline';
     this.annotationsPanel.root.hidden = tab !== 'annotations';
@@ -185,20 +184,11 @@ export class ReaderSidebar {
     this.searchPanel.root.setAttribute('aria-labelledby', this.tabId('search'));
   }
 
-  private selectTab(tab: ReaderSidebarTab, focusTab: boolean, focusPanel: boolean): void {
+  private selectTab(tab: ReaderSidebarTab, focusPanel: boolean): void {
     this.activateTab(tab);
-    if (focusTab) this.tabButtons.get(tab)?.focus();
+
     if (focusPanel && tab === 'search') this.searchPanel.focus();
     this.callbacks.onTabChange(tab);
-  }
-
-  private tabTargetIndex(key: string, index: number): number | null {
-    if (key === 'Home') return 0;
-    if (key === 'End') return SIDEBAR_TABS.length - 1;
-    if (key === 'ArrowLeft' || key === 'ArrowUp')
-      return (index - 1 + SIDEBAR_TABS.length) % SIDEBAR_TABS.length;
-    if (key === 'ArrowRight' || key === 'ArrowDown') return (index + 1) % SIDEBAR_TABS.length;
-    return null;
   }
 
   private tabId(tab: ReaderSidebarTab): string {

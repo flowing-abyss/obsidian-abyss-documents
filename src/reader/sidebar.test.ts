@@ -335,3 +335,25 @@ describe('ReaderSidebar', () => {
     expect(host.contains(sidebar.root)).toBe(false);
   });
 });
+
+it('respects direction, browser shortcuts and teardown in the tab strip', () => {
+  const handlers = callbacks();
+  const host = document.body.createDiv();
+  const sidebar = new ReaderSidebar(host, handlers);
+  sidebar.open('outline');
+  const first = sidebar.root.querySelector<HTMLButtonElement>('[role="tab"]');
+  if (first === null) throw new Error('Missing first tab');
+  first.dir = 'rtl';
+  first.style.direction = 'rtl';
+  first.focus();
+  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true }));
+  expect(handlers.onTabChange).not.toHaveBeenCalled();
+  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  expect(sidebar.activeTab).toBe('search');
+  expect(sidebar.root.querySelectorAll('[role="tab"][tabindex="0"]')).toHaveLength(1);
+  sidebar.destroy();
+  first.click();
+  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+  expect(handlers.onTabChange).toHaveBeenCalledOnce();
+  host.remove();
+});
