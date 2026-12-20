@@ -4,7 +4,12 @@ import type { SearchHit, SearchResultSet } from '../document-core/document.js';
 import { createTextButton } from '../ui/text-button.js';
 import { createIconButton } from './icon-button.js';
 import { ownerWindow } from './owner-dom.js';
-import { createPanelSearch, isolateTextEditing, onCommittedInput } from './text-editing-guard.js';
+import {
+  createPanelSearch,
+  isolateTextEditing,
+  onCommittedInput,
+  replaceFieldValue,
+} from './text-editing-guard.js';
 
 export type SearchNavigationKind = 'direct' | 'next' | 'previous';
 
@@ -114,7 +119,7 @@ export class SearchPanel {
     event.preventDefault();
     event.stopPropagation();
     if (this.input.value.length > 0) {
-      this.input.value = '';
+      replaceFieldValue(this.input, '');
       this.results = { query: '', hits: [], complete: true };
       this.selectedIndex = -1;
       this.visited = false;

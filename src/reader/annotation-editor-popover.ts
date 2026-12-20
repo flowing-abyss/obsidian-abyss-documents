@@ -13,7 +13,12 @@ import {
 } from './link-suggestions.js';
 import { focusableTarget, ownerWindow } from './owner-dom.js';
 import { RovingButtons } from './roving-buttons.js';
-import { isolateTextEditing, onCommittedInput } from './text-editing-guard.js';
+import {
+  composingText,
+  isolateTextEditing,
+  onCommittedInput,
+  replaceFieldValue,
+} from './text-editing-guard.js';
 
 export type AnnotationEditorTarget =
   | { readonly kind: 'selection'; readonly selection: TextSelection }
@@ -257,13 +262,8 @@ export class AnnotationEditorPopover {
   }
 
   private registerMetadataListeners(): void {
-    let composing = false;
     this.listen(this.commentInput, 'compositionstart', () => {
-      composing = true;
       this.hideSuggestions();
-    });
-    this.listen(this.commentInput, 'compositionend', () => {
-      composing = false;
     });
     this.cleanups.push(
       onCommittedInput(this.commentInput, () => {
@@ -274,13 +274,13 @@ export class AnnotationEditorPopover {
       }),
     );
     this.listen(this.commentInput, 'select', () => {
-      if (!composing) this.updateSuggestions();
+      this.updateSuggestions();
     });
     this.listen(this.commentInput, 'click', () => {
-      if (!composing) this.updateSuggestions();
+      this.updateSuggestions();
     });
     this.listen(this.commentInput, 'keyup', (event) => {
-      if (!composing && isCaretMovementKey(event.key)) this.updateSuggestions();
+      if (isCaretMovementKey(event.key)) this.updateSuggestions();
     });
     this.listen(this.commentInput, 'keydown', (event) => {
       if (isComposing(event)) return;
@@ -543,7 +543,7 @@ export class AnnotationEditorPopover {
 
   private populateMetadata(annotation: DocumentAnnotation | null): void {
     this.commentSource = annotation?.comment ?? '';
-    this.commentInput.value = this.commentSource;
+    replaceFieldValue(this.commentInput, this.commentSource);
   }
 
   private resizeComment(): boolean {
@@ -797,6 +797,7 @@ export class AnnotationEditorPopover {
   }
 
   private updateSuggestions(): void {
+    if (composingText(this.commentInput)) return;
     const cursor = this.commentInput.selectionStart;
     if (this.linkSuggestions === null || cursor !== this.commentInput.selectionEnd) {
       this.hideSuggestions();
@@ -874,7 +875,7 @@ export class AnnotationEditorPopover {
       suggestion.insertion,
     );
     if (replacement === null) return;
-    this.commentInput.value = replacement.value;
+    replaceFieldValue(this.commentInput, replacement.value);
     const resized = this.resizeComment();
     if (resized) this.placeActive();
     this.commentInput.setSelectionRange(replacement.cursor, replacement.cursor);

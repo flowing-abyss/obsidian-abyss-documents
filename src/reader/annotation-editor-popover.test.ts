@@ -3011,3 +3011,37 @@ it('preserves a live IME draft while an earlier selection creation settles', asy
     host.remove();
   }
 });
+
+it('persists a pasted IME value again after switching to another annotation', async () => {
+  const host = document.body.createDiv();
+  const editor = new AnnotationEditorPopover(host);
+  try {
+    const open = () => {
+      const request = editorRequest({
+        kind: 'annotation',
+        annotation: editableAnnotation({ comment: '' }),
+      });
+      editor.open(request);
+      return request;
+    };
+    const first = open();
+    const field = editor.element.querySelector('textarea');
+    if (field === null) throw new Error('Missing comment');
+    field.dispatchEvent(new Event('compositionstart'));
+    field.value = '日本';
+    field.dispatchEvent(new Event('compositionend'));
+    await editor.flushPendingChanges();
+    expect(first.onUpdate).toHaveBeenCalledTimes(1);
+    editor.close();
+    const next = open();
+    field.value = '日本';
+    field.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste' }));
+    await editor.flushPendingChanges();
+    expect(next.onUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ comment: '日本' }),
+    );
+  } finally {
+    editor.destroy();
+    host.remove();
+  }
+});

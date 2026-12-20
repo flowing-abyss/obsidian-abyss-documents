@@ -50,34 +50,41 @@ function stopPropagation(event: Event): void {
   event.stopPropagation();
 }
 
-// Some WebViews emit a final input after compositionend. Publish the committed value once.
-export function onCommittedInput(
-  field: HTMLInputElement | HTMLTextAreaElement,
-  commit: () => void,
-): () => void {
-  let started: string | undefined;
-  let ended: string | undefined;
+type TextField = HTMLInputElement | HTMLTextAreaElement;
+type Composition = { phase: 'editing' | 'committed'; value: string };
+const compositions = new WeakMap<TextField, Composition>();
+
+/** Programmatic changes begin a new edit, even when the next paste repeats the previous value. */
+export function replaceFieldValue(field: TextField, value: string): void {
+  compositions.delete(field);
+  field.value = value;
+}
+
+export function composingText(field: TextField): boolean {
+  return compositions.get(field)?.phase === 'editing';
+}
+
+// Some WebViews emit a final input after compositionend, even in a later task.
+export function onCommittedInput(field: TextField, commit: () => void): () => void {
   const start = (): void => {
-    started = field.value;
-    ended = undefined;
+    compositions.set(field, { phase: 'editing', value: field.value });
   };
   const input = (event: Event): void => {
-    if (started !== undefined || isComposing(event as InputEvent)) return;
-    const duplicate = ended === field.value;
-    ended = undefined;
+    if (composingText(field) || isComposing(event as InputEvent)) return;
+    const duplicate = compositions.get(field)?.value === field.value;
+    compositions.delete(field);
     if (!duplicate) commit();
   };
   const end = (): void => {
-    ended = field.value;
-    const changed = started !== ended;
-    started = undefined;
+    const changed = compositions.get(field)?.value !== field.value;
+    compositions.set(field, { phase: 'committed', value: field.value });
     if (changed) commit();
-    // A final input can arrive in a later task. The next input or composition consumes the marker.
   };
   field.addEventListener('input', input);
   field.addEventListener('compositionstart', start);
   field.addEventListener('compositionend', end);
   return () => {
+    compositions.delete(field);
     field.removeEventListener('input', input);
     field.removeEventListener('compositionstart', start);
     field.removeEventListener('compositionend', end);
@@ -89,7 +96,7 @@ export function bindPanelFilter(input: HTMLInputElement, commit: () => void): ()
   const escape = (event: KeyboardEvent): void => {
     if (event.key !== 'Escape' || isComposing(event) || input.value.length === 0) return;
     event.preventDefault();
-    input.value = '';
+    replaceFieldValue(input, '');
     commit();
     input.focus();
   };

@@ -228,7 +228,9 @@ describe('reader toolbar under a 390px coarse pointer', () => {
         field.style.setProperty('--abyss-page-digits', '4');
         for (const size of [16, 18, 20]) {
           root.style.fontSize = `${size}px`;
-          for (const width of [265, 320, 368, 375, 376, 390, 420, 423, 470, 512, 580]) {
+          for (const width of [
+            225, 240, 241, 242, 265, 320, 368, 375, 376, 390, 420, 423, 470, 512, 580,
+          ]) {
             reader.style.width = `${width}px`;
             const area = toolbar.getBoundingClientRect();
             const boxes = Array.from(toolbar.querySelectorAll('button,input'), (el) =>

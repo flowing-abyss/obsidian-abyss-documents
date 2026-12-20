@@ -7619,6 +7619,13 @@
     --abyss-reader-split-menu-width: var(--abyss-touch);
   }
 
+  /* Four targets share each row in very narrow tablet splits. */
+  @container abyss-reader (inline-size < 244px) or (inline-size < 12.25rem) {
+    .abyss-documents .abyss-reader-toolbar {
+      --abyss-touch: 44px;
+    }
+  }
+
   /* Keep room for eight targets at both the minimum size and enlarged text. */
   @container abyss-reader (inline-size < 376px) or (inline-size < 23.5rem) {
     .abyss-documents [data-toolbar-zone='right'] {

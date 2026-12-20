@@ -2,7 +2,7 @@ import { createTypeahead, isComposing, isRTL, isTypeaheadKey } from '@ui-sdk/cor
 import { setIcon } from 'obsidian';
 import type { DocumentLocation, OutlineItem } from '../document-core/document.js';
 import { ownerWindow } from './owner-dom.js';
-import { bindPanelFilter, createPanelSearch } from './text-editing-guard.js';
+import { bindPanelFilter, createPanelSearch, replaceFieldValue } from './text-editing-guard.js';
 
 interface OutlineRow {
   readonly chevron: HTMLSpanElement;
@@ -119,7 +119,7 @@ export class OutlinePanel {
     this.items = items;
     this.headings = indexHeadings(items);
     this.query = '';
-    this.searchInput.value = '';
+    replaceFieldValue(this.searchInput, '');
     this.expanded.clear();
     this.initializeExpansion(items);
     this.renderTree();

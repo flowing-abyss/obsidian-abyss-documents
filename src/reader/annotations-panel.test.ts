@@ -2265,3 +2265,25 @@ describe('AnnotationsPanel differential projection rendering', () => {
     root.remove();
   });
 });
+
+it('can filter the same IME text again after clearing the annotation filter', () => {
+  const host = document.body.createDiv();
+  const panel = new AnnotationsPanel(host, { onNavigate: vi.fn() });
+  try {
+    panel.setAnnotations([annotation(0, { comment: '日本' }), annotation(1, { comment: 'Other' })]);
+    const input = host.querySelector<HTMLInputElement>('[data-annotation-search]');
+    if (input === null) throw new Error('Missing search field');
+    input.dispatchEvent(new Event('compositionstart'));
+    input.value = '日本';
+    input.dispatchEvent(new Event('compositionend'));
+    expect(host.querySelectorAll('.abyss-annotation-card')).toHaveLength(1);
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+    expect(host.querySelectorAll('.abyss-annotation-card')).toHaveLength(2);
+    input.value = '日本';
+    input.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste' }));
+    expect(host.querySelectorAll('.abyss-annotation-card')).toHaveLength(1);
+  } finally {
+    panel.destroy();
+    host.remove();
+  }
+});

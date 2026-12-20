@@ -186,6 +186,7 @@ function fixture(
     failures,
     flushAnnotationEditor,
     focusAnnotation,
+    interaction,
     modeListenerCount: () => modeListeners.size,
     nativeTextListenerCount: () => nativeTextListeners.size,
     requestNativeTextEdit: () => [...nativeTextListeners].every((listener) => listener()),
@@ -456,6 +457,62 @@ describe('AnnotationInteractionController', () => {
       position: { x: 72, y: 288 },
       target: { annotation: focused, kind: 'annotation' },
     });
+    test.controller.destroy();
+  });
+
+  it('tracks a selection and the created annotation across optional anchor resolvers', () => {
+    const test = fixture();
+    const selection = textSelection();
+    const annotation = nativeAnnotation();
+    test.emitSelection(selection);
+    const resolve = test.opened[0]?.resolveAnchor;
+    if (resolve === undefined) throw new Error('Missing selection anchor');
+    expect(resolve({ kind: 'selection', selection })).toMatchObject({
+      left: 10,
+      top: 20,
+      width: 100,
+      height: 20,
+    });
+    expect(resolve({ kind: 'annotation', annotation })).toMatchObject({ left: 10, top: 20 });
+    expect(resolve({ kind: 'readonly', annotation })).toBeNull();
+
+    const rect = new DOMRect(40, 50, 100, 20);
+    const selectionResolver = vi.fn(() => rect);
+    const annotationResolver = vi.fn(() => rect);
+    test.interaction.resolveSelectionAnchor = selectionResolver;
+    test.interaction.resolveAnnotationAnchor = annotationResolver;
+    expect(resolve({ kind: 'selection', selection })).toBe(rect);
+    expect(selectionResolver).toHaveBeenCalledWith(selection.token);
+    expect(resolve({ kind: 'annotation', annotation })).toBe(rect);
+    expect(annotationResolver).toHaveBeenCalledWith('created-native');
+    test.interaction.resolveAnnotationAnchor = () => null;
+    expect(resolve({ kind: 'annotation', annotation })).toBeNull();
+    test.controller.destroy();
+  });
+
+  it('follows focused and grouped annotations until their live anchor disappears', () => {
+    const test = fixture();
+    const annotation = nativeAnnotation();
+    const rect = new DOMRect(40, 50, 100, 20);
+    const anchor = vi.fn(() => rect);
+    test.interaction.resolveAnnotationAnchor = anchor;
+    test.emitAnnotationFocus({
+      annotations: [annotation],
+      editable: true,
+      position: { x: 12, y: 34 },
+    });
+    const resolve = test.opened[0]?.resolveAnchor;
+    if (resolve === undefined) throw new Error('Missing annotation anchor');
+    expect(resolve({ kind: 'annotation', annotation: nativeAnnotation('Other', 'second') })).toBe(
+      rect,
+    );
+    expect(anchor).toHaveBeenLastCalledWith('second');
+    expect(
+      resolve({ kind: 'multiple', annotations: [annotation, nativeAnnotation('Other', 'second')] }),
+    ).toBe(rect);
+    expect(anchor).toHaveBeenLastCalledWith('created-native');
+    test.interaction.resolveAnnotationAnchor = () => null;
+    expect(resolve({ kind: 'annotation', annotation })).toBeNull();
     test.controller.destroy();
   });
 

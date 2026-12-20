@@ -462,3 +462,17 @@ it('accepts in-flight results for the committed query when a composition is canc
   expect(handlers.onQuery).toHaveBeenCalledTimes(1);
   expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(2);
 });
+
+it('accepts a pasted copy of the previous IME query after Escape', () => {
+  const handlers = callbacks();
+  const panel = new SearchPanel(createDiv(), handlers);
+  panel.input.dispatchEvent(new Event('compositionstart'));
+  panel.input.value = '日本';
+  panel.input.dispatchEvent(new Event('compositionend'));
+  panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  expect(panel.input.value).toBe('');
+  panel.input.value = '日本';
+  panel.input.dispatchEvent(new InputEvent('input', { inputType: 'insertFromPaste' }));
+  expect(vi.mocked(handlers.onQuery).mock.calls).toEqual([['日本'], [''], ['日本']]);
+  panel.destroy();
+});
