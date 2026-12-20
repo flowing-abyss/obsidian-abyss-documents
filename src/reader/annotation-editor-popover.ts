@@ -1,4 +1,4 @@
-import { bindViewport } from '@ui-sdk/core';
+import { bindViewport, isComposing } from '@ui-sdk/core';
 import { setTooltip } from 'obsidian';
 import type { TextSelection } from '../document-core/annotation-interaction.js';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
@@ -273,6 +273,7 @@ export class AnnotationEditorPopover {
       if (isCaretMovementKey(event.key)) this.updateSuggestions();
     });
     this.listen(this.commentInput, 'keydown', (event) => {
+      if (isComposing(event)) return;
       this.handleSuggestionKey(event);
       if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
@@ -284,7 +285,7 @@ export class AnnotationEditorPopover {
 
   private registerDocumentListeners(): void {
     this.listenDocument('keydown', (event) => {
-      if (this.active === null || event.key !== 'Escape') return;
+      if (this.active === null || event.key !== 'Escape' || isComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
       this.close('escape', true);
@@ -569,6 +570,7 @@ export class AnnotationEditorPopover {
     this.paletteElement.replaceChildren();
     const buttons = new Map<string, HTMLButtonElement>();
     for (const entry of palette) {
+      if (buttons.has(entry.color)) continue;
       const button = ownerWindow(this.host).createEl('button');
       button.type = 'button';
       button.className = 'abyss-annotation-editor-swatch';
@@ -810,6 +812,7 @@ export class AnnotationEditorPopover {
     this.suggestionsElement.hidden = this.suggestionItems.length === 0;
     this.commentInput.setAttribute('aria-expanded', String(!this.suggestionsElement.hidden));
     this.updateSuggestionSelection();
+    this.placeActive();
   }
 
   private handleSuggestionKey(event: KeyboardEvent): void {
@@ -877,6 +880,7 @@ export class AnnotationEditorPopover {
   }
 
   private hideSuggestions(): void {
+    const visible = this.suggestionsElement.hidden === false;
     this.suggestionIndex = -1;
     this.suggestionItems = [];
     this.suggestionOrigin = null;
@@ -884,6 +888,7 @@ export class AnnotationEditorPopover {
     this.suggestionsElement.hidden = true;
     this.commentInput.setAttribute('aria-expanded', 'false');
     this.commentInput.removeAttribute('aria-activedescendant');
+    if (visible) this.placeActive();
   }
 
   private cancelMetadataTimer(): void {
@@ -1096,12 +1101,14 @@ export class AnnotationEditorPopover {
     if (request === null) return;
     const viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host));
     this.applyViewportConstraints(viewport);
-    if (request.resolveAnchor !== undefined) {
+    // Keyboard animation may temporarily detach the page during a refit.
+    // A focused sheet is anchored to the viewport until editing finishes.
+    const editingSheet =
+      this.element.dataset['presentation'] === 'sheet' &&
+      this.host.ownerDocument.activeElement === this.commentInput;
+    if (request.resolveAnchor !== undefined && !editingSheet) {
       const rect = request.resolveAnchor(request.target);
-      const editingSheet =
-        this.element.dataset['presentation'] === 'sheet' &&
-        this.host.ownerDocument.activeElement === this.commentInput;
-      if (rect === null || (!editingSheet && !anchorInViewport(rect, viewport))) {
+      if (rect === null || !anchorInViewport(rect, viewport)) {
         this.close('external');
         return;
       }
@@ -1131,7 +1138,8 @@ export class AnnotationEditorPopover {
       typeof owner.matchMedia === 'function' &&
       owner.matchMedia('(pointer: coarse)').matches;
     this.element.dataset['presentation'] = sheet ? 'sheet' : 'popover';
-    this.element.style.maxWidth = `${Math.min(sheet ? 480 : 304, Math.max(0, viewport.right - viewport.left))}px`;
+    const width = sheet && this.active?.target.kind !== 'readonly' ? 480 : 304;
+    this.element.style.maxWidth = `${Math.min(width, Math.max(0, viewport.right - viewport.left))}px`;
     this.element.style.maxHeight = `${Math.max(0, viewport.bottom - viewport.top)}px`;
   }
 

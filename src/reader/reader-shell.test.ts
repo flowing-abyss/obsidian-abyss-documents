@@ -1202,3 +1202,80 @@ it('dismisses annotation details before the sidebar when Escape starts on a card
   shell.destroy();
   host.remove();
 });
+
+it('avoids subtracting the mobile keyboard twice from a resized Obsidian leaf', () => {
+  const host = document.body.createDiv({ cls: 'view-content' });
+  document.body.classList.add('is-mobile');
+  let resize = (): void => {
+    throw new Error('Missing host observer');
+  };
+  const disconnect = vi.fn();
+  const observe = vi.fn();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resize = callback;
+      }
+      observe = observe;
+      disconnect = disconnect;
+    },
+  );
+  const shell = new ReaderShell(host);
+  try {
+    const bottom = window.innerHeight - 300;
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 76, 390, bottom - 76));
+    host.style.setProperty('--keyboard-height', '300px');
+    host.style.paddingBottom = '300px';
+    host.style.paddingTop = '12px';
+    expect(observe).toHaveBeenCalledWith(host);
+    resize();
+    expect(shell.root.style.minHeight).toBe(`${bottom - 88}px`);
+    host.style.paddingBottom = '0px';
+    resize();
+    expect(shell.root.style.minHeight).toBe('');
+    host.style.paddingBottom = '300px';
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 76, 390, window.innerHeight - 76),
+    );
+    resize();
+    expect(shell.root.style.minHeight).toBe('');
+  } finally {
+    shell.destroy();
+    host.remove();
+    document.body.classList.remove('is-mobile');
+    vi.unstubAllGlobals();
+  }
+  expect(disconnect).toHaveBeenCalled();
+});
+
+it('tracks keyboard changes without ResizeObserver and disconnects on unload', async () => {
+  const host = document.body.createDiv();
+  const html = host.doc.documentElement;
+  const previous = html.style.getPropertyValue('--keyboard-height');
+  document.body.classList.add('is-mobile');
+  vi.stubGlobal('ResizeObserver', undefined);
+  const shell = new ReaderShell(host);
+  try {
+    const bottom = window.innerHeight - 300;
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 76, 390, bottom - 76));
+    host.style.setProperty('--keyboard-height', '300px');
+    host.style.paddingBottom = '300px';
+    host.style.paddingTop = '12px';
+    html.style.setProperty('--keyboard-height', '300px');
+    await vi.waitFor(() => {
+      expect(shell.root.style.minHeight).toBe(`${bottom - 88}px`);
+    });
+    shell.destroy();
+    host.style.paddingBottom = '0px';
+    html.style.setProperty('--keyboard-height', '0px');
+    await Promise.resolve();
+    expect(shell.root.style.minHeight).toBe(`${bottom - 88}px`);
+  } finally {
+    shell.destroy();
+    host.remove();
+    html.style.setProperty('--keyboard-height', previous);
+    document.body.classList.remove('is-mobile');
+    vi.unstubAllGlobals();
+  }
+});

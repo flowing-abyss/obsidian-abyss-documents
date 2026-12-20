@@ -6303,6 +6303,16 @@
   gap: var(--abyss-space);
 }
 
+/* Obsidian already reserves the safe area. Its floating navigation bar
+   overlaps the remaining leaf until the native keyboard takes its place. */
+.abyss-documents[data-abyss-document]:is(.is-floating-nav *) {
+  padding-block-end: max(
+    0px,
+    var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) -
+      var(--safe-area-inset-bottom, 0px) - var(--keyboard-height, 0px)
+  );
+}
+
 .abyss-documents[data-abyss-document] {
   --no-tooltip: true;
   --abyss-reader-sidebar-width: 20rem;

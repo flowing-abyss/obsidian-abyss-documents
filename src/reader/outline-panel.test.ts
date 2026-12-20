@@ -263,6 +263,10 @@ describe('OutlinePanel', () => {
       .KeyboardEvent;
 
     input.dispatchEvent(
+      new OwnerKeyboardEvent('keydown', { bubbles: true, key: 'Escape', isComposing: true }),
+    );
+    expect(input.value).toBe('internal');
+    input.dispatchEvent(
       new OwnerKeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }),
     );
     expect(input.value).toBe('');

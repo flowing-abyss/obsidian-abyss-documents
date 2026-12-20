@@ -347,7 +347,15 @@ it('respects direction, browser shortcuts and teardown in the tab strip', () => 
   first.dir = 'rtl';
   first.style.direction = 'rtl';
   first.focus();
-  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true }));
+  for (const modifier of [
+    { altKey: true },
+    { metaKey: true },
+    { ctrlKey: true },
+    { isComposing: true },
+  ]) {
+    first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', ...modifier }));
+    expect(document.activeElement).toBe(first);
+  }
   expect(handlers.onTabChange).not.toHaveBeenCalled();
   first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
   expect(sidebar.activeTab).toBe('search');

@@ -8242,13 +8242,16 @@ describe('reader capabilities', () => {
     if (file === undefined) throw new Error('Missing fixture');
     const vp = viewport();
     const source = session(file.path, vp);
-    Object.assign(source.value, { capabilities: new Set() });
+    const listAnnotations = vi.fn(async () => undefined);
+    Object.assign(source.value, { capabilities: new Set(), listAnnotations });
     const shell = capturingShellFactory();
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
       shell.createShell,
     );
     await controller.open(file, createDiv());
+    await controller.resolveAnnotationLink({ id: 'disabled', page: 1, fingerprint: 'disabled' });
+    expect(listAnnotations).not.toHaveBeenCalled();
     controller.refreshReadingSettings();
     controller.showOutline();
     controller.searchDocument();
@@ -8280,7 +8283,7 @@ describe('reader capabilities', () => {
   it('keeps a restricted session read-only even when its adapter supplies editing operations', async () => {
     const [file] = files('Books/Signed.pdf');
     if (file === undefined) throw new Error('Missing fixture');
-    const vp = editableViewport();
+    const vp = interactiveViewport();
     const source = session(file.path, vp);
     Object.assign(source.value, {
       annotationCapabilities: {
@@ -8293,6 +8296,9 @@ describe('reader capabilities', () => {
       shell.createShell,
     );
     await controller.open(file, createDiv());
+    await controller.saveDocument();
+    expect(vp.commitNativeTextEdit).not.toHaveBeenCalled();
+    expect(controller.canSaveDocument()).toBe(false);
     expect(shell.created.features.writable).toBe(false);
     expect(shell.created.features.tabs).toContain('annotations');
     await controller.close();

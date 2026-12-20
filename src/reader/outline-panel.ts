@@ -1,3 +1,4 @@
+import { isComposing } from '@ui-sdk/core';
 import { setIcon } from 'obsidian';
 import type { DocumentLocation, OutlineItem } from '../document-core/document.js';
 import { ownerWindow } from './owner-dom.js';
@@ -153,7 +154,7 @@ export class OutlinePanel {
   }
 
   private onSearchKeyDown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || isComposing(event)) return;
     event.preventDefault();
     event.stopPropagation();
     if (this.searchInput.value.length > 0) {

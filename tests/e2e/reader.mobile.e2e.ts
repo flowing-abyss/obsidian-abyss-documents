@@ -94,6 +94,22 @@ async function vaultFileSha256(path: string): Promise<string> {
   }, path);
 }
 
+async function nativeCenter(selector: string): Promise<{ x: number; y: number }> {
+  const element = $(selector);
+  // ChromeDriver's CDP touch injection disables native long-press recognition.
+  // UiAutomator2 translates this WebView element to actual Android coordinates.
+  const bounds = await browser.execute<
+    { x: number; y: number; width: number; height: number },
+    [{ elementId: string }]
+  >('mobile: viewportElementRect', {
+    elementId: await element.elementId,
+  });
+  return {
+    x: Math.round(bounds.x + bounds.width / 2),
+    y: Math.round(bounds.y + bounds.height / 2),
+  };
+}
+
 describe('PDF reader foundation on Android', () => {
   afterEach(async () => {
     await closeReaderLeaves();
@@ -345,6 +361,10 @@ describe('PDF reader foundation on Android', () => {
     await $('[data-control="sidebar"]').click();
     await $('[data-tab="annotations"]').click();
     await $('.abyss-annotation-card-text').waitForExist({ timeout: 10_000 });
+    // The projected card can precede extraction of the saved PDF's color and quad points.
+    await expect(
+      $('[data-sidebar-panel="annotations"] [data-annotation-color="#ffd400"]'),
+    ).toExist();
     const savedHighlight = await browser.executeObsidian(({ app }) => {
       const view = app.workspace.getMostRecentLeaf()?.view as unknown as {
         controller?: { currentAnnotations?: unknown[] };
@@ -383,9 +403,6 @@ describe('PDF reader foundation on Android', () => {
         ),
       ),
     ).toBe(true);
-    await expect(
-      $('[data-sidebar-panel="annotations"] [data-annotation-color="#ffd400"]'),
-    ).toExist();
     expect((await runtimeMetrics()).counters).toMatchObject({
       maxConcurrentSerializations: 1,
       maxConcurrentWrites: 1,
@@ -427,6 +444,56 @@ describe('PDF reader foundation on Android', () => {
     const maximumCards = (await runtimeMetrics()).counters.maxAnnotationCards;
     expect(maximumCards).toBeGreaterThan(0);
     expect(maximumCards).toBeLessThanOrEqual(80);
+  });
+
+  it('keeps the annotation comment focused and visible after the keyboard opens', async () => {
+    await openPdf('Documents/unicode-annotations.pdf');
+    await waitForFirstPage();
+    await $('[data-control="sidebar"]').click();
+    await $('[data-tab="annotations"]').click();
+    await $('.abyss-annotation-card').waitForDisplayed({ timeout: 10000 });
+    await browser.execute('mobile: longClickGesture', {
+      ...(await nativeCenter('.abyss-annotation-card')),
+      duration: 650,
+    });
+    const selector = 'textarea[aria-label="Comment"]';
+    await $(selector).waitForDisplayed();
+    await browser.execute('mobile: clickGesture', await nativeCenter(selector));
+    await browser.waitUntil(
+      async () =>
+        browser.execute((query) => {
+          const field = document.querySelector<HTMLElement>(query);
+          const sheet = field?.closest('[data-annotation-editor-popover]');
+          if (
+            field === null ||
+            sheet == null ||
+            document.activeElement !== field ||
+            document.body.classList.contains('keyboard-animating')
+          )
+            return false;
+          const bounds = field.getBoundingClientRect();
+          const available = sheet.getBoundingClientRect();
+          const keyboard = parseFloat(
+            getComputedStyle(field).getPropertyValue('--keyboard-height'),
+          );
+          return (
+            bounds.height > 0 &&
+            bounds.top >= available.top &&
+            bounds.bottom <= available.bottom &&
+            (!Number.isFinite(keyboard) || bounds.bottom <= window.innerHeight - keyboard) &&
+            document.elementFromPoint(
+              bounds.left + bounds.width / 2,
+              bounds.top + bounds.height / 2,
+            ) === field
+          );
+        }, selector),
+      {
+        timeout: 8000,
+        timeoutMsg: 'The annotation sheet clipped or dismissed its focused comment.',
+      },
+    );
+    await browser.keys(Key.Escape);
+    await expect($('[data-annotation-editor-popover]')).not.toBeDisplayed();
   });
 
   for (const qualification of [
@@ -479,25 +546,13 @@ describe('PDF reader foundation on Android', () => {
         card.dataset['mobileContextTarget'] = '';
       }, qualification.comment);
       const popover = $('[data-annotation-editor-popover]');
-      const nativeCardCenter = async () => {
-        const card = $('[data-mobile-context-target]');
-        // ChromeDriver's CDP touch injection disables native long-press recognition.
-        // UiAutomator2 translates this WebView element to actual Android coordinates.
-        const bounds = await browser.execute<
-          { x: number; y: number; width: number; height: number },
-          [{ elementId: string }]
-        >('mobile: viewportElementRect', {
-          elementId: await card.elementId,
-        });
-        return {
-          x: Math.round(bounds.x + bounds.width / 2),
-          y: Math.round(bounds.y + bounds.height / 2),
-        };
-      };
-      await browser.execute('mobile: clickGesture', await nativeCardCenter());
+      await browser.execute(
+        'mobile: clickGesture',
+        await nativeCenter('[data-mobile-context-target]'),
+      );
       await expect(popover).not.toBeDisplayed();
       await browser.execute('mobile: longClickGesture', {
-        ...(await nativeCardCenter()),
+        ...(await nativeCenter('[data-mobile-context-target]')),
         duration: 650,
       });
       await popover.waitForDisplayed({ timeout: 5_000 });

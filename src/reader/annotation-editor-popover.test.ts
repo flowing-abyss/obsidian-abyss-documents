@@ -1690,6 +1690,13 @@ describe('AnnotationEditorPopover', () => {
     comment.value = '#to';
     comment.setSelectionRange(3, 3);
     comment.dispatchEvent(new Event('input', { bubbles: true }));
+    for (const key of ['Enter', 'Escape']) {
+      comment.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, isComposing: true, key }),
+      );
+      expect(comment.value).toBe('#to');
+      expect(comment.getAttribute('aria-expanded')).toBe('true');
+    }
     comment.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }));
 
     expect(comment.value).toBe('#topic');
@@ -2795,7 +2802,7 @@ it('anchors a touch sheet above the keyboard and tracks visual viewport panning'
   const editor = new AnnotationEditorPopover(host);
   try {
     vi.spyOn(editor.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 304, 120));
-    let anchor = new DOMRect(100, 160, 20, 10);
+    let anchor: DOMRect | null = new DOMRect(100, 160, 20, 10);
     editor.open({
       ...editorRequest({ kind: 'annotation', annotation: editableAnnotation() }),
       resolveAnchor: () => anchor,
@@ -2809,6 +2816,89 @@ it('anchors a touch sheet above the keyboard and tracks visual viewport panning'
     await vi.waitFor(() => {
       expect(editor.element.style.top).toBe('292px');
     });
+    // Keyboard animation can cause a renderer refit with no live anchor.
+    anchor = null;
+    visual.height = 310;
+    visual.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(editor.element.style.top).toBe('242px');
+    });
+    expect(editor.isOpen).toBe(true);
+    expect(document.activeElement).toBe(editor.element.querySelector('textarea'));
+  } finally {
+    editor.destroy();
+    vi.unstubAllGlobals();
+    host.remove();
+  }
+});
+
+it('provides one keyboard stop and one action per color with duplicate palette entries', () => {
+  const host = document.body.createDiv();
+  const editor = new AnnotationEditorPopover(host);
+  editor.open({
+    ...editorRequest({ kind: 'annotation', annotation: editableAnnotation() }),
+    palette: [...palette, ...palette],
+  });
+  const colors = Array.from(
+    editor.element.querySelectorAll<HTMLButtonElement>('[data-editor-color]'),
+  );
+  expect(colors.filter((button) => button.tabIndex === 0)).toHaveLength(1);
+  expect(colors).toHaveLength(2);
+  colors[0]?.focus();
+  colors[0]?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  expect(document.activeElement).toBe(colors[1]);
+  editor.destroy();
+  host.remove();
+});
+
+it('keeps touch metadata compact and the suggestion list above the keyboard', () => {
+  const host = document.body.createDiv();
+  vi.stubGlobal('matchMedia', () => ({
+    matches: true,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  vi.stubGlobal(
+    'visualViewport',
+    Object.assign(new EventTarget(), {
+      height: 360,
+      width: 390,
+      offsetTop: 10,
+      offsetLeft: 0,
+      scale: 1,
+    }),
+  );
+  const editor = new AnnotationEditorPopover(host, {
+    suggest: () => [{ display: '#topic', insertion: '#topic' }],
+  });
+  try {
+    const comment = editor.element.querySelector('textarea');
+    if (comment === null) throw new Error('Missing comment');
+    vi.spyOn(editor.element, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 304, comment.getAttribute('aria-expanded') === 'true' ? 180 : 120),
+    );
+    editor.open(editorRequest({ kind: 'readonly', annotation: editableAnnotation() }));
+    expect(parseFloat(editor.element.style.maxWidth)).toBeLessThanOrEqual(320);
+    editor.open(editorRequest({ kind: 'annotation', annotation: editableAnnotation() }));
+    expect(editor.element.style.top).toBe('242px');
+    comment.focus();
+    comment.value = '#to';
+    comment.setSelectionRange(3, 3);
+    comment.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(editor.element.style.top).toBe('182px');
+    comment.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }),
+    );
+    expect(editor.element.style.top).toBe('242px');
+    comment.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'Escape',
+        isComposing: true,
+      }),
+    );
+    expect(editor.isOpen).toBe(true);
   } finally {
     editor.destroy();
     vi.unstubAllGlobals();

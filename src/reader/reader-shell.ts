@@ -100,6 +100,7 @@ export class ReaderShell implements AnnotationInteractionHost {
       options.annotationSuggestions ?? null,
       options.sourcePath ?? '',
     );
+    if (host.doc.body.hasClass('is-mobile')) this.observeKeyboardInset(host);
     const onKeyDown = (event: KeyboardEvent): void => {
       this.handleReaderShortcut(event);
     };
@@ -112,6 +113,46 @@ export class ReaderShell implements AnnotationInteractionHost {
       this.root.removeEventListener('keydown', onKeyDown, true);
       this.root.removeEventListener('keydown', onEscape);
     });
+  }
+
+  private observeKeyboardInset(host: HTMLElement): void {
+    const owner = host.win as Window & {
+      ResizeObserver?: typeof ResizeObserver;
+      MutationObserver: typeof MutationObserver;
+    };
+    const update = (): void => {
+      const style = owner.getComputedStyle(host);
+      const keyboard = parseFloat(style.getPropertyValue('--keyboard-height'));
+      const bounds = host.getBoundingClientRect();
+      // Obsidian can shrink the workspace AND pad the leaf for the same IME.
+      // Reclaim only space that is already reserved below this leaf.
+      const duplicate = Math.min(keyboard, owner.innerHeight - bounds.bottom);
+      if (
+        !Number.isFinite(duplicate) ||
+        duplicate <= 0 ||
+        parseFloat(style.paddingBottom) < keyboard - 1
+      ) {
+        this.root.style.removeProperty('min-height');
+        return;
+      }
+      const available =
+        bounds.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) + duplicate;
+      this.root.style.minHeight = `${Math.max(0, available)}px`;
+    };
+    if (typeof owner.ResizeObserver === 'function') {
+      const observer = new owner.ResizeObserver(update);
+      observer.observe(host);
+      this.cleanups.push(() => {
+        observer.disconnect();
+      });
+    } else {
+      const observer = new owner.MutationObserver(update);
+      observer.observe(host.doc.documentElement, { attributes: true, attributeFilter: ['style'] });
+      this.cleanups.push(() => {
+        observer.disconnect();
+      });
+    }
+    update();
   }
 
   configureSurface(features: ReaderFeatures, targets: AnnotationTargets | undefined): void {

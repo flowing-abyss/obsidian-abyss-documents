@@ -468,11 +468,21 @@ export class ReaderController {
     }
   }
 
+  canSaveDocument(): boolean {
+    return (
+      this.session !== null &&
+      this.session.annotationCapabilities?.readOnlyReason == null &&
+      (this.nativeSaveSession !== null || this.shell?.features.writable === true)
+    );
+  }
+
   async saveDocument(): Promise<void> {
+    if (!this.canSaveDocument()) return;
     this.manualSaveOverrideDepth += 1;
     this.wakeDeferredAutomaticSave();
     try {
-      annotationInteractionOf(this.viewport)?.commitNativeTextEdit?.();
+      if (this.shell?.features.writable === true)
+        annotationInteractionOf(this.viewport)?.commitNativeTextEdit?.();
       if ((await this.shell?.flushAnnotationEditor()) === false)
         throw new DOMException(
           'The annotation editor still has changes that could not be persisted.',
@@ -507,7 +517,13 @@ export class ReaderController {
   async resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean> {
     const shell = this.shell;
     const session = this.session;
-    if (shell === null || session === null || !hasAnnotationListing(session)) return false;
+    if (
+      shell === null ||
+      session === null ||
+      !shell.features.tabs.includes('annotations') ||
+      !hasAnnotationListing(session)
+    )
+      return false;
     const annotations = await this.ensureAnnotationsLoaded(session, shell);
     if (this.session !== session || this.shell !== shell) return false;
     this.openSidebar('annotations');
@@ -516,10 +532,7 @@ export class ReaderController {
       this.reportAnnotationResolutionFailure(shell, session, reference, resolution);
       return false;
     }
-    const id =
-      resolution.annotation.identity.kind === 'stable'
-        ? resolution.annotation.identity.id
-        : resolution.annotation.identity.fingerprint;
+    const id = annotationIdentity(resolution.annotation);
     this.selectedAnnotationNativeId = id;
     shell.sidebar?.annotationsPanel?.selectAnnotation(id);
     this.navigateToLocation(annotationLocation(resolution.annotation));
@@ -534,9 +547,7 @@ export class ReaderController {
   ): void {
     shell.sidebar?.annotationsPanel?.setResolutionError(resolution.status, session.descriptor.path);
     const candidates =
-      resolution.status === 'ambiguous'
-        ? resolution.candidates.map(annotationDiagnosticIdentity)
-        : undefined;
+      resolution.status === 'ambiguous' ? resolution.candidates.map(annotationIdentity) : undefined;
     console.error('[abyss-documents] Could not resolve PDF annotation link', {
       path: session.descriptor.path,
       reference,
@@ -842,9 +853,9 @@ export class ReaderController {
   ): void {
     if (this.viewport !== viewport || this.shell !== shell) return;
     const revision = this.annotationMutationRevision();
-    this.invalidateQueuedAnnotationObservations(annotations.map(annotationDiagnosticIdentity));
+    this.invalidateQueuedAnnotationObservations(annotations.map(annotationIdentity));
     const changed = annotations.reduce((removed, annotation) => {
-      const id = annotationDiagnosticIdentity(annotation);
+      const id = annotationIdentity(annotation);
       return this.annotationProjection.deleteOptimistically(id, undefined, revision) || removed;
     }, false);
     if (changed) this.renderAnnotationProjection(shell);
@@ -859,7 +870,7 @@ export class ReaderController {
     if (this.viewport !== viewport || this.shell !== shell) return;
     this.invalidateQueuedAnnotationObservations([
       creation.selection.token,
-      annotationDiagnosticIdentity(annotation),
+      annotationIdentity(annotation),
     ]);
     if (
       !this.annotationProjection.bindCommittedSelection(
@@ -896,9 +907,7 @@ export class ReaderController {
     update: AnnotationEditorUpdate,
   ): void {
     if (this.viewport !== viewport || this.shell !== shell) return;
-    this.invalidateQueuedAnnotationObservations(
-      update.annotations.map(annotationDiagnosticIdentity),
-    );
+    this.invalidateQueuedAnnotationObservations(update.annotations.map(annotationIdentity));
     if (!this.annotationProjection.applyEditorUpdate(update, this.annotationMutationRevision()))
       return;
     this.annotationLiveRevision += 1;
@@ -911,9 +920,7 @@ export class ReaderController {
     update: AnnotationEditorUpdate,
   ): void {
     if (this.viewport !== viewport || this.shell !== shell) return;
-    this.invalidateQueuedAnnotationObservations(
-      update.annotations.map(annotationDiagnosticIdentity),
-    );
+    this.invalidateQueuedAnnotationObservations(update.annotations.map(annotationIdentity));
     if (!this.annotationProjection.applyEditorPreview(update)) return;
     this.renderAnnotationProjection(shell);
   }
@@ -2072,7 +2079,7 @@ export class ReaderController {
             },
             onAnnotationTransferFailure: (annotation, cause) => {
               this.reportAnnotationFailure('drag PDF annotation', cause, {
-                annotation: annotationDiagnosticIdentity(annotation),
+                annotation: annotationIdentity(annotation),
               });
             },
           };
@@ -2426,7 +2433,7 @@ export class ReaderController {
           .catch((cause: unknown) => {
             if (!abort.signal.aborted && !isAbortFailure(cause))
               this.reportAnnotationFailure('open PDF annotation', cause, {
-                annotation: annotationDiagnosticIdentity(activation.annotation),
+                annotation: annotationIdentity(activation.annotation),
               });
             return 'cancelled' as const;
           })
@@ -3090,7 +3097,7 @@ function annotationFailurePage(cause: unknown): number | null {
   return null;
 }
 
-function annotationDiagnosticIdentity(annotation: DocumentAnnotation): string {
+function annotationIdentity(annotation: DocumentAnnotation): string {
   return annotation.identity.kind === 'stable'
     ? annotation.identity.id
     : annotation.identity.fingerprint;
@@ -3257,9 +3264,7 @@ function uniqueProjectedRow(
 }
 
 function projectedAnnotationIdentity(row: AnnotationProjectionRow): string {
-  return row.annotation.identity.kind === 'stable'
-    ? row.annotation.identity.id
-    : row.annotation.identity.fingerprint;
+  return annotationIdentity(row.annotation);
 }
 
 function annotationReadOnlyReason(

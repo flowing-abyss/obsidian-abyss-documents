@@ -30,6 +30,7 @@ export interface ReaderViewController {
   searchDocument(): void;
   refreshReadingSettings(): void;
   resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean>;
+  canSaveDocument?(): boolean;
   saveDocument(): Promise<void>;
 }
 
@@ -60,6 +61,7 @@ export class AbyssDocumentView extends FileView {
       return false;
     });
     this.scope.register(['Mod'], 's', () => {
+      if (this.controller.canSaveDocument?.() === false) return true;
       this.saveAtBoundary().catch((cause: unknown) => {
         console.error('[abyss-documents] Failed to contain PDF save boundary', { cause });
       });

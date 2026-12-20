@@ -587,6 +587,12 @@ describe('PDF.js style build', () => {
     expect(selectors).toContain('.abyss-documents.abyss-documents-settings');
     expect(selectors).toContain('.abyss-documents .abyss-reader-sidebar.is-mobile');
     expect(output).toContain('width: var(--abyss-reader-sidebar-width)');
+    const mobileRoot = topLevelDeclarations(
+      root,
+      '.abyss-documents[data-abyss-document]:is(.is-floating-nav *)',
+    );
+    expect(mobileRoot['padding-block-end']).toContain('var(--navbar-height');
+    expect(mobileRoot['padding-block-end']).toContain('var(--keyboard-height');
     expect(output).toContain('env(safe-area-inset-bottom)');
     const reducedMotion = root.nodes.find(
       (node) =>

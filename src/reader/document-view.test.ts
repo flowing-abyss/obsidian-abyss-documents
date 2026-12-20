@@ -380,3 +380,13 @@ describe('AbyssDocumentView', () => {
     expect(log).toHaveBeenCalledOnce();
   });
 });
+
+it('lets Obsidian handle Mod+S when the active document cannot save', () => {
+  const reader = controller();
+  const register = vi.spyOn(Scope.prototype, 'register');
+  viewFixture({ ...reader.reader, canSaveDocument: () => false });
+  const callback = register.mock.calls.find(([, key]) => key === 's')?.[2];
+  if (callback === undefined) throw new Error('Expected the save callback.');
+  expect(callback(new KeyboardEvent('keydown'), {} as never)).toBe(true);
+  expect(reader.saveDocument).not.toHaveBeenCalled();
+});
