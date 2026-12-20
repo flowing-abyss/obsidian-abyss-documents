@@ -10,11 +10,7 @@ import type {
   ProjectedAnnotation,
   TextSelection,
 } from '../document-core/annotation-interaction.js';
-import type {
-  AnnotationExportRecord,
-  AnnotationSink,
-  DocumentAnnotation,
-} from '../document-core/annotations.js';
+import type { AnnotationExportRecord, DocumentAnnotation } from '../document-core/annotations.js';
 import type { DocumentAdapterRegistry } from '../document-core/document-adapter.js';
 import type {
   DocumentLocation,
@@ -75,7 +71,13 @@ import {
   type AnnotationTransferService,
 } from './annotation-transfer.js';
 import { annotationLocation, type AnnotationPanelActivation } from './annotations-panel.js';
-import { readerFeatures, type ReaderFeatures } from './reader-features.js';
+import {
+  canWriteAnnotations,
+  hasAnnotationListing,
+  readerFeatures,
+  type AnnotationListingSession,
+  type ReaderFeatures,
+} from './reader-features.js';
 import { ReaderShell, type ReaderShellIntent } from './reader-shell.js';
 import { ReadingProfileService, type ObsidianTheme } from './reading-profiles.js';
 import type { SaveConflictAction } from './save-conflict-modal.js';
@@ -460,6 +462,7 @@ export class ReaderController {
         this.refreshLayout(viewport, shell, session.descriptor.fingerprint);
       shell.toolbar.setProfile(this.currentProfile);
       if (shell.features.annotationTools) this.refreshAnnotationToolbar(session, viewport, shell);
+      shell.sidebar?.updateColorLabels(annotationColorLabels(this.annotationPalette()));
     } catch (cause) {
       console.error('[abyss-documents] Failed to refresh PDF reading settings', {
         profile: this.currentProfile,
@@ -663,7 +666,7 @@ export class ReaderController {
     const features = readerFeatures(
       session,
       viewport,
-      this.services.annotationExporter !== undefined && hasAnnotationListing(session),
+      this.services.annotationExporter !== undefined,
     );
     shell.configureSurface(features, viewport.annotationTargets);
     this.configureReading(session, viewport, shell, features);
@@ -685,7 +688,7 @@ export class ReaderController {
     this.viewport = viewport;
     this.unsubscribeViewport = unsubscribeViewport;
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
-    if (session.annotationCapabilities?.readOnlyReason == null) this.activateNativeSave(session);
+    if (canWriteAnnotations(session)) this.activateNativeSave(session);
     return unsubscribeViewport;
   }
 
@@ -774,7 +777,7 @@ export class ReaderController {
     const editor = annotationEditorOf(viewport);
     const interaction = annotationInteractionOf(viewport);
     if (interaction === null || annotationReadOnlyReason(session, editor) !== null) return;
-    const palette = this.profileState.annotations?.palette ?? DEFAULT_SETTINGS.annotations.palette;
+    const palette = this.annotationPalette();
     this.annotationInteractionController = new AnnotationInteractionController(
       interaction,
       shell,
@@ -1300,7 +1303,8 @@ export class ReaderController {
     const { abort, marker } = refresh;
     const reopened = await this.registry.open(marker.file, abort.signal);
     try {
-      if (!hasAnnotationListing(reopened)) return [];
+      if (!hasAnnotationListing(reopened))
+        throw new Error('The reopened document cannot list annotations.');
       return await this.loadAnnotationData(reopened, abort.signal);
     } finally {
       await this.closeAnnotationRefreshSession(reopened, marker.session.descriptor.path);
@@ -1866,10 +1870,21 @@ export class ReaderController {
     shell: ReaderShell,
   ): void {
     const annotationEditor = annotationEditorOf(viewport);
-    const palette = this.profileState.annotations?.palette ?? DEFAULT_SETTINGS.annotations.palette;
+    const palette = this.annotationPalette();
     this.currentAnnotationTool = 'select';
     this.annotationToolColors = annotationToolColorDefaults(palette[0]?.color ?? '#ffd400');
     shell.configureAnnotationToolbar(palette, annotationReadOnlyReason(session, annotationEditor));
+  }
+
+  private annotationPalette(): PluginSettings['annotations']['palette'] {
+    const seen = new Set<string>();
+    const palette = this.profileState.annotations?.palette ?? DEFAULT_SETTINGS.annotations.palette;
+    return palette.filter(({ color }) => {
+      const key = color.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }
 
   private refreshAnnotationToolbar(
@@ -1878,7 +1893,7 @@ export class ReaderController {
     shell: ReaderShell,
   ): void {
     const editor = annotationEditorOf(viewport);
-    const palette = this.profileState.annotations?.palette ?? DEFAULT_SETTINGS.annotations.palette;
+    const palette = this.annotationPalette();
     const fallbackColor = palette[0]?.color ?? '#ffd400';
     for (const tool of writableAnnotationTools()) {
       if (
@@ -2084,7 +2099,8 @@ export class ReaderController {
             },
           };
     const callbacks: ReaderSidebarCallbacks = {
-      ...annotationColorLabels(this.profileState.annotations?.palette ?? []),
+      annotationReadOnly: !shell.features.writable,
+      ...annotationColorLabels(this.annotationPalette()),
       onClose: () => undefined,
       onAnnotationNavigate: (location) => {
         this.navigateToLocation(location);
@@ -2137,10 +2153,15 @@ export class ReaderController {
     }
   }
 
+  private showAnnotationLoading(shell: ReaderShell): void {
+    if (this.annotationProjection.snapshot().length === 0)
+      shell.sidebar?.annotationsPanel?.setLoading();
+  }
+
   private loadAnnotations(session: DocumentSession, shell: ReaderShell): void {
     const panel = shell.sidebar?.annotationsPanel;
     if (!hasAnnotationListing(session)) {
-      panel?.setUnavailable();
+      panel?.setProjectedAnnotations(this.annotationProjection.snapshot());
       return;
     }
     this.annotationIntentFor = session;
@@ -2159,8 +2180,7 @@ export class ReaderController {
     const abort = new AbortController();
     this.annotationAbort = abort;
     this.annotationsLoadingFor = session;
-    if (this.annotationProjection.snapshot().length === 0)
-      shell.sidebar?.annotationsPanel?.setLoading();
+    this.showAnnotationLoading(shell);
     const confirmedRevision = this.confirmedAnnotationRevision();
     void this.loadAnnotationData(session, abort.signal)
       .then((annotations) => {
@@ -2206,10 +2226,18 @@ export class ReaderController {
     const abort = new AbortController();
     this.annotationAbort = abort;
     this.annotationsLoadingFor = session;
-    if (this.annotationProjection.snapshot().length === 0)
-      shell.sidebar?.annotationsPanel?.setLoading();
+    this.showAnnotationLoading(shell);
     const confirmedRevision = this.confirmedAnnotationRevision();
-    const annotations = await this.loadAnnotationData(session, abort.signal);
+    let annotations: readonly DocumentAnnotation[];
+    try {
+      annotations = await this.loadAnnotationData(session, abort.signal);
+    } catch (cause) {
+      if (this.annotationAbort === abort && !abort.signal.aborted) {
+        this.annotationsLoadingFor = null;
+        shell.sidebar?.annotationsPanel?.setUnavailable();
+      }
+      throw cause;
+    }
     if (this.session !== session || this.shell !== shell || abort.signal.aborted)
       throw new DOMException('Annotation link resolution was superseded.', 'AbortError');
     this.annotationsLoadingFor = null;
@@ -2221,8 +2249,7 @@ export class ReaderController {
     if (!this.hasPendingVerifiedAnnotations(session)) return false;
     this.verifiedAnnotationFailureCause = null;
     this.verifiedAnnotationFailedMarker = null;
-    if (this.annotationProjection.snapshot().length === 0)
-      shell.sidebar?.annotationsPanel?.setLoading();
+    this.showAnnotationLoading(shell);
     void this.awaitVerifiedAnnotationRefresh(session).catch((cause: unknown) => {
       const marker = this.verifiedAnnotationMarker;
       if (marker !== null) this.reportVerifiedAnnotationRefreshFailure(marker, cause);
@@ -2245,8 +2272,7 @@ export class ReaderController {
     if (!this.hasPendingVerifiedAnnotations(session)) return null;
     this.verifiedAnnotationFailureCause = null;
     this.verifiedAnnotationFailedMarker = null;
-    if (this.annotationProjection.snapshot().length === 0)
-      shell.sidebar?.annotationsPanel?.setLoading();
+    this.showAnnotationLoading(shell);
     await this.awaitVerifiedAnnotationRefresh(session);
     if (!Object.is(this.session, session) || !Object.is(this.shell, shell))
       throw new DOMException('Annotation link resolution was superseded.', 'AbortError');
@@ -2470,7 +2496,7 @@ export class ReaderController {
     shell.openAnnotationEditor(
       {
         target: { kind: 'readonly', annotation },
-        palette: this.profileState.annotations?.palette ?? DEFAULT_SETTINGS.annotations.palette,
+        palette: this.annotationPalette(),
         color: annotation.color ?? undefined,
         position,
         onCreate: () => 'dismissed',
@@ -3061,16 +3087,6 @@ function isNativeEditableSessionFactory(
     'createNativeEditableSession' in session &&
     typeof session.createNativeEditableSession === 'function'
   );
-}
-
-interface AnnotationListingSession {
-  listAnnotations(signal: AbortSignal, sink: AnnotationSink): Promise<void>;
-}
-
-function hasAnnotationListing(
-  session: DocumentSession,
-): session is DocumentSession & AnnotationListingSession {
-  return 'listAnnotations' in session && typeof session.listAnnotations === 'function';
 }
 
 function isAbortFailure(cause: unknown): boolean {

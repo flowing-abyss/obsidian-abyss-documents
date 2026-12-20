@@ -1836,10 +1836,11 @@ export class PdfAnnotationEditor {
         throw normalizationFailure;
       }
     };
+    const owner = this.dependencies.annotationRoot.win;
     const stopRetries = (): void => {
       stopped = true;
       if (frame === null) return;
-      window.cancelAnimationFrame(frame);
+      owner.cancelAnimationFrame(frame);
       frame = null;
     };
     const refresh = (): void => {
@@ -1851,7 +1852,7 @@ export class PdfAnnotationEditor {
         created.reject(asError(cause));
         return;
       }
-      frame = window.requestAnimationFrame(() => {
+      frame = owner.requestAnimationFrame(() => {
         frame = null;
         refresh();
       });
@@ -1920,11 +1921,12 @@ export class PdfAnnotationEditor {
     reservation: SelectionHighlightReservation,
     nativeIds: ReadonlySet<string>,
   ): Promise<void> {
+    const owner = this.dependencies.annotationRoot.win;
     if (nativeIds.size === 0) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       let frame: number | null = null;
-      const timeout = window.setTimeout(() => {
-        if (frame !== null) window.cancelAnimationFrame(frame);
+      const timeout = owner.setTimeout(() => {
+        if (frame !== null) owner.cancelAnimationFrame(frame);
         reject(
           new DOMException('The PDF selection annotation rollback timed out.', 'TimeoutError'),
         );
@@ -1932,11 +1934,11 @@ export class PdfAnnotationEditor {
       const check = (): void => {
         const remaining = reservation.ownedNativeIds();
         if (![...nativeIds].some((id) => remaining.has(id))) {
-          window.clearTimeout(timeout);
+          owner.clearTimeout(timeout);
           resolve();
           return;
         }
-        frame = window.requestAnimationFrame(check);
+        frame = owner.requestAnimationFrame(check);
       };
       check();
     });

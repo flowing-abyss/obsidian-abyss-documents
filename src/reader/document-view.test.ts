@@ -390,3 +390,20 @@ it('lets Obsidian handle Mod+S when the active document cannot save', () => {
   expect(callback(new KeyboardEvent('keydown'), {} as never)).toBe(true);
   expect(reader.saveDocument).not.toHaveBeenCalled();
 });
+
+it('contains a failed link lookup and does not acknowledge the broken link', async () => {
+  const reader = controller();
+  const fixture = viewFixture(reader.reader);
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const dispatch = vi.spyOn(fixture.view.contentEl, 'dispatchEvent');
+  reader.resolveAnnotationLink.mockRejectedValueOnce(new Error('Read failed'));
+  await fixture.view.setState(
+    { file: fixture.file.path, subpath: '#annotation=12R&page=2&fingerprint=note' },
+    { history: false },
+  );
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining('annotation link'),
+    expect.objectContaining({ path: fixture.file.path }),
+  );
+  expect(dispatch).not.toHaveBeenCalled();
+});

@@ -1,4 +1,5 @@
 import { Notice } from 'obsidian';
+import { createTextButton } from '../ui/text-button.js';
 import { ownerWindow } from './owner-dom.js';
 
 export class SaveFailureNoticeBoundary {
@@ -26,8 +27,8 @@ export class SaveFailureNoticeBoundary {
     const owner = ownerWindow(host);
     const message = owner.createFragment();
     const text = owner.createSpan();
-    const retry = owner.createEl('button');
-    retry.type = 'button';
+    const retry = createTextButton(host, 'retry-save', details.actionLabel ?? 'Retry');
+    retry.classList.add('abyss-documents');
     retry.onclick = () => {
       const retries = this.active.get(key)?.owners.values();
       if (retries === undefined) return;

@@ -8,6 +8,8 @@
   --abyss-control-radius: var(--radius-s);
   --abyss-space: var(--size-4-2);
   --abyss-control: 2rem;
+  --abyss-touch: max(44px, 2.75rem);
+  --abyss-indicator-x: 2px;
   --abyss-motion: var(--anim-duration-fast, 120ms) ease;
 }
 
@@ -123,4 +125,50 @@
     var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) -
       var(--safe-area-inset-bottom, 0px) - var(--keyboard-height, 0px)
   );
+}
+
+.abyss-documents .abyss-reader-panel-searchbar [role='searchbox']::placeholder,
+.abyss-documents .abyss-annotation-editor-comment::placeholder,
+.abyss-documents [data-annotation-color-search]::placeholder {
+  color: var(--text-normal);
+  opacity: 0.8;
+}
+
+.abyss-documents
+  .abyss-annotation-card-row.is-selected
+  :is(.abyss-annotation-card-header, .abyss-annotation-card-meaning, .abyss-annotation-card-quote),
+.abyss-documents .abyss-reader-search-result[aria-current='true'] .abyss-reader-search-page {
+  color: var(--text-normal);
+}
+
+.abyss-documents:is([dir='rtl'], [dir='rtl'] *) {
+  --abyss-indicator-x: -2px;
+}
+
+.abyss-documents:is([dir='rtl'], [dir='rtl'] *)
+  .abyss-reader-outline-treeitem[aria-expanded='false']
+  > .abyss-reader-outline-row-shell
+  .abyss-reader-outline-chevron {
+  transform: scaleX(-1);
+}
+
+@media (forced-colors: active) {
+  .abyss-documents .abyss-annotation-editor-swatch::before,
+  .abyss-documents .abyss-annotation-card-swatch {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+
+  .abyss-documents .abyss-reader-toolbar [aria-pressed='true'],
+  .abyss-documents .abyss-reader-sidebar-tab[aria-selected='true'],
+  .abyss-documents
+    .abyss-reader-outline-treeitem[aria-current='location']
+    > .abyss-reader-outline-row-shell,
+  .abyss-documents .abyss-reader-search-result[aria-current='true'],
+  .abyss-documents .abyss-annotation-card-row.is-selected,
+  .abyss-documents .abyss-annotation-color-chip[aria-pressed='true'],
+  .abyss-documents .abyss-annotation-editor-swatch[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

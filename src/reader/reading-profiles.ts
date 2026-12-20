@@ -4,6 +4,15 @@ import type {
   ResolvedReadingProfile,
 } from '../document-core/reading.js';
 
+export const PROFILE_OPTIONS: Readonly<Record<ReadingProfileId, string>> = {
+  default: 'Default',
+  'follow-obsidian': 'Follow Obsidian',
+  light: 'Light',
+  sepia: 'Sepia',
+  dark: 'Dark',
+  custom: 'Custom',
+};
+
 export type ObsidianTheme = 'dark' | 'light';
 
 type BuiltinProfileId = Exclude<ReadingProfileId, 'custom' | 'default' | 'follow-obsidian'>;

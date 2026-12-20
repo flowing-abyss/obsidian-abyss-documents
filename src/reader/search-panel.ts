@@ -1,8 +1,9 @@
 import { isComposing } from '@ui-sdk/core';
 import type { SearchHit, SearchResultSet } from '../document-core/document.js';
+import { createTextButton } from '../ui/text-button.js';
 import { createIconButton } from './icon-button.js';
 import { ownerWindow } from './owner-dom.js';
-import { createPanelSearch, isolateTextEditing } from './text-editing-guard.js';
+import { createPanelSearch, isolateTextEditing, onCommittedInput } from './text-editing-guard.js';
 
 export type SearchNavigationKind = 'direct' | 'next' | 'previous';
 
@@ -55,21 +56,29 @@ export class SearchPanel {
     this.render();
   }
 
+  private startSearch(): void {
+    this.results = { query: this.input.value.trim(), hits: [], complete: false };
+    this.selectedIndex = -1;
+    this.visited = false;
+    this.windowStart = 0;
+    this.render();
+    this.callbacks.onQuery(this.input.value);
+  }
+
   private bindEvents(): void {
-    this.input.addEventListener('input', () => {
-      this.results = { query: this.input.value.trim(), hits: [], complete: false };
-      this.selectedIndex = -1;
-      this.visited = false;
-      this.windowStart = 0;
-      this.render();
-      this.callbacks.onQuery(this.input.value);
+    onCommittedInput(this.input, () => {
+      this.startSearch();
     });
     this.input.addEventListener('keydown', (event) => {
       if (isComposing(event)) return;
+      if (event.key === 'Enter' && this.results.failed === true) {
+        event.preventDefault();
+        this.startSearch();
+        return;
+      }
       if (event.key === 'Enter' && this.results.hits.length > 0) {
         event.preventDefault();
-        if (!event.shiftKey && !this.visited) this.select(this.selectedIndex, 'direct', true);
-        else this.moveSelection(event.shiftKey ? 'previous' : 'next', true);
+        this.visitFromInput(event);
         return;
       }
       this.handleEscape(event);
@@ -84,6 +93,11 @@ export class SearchPanel {
     this.next.addEventListener('click', () => {
       this.moveSelection('next');
     });
+  }
+
+  private visitFromInput(event: KeyboardEvent): void {
+    if (!event.shiftKey && !this.visited) this.select(this.selectedIndex, 'direct', true);
+    else this.moveSelection(event.shiftKey ? 'previous' : 'next', true);
   }
 
   private handleEscape(event: KeyboardEvent): void {
@@ -125,6 +139,8 @@ export class SearchPanel {
   private render(): void {
     const hitCount = this.results.hits.length;
     if (this.input.value.length === 0) this.count.textContent = '';
+    else if (this.results.failed === true)
+      this.count.textContent = 'Search failed. Press Enter to retry.';
     else if (this.results.complete)
       this.count.textContent = `${hitCount} ${hitCount === 1 ? 'result' : 'results'}`;
     else this.count.textContent = `${hitCount}+ results`;
@@ -286,14 +302,13 @@ export class SearchPanel {
     const owner = ownerWindow(this.root);
     const item = owner.createEl('li');
     item.className = 'abyss-reader-search-result-item';
-    const button = owner.createEl('button');
-    button.type = 'button';
+    const button = createTextButton(item, action, label);
     button.className = 'abyss-reader-search-more';
-    button.dataset['action'] = action;
-    button.textContent = label;
     button.addEventListener('click', () => {
       this.windowStart += offset;
       this.render();
+      const page = this.list.querySelectorAll<HTMLButtonElement>('[data-search-result]');
+      page[offset > 0 ? 0 : page.length - 1]?.focus();
     });
     item.append(button);
     return item;

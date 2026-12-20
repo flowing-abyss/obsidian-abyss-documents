@@ -446,9 +446,11 @@ function session(path: string, createdViewport = viewport()) {
       'outline',
       'text-search',
       'existing-annotations',
-      ...(createdViewport.value.annotationEditor != null ? ['annotation-write' as const] : []),
+      'annotation-snapshots',
+      'annotation-write',
     ]),
     getOutline: vi.fn(async () => []),
+
     createViewport,
     close,
   };
@@ -2348,11 +2350,12 @@ describe('ReaderController', () => {
     expect(Reflect.apply(resolver, controller, ['30R'])).toMatchObject({ comment: 'First' });
   });
 
-  it('renders unavailable without retry when annotation listing is unsupported', async () => {
+  it('omits the tab and refuses navigation when annotation listing is unsupported', async () => {
     const [pdf] = files('Books/No-annotation-listing.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
+    Object.assign(createdSession.value, { capabilities: new Set(['existing-annotations']) });
     const shell = capturingShellFactory();
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapterFor(pdf.path, createdSession).value]),
@@ -2362,14 +2365,31 @@ describe('ReaderController', () => {
 
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
 
-    expect(
-      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]')?.textContent,
-    ).toBe("Couldn't load annotations");
-    expect(
-      shell.created.sidebar?.annotationsPanel?.root.querySelector(
-        '[data-action="retry-annotations"]',
-      ),
-    ).toBeNull();
+    expect(controller.supportsTab('annotations')).toBe(false);
+    expect(shell.created.sidebar).toBeNull();
+    await controller.close();
+  });
+
+  it('can retry loading annotations after a failed link lookup', async () => {
+    const [file] = files('Books/Retry.pdf');
+    if (file === undefined) throw new Error('Missing fixture');
+    const source = session(file.path);
+    const list = vi.fn(async () => undefined).mockRejectedValueOnce(new Error('Read failed'));
+    Object.assign(source.value, { listAnnotations: list });
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
+      shell.createShell,
+    );
+    await controller.open(file, createDiv());
+    await expect(
+      controller.resolveAnnotationLink({ page: 1, id: 'a', fingerprint: 'abc' }),
+    ).rejects.toThrow('Read failed');
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    await vi.waitFor(() => {
+      expect(list).toHaveBeenCalledTimes(2);
+    });
+    await controller.close();
   });
 
   it('integrates selection-first actions and Quick Highlight without intercepting native drawing tools', async () => {
@@ -3176,12 +3196,29 @@ describe('ReaderController', () => {
       state.value,
     );
     await controller.open(pdf, createDiv());
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    const panel = shell.created.sidebar?.annotationsPanel;
+    await vi.waitFor(() => {
+      expect(panel?.root.getAttribute('data-annotation-state')).toBe('empty');
+    });
+    panel?.setAnnotations([
+      {
+        ...annotationRecord('note', 0, { kind: 'point', point: { x: 10, y: 15 } }),
+        color: '#123456',
+      },
+    ]);
     Object.assign(state.value.annotations as object, {
-      palette: [{ color: '#123456', meaning: 'Question to revisit', name: 'Ocean' }],
+      palette: [
+        { color: '#123456', meaning: 'Question to revisit', name: 'Ocean' },
+        { color: '#123456', name: 'Duplicate', meaning: 'Later' },
+      ],
     });
 
     controller.refreshReadingSettings();
 
+    expect(panel?.root.querySelector('[data-annotation-meaning]')?.textContent).toBe(
+      'Question to revisit',
+    );
     const refreshed = shell.created.annotationToolbar;
     expect(refreshed?.root.querySelector('[data-annotation-color]')).toBeNull();
     expect(
@@ -3283,6 +3320,7 @@ describe('ReaderController', () => {
         point: { x: 10, y: 20 },
       }),
       color: '#e56eee',
+      capabilities: { deletion: { available: true } } as DocumentAnnotation['capabilities'],
       comment: 'Signed annotation details',
     } satisfies DocumentAnnotation;
     Object.assign(createdSession.value, {
@@ -3315,6 +3353,7 @@ describe('ReaderController', () => {
       '[data-annotation-id="signed-highlight"]',
     );
     if (card === null || card === undefined) throw new Error('Expected signed annotation card.');
+    expect(card.parentElement?.querySelector('[data-action="edit-annotation"]')).toBeNull();
     vi.spyOn(card, 'getBoundingClientRect').mockReturnValue({
       bottom: 288,
       height: 52,
@@ -8243,13 +8282,21 @@ describe('reader capabilities', () => {
     const vp = viewport();
     const source = session(file.path, vp);
     const listAnnotations = vi.fn(async () => undefined);
-    Object.assign(source.value, { capabilities: new Set(), listAnnotations });
+    const createNativeEditableSession = vi.fn(() => null);
+    Object.assign(source.value, {
+      capabilities: new Set(),
+      listAnnotations,
+      createNativeEditableSession,
+    });
     const shell = capturingShellFactory();
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
       shell.createShell,
+      undefined,
+      { saveCoordinator: { save: vi.fn(), register: vi.fn() } },
     );
     await controller.open(file, createDiv());
+    expect(createNativeEditableSession).not.toHaveBeenCalled();
     await controller.resolveAnnotationLink({ id: 'disabled', page: 1, fingerprint: 'disabled' });
     expect(listAnnotations).not.toHaveBeenCalled();
     controller.refreshReadingSettings();

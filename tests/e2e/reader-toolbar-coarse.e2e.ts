@@ -209,6 +209,55 @@ describe('reader toolbar under a 390px coarse pointer', () => {
   });
   afterEach(closeReaders);
 
+  it('keeps touch targets distinct across narrow leaves and enlarged text', async () => {
+    const failures = await browser.execute(() => {
+      const reader = document.querySelector<HTMLElement>('[data-abyss-document]');
+      const toolbar = reader?.querySelector<HTMLElement>('.abyss-reader-toolbar');
+      if (reader === null || toolbar == null) throw new Error('Reader toolbar unavailable.');
+      const root = document.documentElement;
+      const fontSize = root.style.fontSize;
+      const initialWidth = reader.style.width;
+      const issues: string[] = [];
+      try {
+        for (const size of [16, 18, 20]) {
+          root.style.fontSize = `${size}px`;
+          for (const width of [320, 368, 375, 376, 390]) {
+            reader.style.width = `${width}px`;
+            const area = toolbar.getBoundingClientRect();
+            const boxes = Array.from(toolbar.querySelectorAll('button,input'), (el) =>
+              el.getBoundingClientRect(),
+            ).filter((box) => box.width > 0);
+            const fits = boxes.every(
+              (box, index) =>
+                box.width >= 44 &&
+                box.height >= 44 &&
+                box.left >= area.left &&
+                box.right <= area.right &&
+                boxes
+                  .slice(index + 1)
+                  .every(
+                    (other) =>
+                      box.right <= other.left ||
+                      other.right <= box.left ||
+                      box.bottom <= other.top ||
+                      other.bottom <= box.top,
+                  ),
+            );
+            if (!fits || boxes.length < 7 || toolbar.scrollWidth > toolbar.clientWidth)
+              issues.push(
+                [width, size, boxes.length, toolbar.scrollWidth, toolbar.clientWidth].join('/'),
+              );
+          }
+        }
+      } finally {
+        reader.style.width = initialWidth;
+        root.style.fontSize = fontSize;
+      }
+      return issues;
+    });
+    expect(failures).toEqual([]);
+  });
+
   it('keeps visible controls contained, touch-sized, and operable without duplicate clicks', async () => {
     const geometry = await browser.execute(() => {
       const toolbar = document.querySelector<HTMLElement>('.abyss-reader-toolbar');
@@ -234,7 +283,12 @@ describe('reader toolbar under a 390px coarse pointer', () => {
         toolbarBounds.right - Number.parseFloat(toolbarStyle.paddingRight);
       const navigationBounds = navigation.getBoundingClientRect();
       const midpoint = (toolbarContentLeft + toolbarContentRight) / 2;
-      const stacked = toolbarBounds.width < 368;
+      const stacked =
+        toolbarBounds.width <
+        Math.max(
+          376,
+          23.5 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+        );
       const idealCenter = stacked
         ? midpoint
         : Math.min(

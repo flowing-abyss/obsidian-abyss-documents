@@ -36,22 +36,20 @@ export function readerFeatures(
   canExport: boolean,
 ): ReaderFeatures {
   const { capabilities } = session;
-  const annotations = hasAnnotations(session);
+  const listing = hasAnnotationListing(session);
+  const writable = canWriteAnnotations(session) && viewport.annotationEditor != null;
+  const annotations = listing || capabilities.has('annotation-snapshots') || writable;
   const tabs = availableTabs(session, viewport, annotations);
-  const writable = canEditAnnotations(session, viewport);
   return {
     tabs,
     pages: capabilities.has('page-navigation'),
-    zoom:
-      capabilities.has('zoom') &&
-      viewport.setScale !== undefined &&
-      viewport.stepScale !== undefined,
+    zoom: supportsZoom(session, viewport),
     layout: capabilities.has('page-layout') && viewport.setLayout !== undefined,
     appearance: capabilities.has('reading-colors') && viewport.setReadingColors !== undefined,
     annotationTools:
       writable || (annotations && session.annotationCapabilities?.readOnlyReason != null),
     writable,
-    exportAnnotations: annotations && canExport,
+    exportAnnotations: listing && canExport,
   };
 }
 
@@ -73,14 +71,29 @@ function availableTabs(
   return tabs;
 }
 
-function hasAnnotations({ capabilities }: DocumentSession): boolean {
-  return capabilities.has('existing-annotations') || capabilities.has('annotation-write');
+export type AnnotationListingSession = Required<Pick<DocumentSession, 'listAnnotations'>>;
+
+export function hasAnnotationListing(
+  session: DocumentSession,
+): session is DocumentSession & AnnotationListingSession {
+  return (
+    typeof session.listAnnotations === 'function' &&
+    (session.capabilities.has('existing-annotations') ||
+      session.capabilities.has('annotation-write'))
+  );
 }
 
-function canEditAnnotations(session: DocumentSession, viewport: DocumentViewport): boolean {
+export function canWriteAnnotations(session: DocumentSession): boolean {
   return (
     session.capabilities.has('annotation-write') &&
-    session.annotationCapabilities?.readOnlyReason == null &&
-    viewport.annotationEditor != null
+    session.annotationCapabilities?.readOnlyReason == null
+  );
+}
+
+function supportsZoom(session: DocumentSession, viewport: DocumentViewport): boolean {
+  return (
+    session.capabilities.has('zoom') &&
+    viewport.setScale !== undefined &&
+    viewport.stepScale !== undefined
   );
 }

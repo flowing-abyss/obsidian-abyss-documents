@@ -13,7 +13,7 @@ import {
 } from './link-suggestions.js';
 import { focusableTarget, ownerWindow } from './owner-dom.js';
 import { RovingButtons } from './roving-buttons.js';
-import { isolateTextEditing } from './text-editing-guard.js';
+import { isolateTextEditing, onCommittedInput } from './text-editing-guard.js';
 
 export type AnnotationEditorTarget =
   | { readonly kind: 'selection'; readonly selection: TextSelection }
@@ -143,6 +143,7 @@ export class AnnotationEditorPopover {
   private active: AnnotationEditorPopoverRequest | null = null;
   private activeColor = DEFAULT_COLOR;
   private commentSource = '';
+  private committedComment = '';
   private commentDirty = false;
   private metadataTimer: number | null = null;
   private focusAwayTimer: number | null = null;
@@ -257,20 +258,30 @@ export class AnnotationEditorPopover {
   }
 
   private registerMetadataListeners(): void {
-    this.listen(this.commentInput, 'input', () => {
-      const resized = this.resizeComment();
-      if (resized) this.placeActive();
-      this.commentChanged();
-      this.updateSuggestions();
+    let composing = false;
+    this.listen(this.commentInput, 'compositionstart', () => {
+      composing = true;
+      this.hideSuggestions();
     });
+    this.listen(this.commentInput, 'compositionend', () => {
+      composing = false;
+    });
+    this.cleanups.push(
+      onCommittedInput(this.commentInput, () => {
+        const resized = this.resizeComment();
+        if (resized) this.placeActive();
+        this.commentChanged();
+        this.updateSuggestions();
+      }),
+    );
     this.listen(this.commentInput, 'select', () => {
-      this.updateSuggestions();
+      if (!composing) this.updateSuggestions();
     });
     this.listen(this.commentInput, 'click', () => {
-      this.updateSuggestions();
+      if (!composing) this.updateSuggestions();
     });
     this.listen(this.commentInput, 'keyup', (event) => {
-      if (isCaretMovementKey(event.key)) this.updateSuggestions();
+      if (!composing && isCaretMovementKey(event.key)) this.updateSuggestions();
     });
     this.listen(this.commentInput, 'keydown', (event) => {
       if (isComposing(event)) return;
@@ -585,7 +596,7 @@ export class AnnotationEditorPopover {
       if (!button.disabled) buttons.set(entry.color, button);
     }
     if (buttons.size === 0) return;
-    this.colorFocus = new RovingButtons(buttons);
+    this.colorFocus = new RovingButtons(this.paletteElement, buttons, 'palette');
     if (buttons.has(activeColor)) this.colorFocus.select(activeColor);
   }
 
@@ -673,7 +684,7 @@ export class AnnotationEditorPopover {
     return {
       color: this.activeColor,
       comment,
-      commentField: this.commentInput.value,
+      commentField: this.metadataComment(),
     };
   }
 
@@ -728,6 +739,7 @@ export class AnnotationEditorPopover {
       request.target.kind === 'multiple'
     )
       return;
+    this.committedComment = this.commentInput.value;
     this.commentDirty = true;
     if (request.target.kind === 'selection') {
       const comment = this.metadataComment();
@@ -757,7 +769,7 @@ export class AnnotationEditorPopover {
   }
 
   private metadataComment(): string {
-    return this.commentDirty ? this.commentInput.value : this.commentSource;
+    return this.commentDirty ? this.committedComment : this.commentSource;
   }
 
   private persistMetadata(): boolean {
@@ -831,6 +843,8 @@ export class AnnotationEditorPopover {
         (this.suggestionIndex + direction + this.suggestionItems.length) %
         this.suggestionItems.length;
       this.updateSuggestionSelection();
+      const active = this.suggestionsElement.querySelector<HTMLElement>('[aria-selected="true"]');
+      if (typeof active?.scrollIntoView === 'function') active.scrollIntoView({ block: 'nearest' });
       return;
     }
     if (event.key !== 'Enter' || this.suggestionIndex < 0) return;
@@ -962,6 +976,7 @@ export class AnnotationEditorPopover {
     const label = target.kind === 'multiple' ? 'Delete annotations' : 'Delete annotation';
     const button = this.contextAction(label, 'trash-2');
     button.dataset['action'] = 'delete-annotation';
+    button.dataset['agentConfirm'] = label;
     if (target.kind === 'multiple') this.disableBatchAction(button);
     this.actionsElement.append(button);
   }

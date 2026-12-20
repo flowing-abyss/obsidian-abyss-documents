@@ -1,4 +1,5 @@
 import { Modal, type App } from 'obsidian';
+import { createTextButton } from '../ui/text-button.js';
 import { ownerWindow } from './owner-dom.js';
 
 interface WarningChoice<T> {
@@ -73,11 +74,11 @@ export abstract class ChoiceModal<T> extends Modal {
     callback: () => void,
     warning = false,
   ): HTMLButtonElement {
-    const button = ownerWindow(this.contentEl).createEl('button');
-    button.type = 'button';
-    button.textContent = label;
-    button.dataset['action'] = action;
-    if (warning) button.classList.add('mod-warning');
+    const button = createTextButton(this.contentEl, action, label);
+    if (warning) {
+      button.classList.add('mod-warning');
+      button.dataset['agentConfirm'] = label;
+    }
     button.onclick = callback;
     return button;
   }

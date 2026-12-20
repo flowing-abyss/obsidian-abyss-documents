@@ -1,3 +1,4 @@
+import { isComposing } from '@ui-sdk/core';
 import { Platform, setIcon } from 'obsidian';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { DocumentLocation, SearchHit } from '../document-core/document.js';
@@ -22,6 +23,7 @@ export type { ReaderSidebarTab } from './reader-features.js';
 const SIDEBAR_INSTANCE_COUNTS = new WeakMap<Document, number>();
 
 export interface ReaderSidebarCallbacks {
+  readonly annotationReadOnly?: boolean;
   readonly annotationColorMeanings?: Readonly<Record<string, string>>;
   readonly annotationColorNames?: Readonly<Record<string, string>>;
   readonly onClose: () => void;
@@ -54,6 +56,7 @@ export class ReaderSidebar {
   private readonly tabs: ReadonlyArray<(typeof SIDEBAR_TABS)[number]>;
   private readonly focus: RovingButtons<ReaderSidebarTab>;
   private readonly tabButtons = new Map<ReaderSidebarTab, HTMLButtonElement>();
+  private readonly tabList: HTMLElement;
   private readonly panelHost: HTMLElement;
   private readonly idPrefix: string;
 
@@ -73,6 +76,7 @@ export class ReaderSidebar {
     this.root.setAttribute('aria-hidden', 'true');
 
     this.tabs = SIDEBAR_TABS.filter(({ id }) => options.tabs?.includes(id) ?? true);
+    this.tabList = owner.createDiv();
     const header = this.createHeader();
     this.panelHost = owner.createDiv();
     this.panelHost.className = 'abyss-reader-sidebar-panels';
@@ -80,7 +84,10 @@ export class ReaderSidebar {
     host.append(this.root);
 
     if (this.tabButtons.has('outline'))
-      this.outlinePanel = new OutlinePanel(this.panelHost, callbacks.onOutlineNavigate);
+      this.outlinePanel = new OutlinePanel(this.panelHost, (location) => {
+        callbacks.onOutlineNavigate(location);
+        this.dismissOverlay();
+      });
     if (this.tabButtons.has('annotations'))
       this.annotationsPanel = new AnnotationsPanel(
         this.panelHost,
@@ -90,12 +97,15 @@ export class ReaderSidebar {
       onClose: () => {
         this.close();
       },
-      onNavigate: callbacks.onSearchNavigate,
+      onNavigate: (hit, index, kind) => {
+        callbacks.onSearchNavigate(hit, index, kind);
+        if (kind === 'direct') this.dismissOverlay();
+      },
       onQuery: callbacks.onSearchQuery,
     };
     if (this.tabButtons.has('search'))
       this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks);
-    this.focus = new RovingButtons(this.tabButtons, (tab) => {
+    this.focus = new RovingButtons(this.tabList, this.tabButtons, 'tabs', (tab) => {
       this.selectTab(tab, false);
     });
     this.bindTabs();
@@ -103,7 +113,7 @@ export class ReaderSidebar {
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
-        event.isComposing ||
+        isComposing(event) ||
         options.hasOpenOverlay?.() === true
       )
         return;
@@ -141,6 +151,23 @@ export class ReaderSidebar {
     this.activateTab(tab);
     if (tab === 'search') this.searchPanel?.focus();
     else this.tabButtons.get(tab)?.focus({ preventScroll: true });
+  }
+
+  updateColorLabels(
+    labels: Pick<ReaderSidebarCallbacks, 'annotationColorMeanings' | 'annotationColorNames'>,
+  ): void {
+    this.annotationsPanel?.setColorLabels(
+      labels.annotationColorMeanings ?? {},
+      labels.annotationColorNames ?? {},
+    );
+  }
+
+  private dismissOverlay(): void {
+    if (
+      this.root.hasClass('is-mobile') ||
+      this.root.win.getComputedStyle(this.root).position === 'absolute'
+    )
+      this.close();
   }
 
   close(): void {
@@ -182,7 +209,7 @@ export class ReaderSidebar {
     const owner = ownerWindow(this.root);
     const header = owner.createDiv();
     header.className = 'abyss-reader-sidebar-header';
-    const tabs = owner.createDiv();
+    const tabs = this.tabList;
     tabs.className = 'abyss-reader-sidebar-tabs';
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', 'Document sidebar');
@@ -235,6 +262,7 @@ export class ReaderSidebar {
 
 function annotationPanelOptions(callbacks: ReaderSidebarCallbacks): AnnotationsPanelOptions {
   const options: AnnotationsPanelOptions = {
+    readOnly: callbacks.annotationReadOnly === true,
     onNavigate: callbacks.onAnnotationNavigate ?? (() => undefined),
   };
   if (callbacks.onAnnotationActivate !== undefined)

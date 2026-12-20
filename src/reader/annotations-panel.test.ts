@@ -567,9 +567,15 @@ describe('AnnotationsPanel', () => {
       panel.setAnnotations([annotation(0), annotation(1, { color: '#123456' })]);
       const chip = root.querySelectorAll<HTMLButtonElement>('[data-annotation-color]')[1];
       if (chip === undefined) throw new Error('Expected two color filters');
-      chip.focus();
+      const first = root.querySelector<HTMLButtonElement>('[data-annotation-color]');
+      first?.focus();
+      first?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+      expect(root.doc.activeElement).toBe(chip);
+      expect(chip.getAttribute('aria-pressed')).toBe('false');
       chip.click();
+      expect(root.querySelectorAll('[data-annotation-color][tabindex="0"]')).toHaveLength(1);
       const focused = root.doc.activeElement;
+      expect(focused?.getAttribute('tabindex')).toBe('0');
       expect(focused?.getAttribute('data-annotation-color')).toBe(chip.dataset['annotationColor']);
       expect(focused?.getAttribute('aria-pressed')).toBe('true');
     } finally {

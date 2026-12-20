@@ -1495,6 +1495,13 @@ describe('PDF reader sidebar', () => {
     await expect($('.abyss-annotation-card-row')).toHaveAttribute('aria-setsize', '1');
     await browser.keys(Key.Escape);
     await expect($('[data-annotation-editor-popover]')).not.toBeDisplayed();
+    await expect($('[data-annotation-search]')).toHaveValue('');
+    await expect($('.abyss-annotation-card-row:first-of-type')).toHaveAttribute(
+      'aria-setsize',
+      '10000',
+    );
+    await $('[data-annotation-search]').setValue('Annotation 00001');
+    await expect($('.abyss-annotation-card-row')).toHaveAttribute('aria-setsize', '1');
     await $('.abyss-annotation-card [data-annotation-header]').click();
     await expect($('.abyss-annotation-card')).toHaveAttribute('aria-current', 'true');
     await expect($('[data-annotation-editor-popover]')).not.toBeDisplayed();

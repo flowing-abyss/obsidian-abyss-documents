@@ -451,6 +451,7 @@ describe('AnnotationInteractionController', () => {
     });
 
     expect(test.opened).toHaveLength(1);
+    expect(test.opened[0]?.resolveAnchor).toBeUndefined();
     expect(test.opened[0]).toMatchObject({
       position: { x: 72, y: 288 },
       target: { annotation: focused, kind: 'annotation' },

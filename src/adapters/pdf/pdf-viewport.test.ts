@@ -4170,9 +4170,15 @@ describe('PdfDocumentViewport', () => {
     expect(findEvents?.slice(-2).map(({ data }) => data['findPrevious'])).toEqual([false, true]);
 
     vi.spyOn(PdfTextSearch.prototype, 'search').mockRejectedValueOnce(new Error('search failed'));
+    const listener = vi.fn();
+    fixture.viewport.onEvent(listener);
     fixture.viewport.search('broken');
     await vi.waitFor(() => {
       expect(log).toHaveBeenCalledOnce();
+      expect(listener).toHaveBeenCalledWith({
+        type: 'search-results',
+        results: { query: 'broken', hits: [], complete: true, failed: true },
+      });
     });
   });
 

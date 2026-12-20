@@ -1,4 +1,5 @@
 import { FileView, Notice, Scope, type TFile, type WorkspaceLeaf } from 'obsidian';
+import { createTextButton } from '../ui/text-button.js';
 import { parseAnnotationHref, type AnnotationHrefReference } from './annotation-transfer.js';
 import { ownerWindow } from './owner-dom.js';
 import type {
@@ -202,8 +203,20 @@ export class AbyssDocumentView extends FileView {
     const generation = this.loadGeneration;
     if (pending === null || file === null) return;
     this.pendingAnnotationReference = null;
-    const resolved = await this.controller.resolveAnnotationLink(pending.reference);
-    if (!resolved || generation !== this.loadGeneration || file !== this.file) return;
+    const isCurrent = (): boolean => generation === this.loadGeneration && this.file === file;
+    let resolved: boolean;
+    try {
+      resolved = await this.controller.resolveAnnotationLink(pending.reference);
+    } catch (cause) {
+      if (!isCurrent() || (cause instanceof DOMException && cause.name === 'AbortError')) return;
+      console.error('[abyss-documents] Could not resolve annotation link', {
+        path: file.path,
+        cause,
+      });
+      new Notice(`Could not open the annotation in ${file.name}. Reopen the link to retry.`);
+      return;
+    }
+    if (!resolved || !isCurrent()) return;
     const event = new (ownerWindow(this.contentEl).CustomEvent)(ANNOTATION_LINK_RESOLVED_EVENT, {
       bubbles: true,
       detail: { path: file.path, subpath: pending.subpath },
@@ -221,10 +234,7 @@ export class AbyssDocumentView extends FileView {
 
     const message = owner.createEl('p');
     message.textContent = reason;
-    const retry = owner.createEl('button');
-    retry.type = 'button';
-    retry.dataset['action'] = 'retry';
-    retry.textContent = 'Retry';
+    const retry = createTextButton(surface, 'retry', 'Retry');
     surface.append(message, retry);
     documentHost.append(surface);
   }

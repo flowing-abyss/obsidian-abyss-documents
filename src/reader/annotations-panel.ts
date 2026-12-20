@@ -3,11 +3,13 @@ import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { DocumentLocation } from '../document-core/document.js';
 import { maximizeReaderCounter, recordReaderPerformanceSample } from '../reader-performance.js';
 import type { AnnotationProjectionRow } from './annotation-projection.js';
+import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { ownerWindow, type ReaderOwnerWindow } from './owner-dom.js';
+import { RovingButtons } from './roving-buttons.js';
 import {
+  bindPanelFilter,
   configureTextSearchInput,
   createPanelSearch,
-  isolateTextEditing,
 } from './text-editing-guard.js';
 
 const MAX_CARDS = 48;
@@ -63,6 +65,7 @@ export interface ResolvedAnnotationPanelActivation extends AnnotationPanelActiva
 }
 
 export interface AnnotationsPanelOptions {
+  readonly readOnly?: boolean;
   readonly colorMeanings?: Readonly<Record<string, string>>;
   readonly colorNames?: Readonly<Record<string, string>>;
   readonly onActivate?: (activation: AnnotationPanelActivation) => void;
@@ -83,6 +86,7 @@ export class AnnotationsPanel {
   private readonly status: HTMLElement;
   private readonly query: HTMLInputElement;
   private readonly colors: HTMLElement;
+  private colorFocus: RovingButtons<string> | undefined;
   private readonly colorSearch: HTMLInputElement;
   private readonly colorRows: HTMLElement;
   private displayColors: readonly AnnotationColorFacet[] = [];
@@ -124,6 +128,7 @@ export class AnnotationsPanel {
   private readonly onResize = (): void => {
     if (!this.destroyed) this.invalidateMeasurements(true);
   };
+  private readonly filterCleanups: Array<() => void> = [];
   private readonly onColorSearchInput = (): void => {
     if (!this.destroyed) this.renderColorRows();
   };
@@ -148,7 +153,7 @@ export class AnnotationsPanel {
 
   constructor(
     host: HTMLElement,
-    private readonly options: AnnotationsPanelOptions,
+    private options: AnnotationsPanelOptions,
   ) {
     const owner = ownerWindow(host);
     this.root = owner.createEl('section');
@@ -180,10 +185,11 @@ export class AnnotationsPanel {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.colorFocus?.unload();
     this.scrollHost.removeEventListener('scroll', this.onScroll);
     ownerWindow(this.root).removeEventListener('resize', this.onResize);
     ownerWindow(this.root).document.removeEventListener('focusin', this.onDocumentFocusIn);
-    this.colorSearch.removeEventListener('input', this.onColorSearchInput);
+    for (const cleanup of this.filterCleanups.splice(0)) cleanup();
     if (this.measurementFrame !== null) {
       ownerWindow(this.root).cancelAnimationFrame(this.measurementFrame);
       this.measurementFrame = null;
@@ -206,14 +212,24 @@ export class AnnotationsPanel {
     this.scrollHost.addEventListener('scroll', this.onScroll);
     ownerWindow(this.root).addEventListener('resize', this.onResize);
     ownerWindow(this.root).document.addEventListener('focusin', this.onDocumentFocusIn);
-    this.colorSearch.addEventListener('input', this.onColorSearchInput);
-    this.query.addEventListener('input', () => {
-      this.filter = { ...this.filter, query: this.query.value };
-      this.resetVirtualScroll();
-      this.applyFilter(true);
-    });
-    isolateTextEditing(this.query);
-    isolateTextEditing(this.colorSearch);
+    this.filterCleanups.push(bindPanelFilter(this.colorSearch, this.onColorSearchInput));
+    this.filterCleanups.push(
+      bindPanelFilter(this.query, () => {
+        this.filter = { ...this.filter, query: this.query.value };
+        this.resetVirtualScroll();
+        this.applyFilter(true);
+      }),
+    );
+  }
+
+  setColorLabels(
+    colorMeanings: Readonly<Record<string, string>>,
+    colorNames: Readonly<Record<string, string>>,
+  ): void {
+    this.options = { ...this.options, colorMeanings, colorNames };
+    for (const button of this.cardButtons.values()) this.cardAnnotations.delete(button);
+    this.renderFacets();
+    this.render();
   }
 
   setLoading(): void {
@@ -278,7 +294,7 @@ export class AnnotationsPanel {
         this.provisionalRowIds.add(row.key);
       this.rowIds.set(row.annotation, row.key);
       this.nativeIds.set(row.annotation, row.nativeId);
-      this.writableRows.set(row.key, row.writable);
+      this.writableRows.set(row.key, row.writable && this.options.readOnly !== true);
       retainedKeys.add(row.key);
     }
     this.annotations = annotations;
@@ -473,12 +489,12 @@ export class AnnotationsPanel {
     if (sameColorFacetPresentation(this.renderedColors, visible)) return;
     const focused = this.colorRows.querySelector<HTMLElement>(':focus')?.dataset['annotationColor'];
     this.renderedColors = visible;
-    this.colorRows.replaceChildren();
-    for (const facet of visible) {
-      const chip = this.createColorFacetChip(facet);
-      this.colorRows.append(chip);
-      if (facet.color === focused) chip.focus({ preventScroll: true });
-    }
+    this.colorFocus?.unload();
+    const chips = new Map(visible.map((facet) => [facet.color, this.createColorFacetChip(facet)]));
+    this.colorRows.replaceChildren(...chips.values());
+    this.colorFocus =
+      chips.size === 0 ? undefined : new RovingButtons(this.colorRows, chips, 'filters');
+    if (focused !== undefined) chips.get(focused)?.focus({ preventScroll: true });
     this.recordPanelDomMaximum();
   }
 
@@ -795,7 +811,7 @@ export class AnnotationsPanel {
     }
     let action = this.cardEditButtons.get(rowId);
     if (action === undefined) {
-      action = this.createCardEditButton(rowId);
+      action = this.createCardEditButton(rowId, row);
       this.cardEditButtons.set(rowId, action);
     }
     setStyleIfChanged(action, '--abyss-annotation-color', annotation.color ?? 'transparent');
@@ -810,16 +826,18 @@ export class AnnotationsPanel {
       (color === null ? null : colorSetting(color, this.options.colorMeanings)) ??
       (color === null ? 'No color' : 'Custom color');
     const label = `Edit annotation, ${semanticColor}`;
-    setAttributeIfChanged(action, 'aria-label', label);
+    if (action.getAttribute('aria-label') !== label) updateIconButtonLabel(action, label);
   }
 
-  private createCardEditButton(rowId: string): HTMLButtonElement {
-    const action = ownerWindow(this.root).createEl('button');
-    action.type = 'button';
-    action.className = 'clickable-icon abyss-annotation-card-edit';
+  private createCardEditButton(rowId: string, row: HTMLElement): HTMLButtonElement {
+    const action = createIconButton(row, {
+      label: 'Edit annotation',
+      icon: 'ellipsis',
+      classes: ['abyss-annotation-card-edit'],
+    });
     action.dataset['action'] = 'edit-annotation';
     action.setAttribute('aria-haspopup', 'dialog');
-    setIcon(action, 'ellipsis');
+
     action.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -1399,6 +1417,8 @@ function createColorFacetControls(owner: ReaderOwnerWindow): {
   search.hidden = true;
   const rows = owner.createDiv();
   rows.className = 'abyss-annotation-color-rows';
+  rows.setAttribute('role', 'group');
+  rows.setAttribute('aria-label', 'Filter by annotation color');
   colors.append(search, rows);
   return { colors, rows, search };
 }

@@ -14,7 +14,7 @@ import type {
   ResolvedReadingColors,
 } from './document-core/reading.js';
 import type { PluginDataStore } from './plugin-data.js';
-import { normalizeCustomReadingColors } from './reader/reading-profiles.js';
+import { PROFILE_OPTIONS, normalizeCustomReadingColors } from './reader/reading-profiles.js';
 import type { AnnotationPaletteEntry, PluginSettings } from './settings.js';
 
 type SettingsChanged = (settings: PluginSettings) => void | Promise<void>;
@@ -60,15 +60,6 @@ interface FieldSynchronization {
 interface FailedFieldSynchronization extends FieldSynchronization {
   readonly generation: number;
 }
-
-const PROFILE_OPTIONS: Readonly<Record<ReadingProfileId, string>> = {
-  default: 'Default',
-  'follow-obsidian': 'Follow Obsidian',
-  light: 'Light',
-  sepia: 'Sepia',
-  dark: 'Dark',
-  custom: 'Custom',
-};
 
 let settingsTabInstanceSequence = 0;
 
@@ -607,14 +598,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
 }
 
 function isReadingProfileId(value: string): value is ReadingProfileId {
-  return (
-    value === 'default' ||
-    value === 'follow-obsidian' ||
-    value === 'light' ||
-    value === 'sepia' ||
-    value === 'dark' ||
-    value === 'custom'
-  );
+  return Object.prototype.hasOwnProperty.call(PROFILE_OPTIONS, value);
 }
 
 function isReaderPages(value: string): value is ReaderPages {

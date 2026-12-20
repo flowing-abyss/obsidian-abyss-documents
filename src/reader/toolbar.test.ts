@@ -724,6 +724,7 @@ describe('ReaderToolbar', () => {
       null,
       onAnnotationIntent,
     );
+    toolbar.attachAnnotations(annotations);
     annotations.setTool('ink');
 
     host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
@@ -754,6 +755,7 @@ describe('ReaderToolbar', () => {
       vi.fn(),
     );
 
+    toolbar.attachAnnotations(annotations);
     const select = host.querySelector<HTMLButtonElement>('[data-annotation-tool="select"]');
     host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
     const toolTitles = entries

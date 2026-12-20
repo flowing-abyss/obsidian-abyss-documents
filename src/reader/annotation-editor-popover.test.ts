@@ -2905,3 +2905,78 @@ it('keeps touch metadata compact and the suggestion list above the keyboard', ()
     host.remove();
   }
 });
+
+it('never creates or updates an annotation from a partial IME draft', async () => {
+  const host = document.body.createDiv();
+  const popover = new AnnotationEditorPopover(host);
+  const field = popover.element.querySelector<HTMLTextAreaElement>('[aria-label="Comment"]');
+  if (field === null) throw new Error('Missing comment');
+  const start = (): void => {
+    field.dispatchEvent(new Event('compositionstart'));
+    field.value = 'にh';
+    field.dispatchEvent(new InputEvent('input', { isComposing: true }));
+  };
+  const finish = (): void => {
+    field.value = '日本';
+    field.dispatchEvent(new Event('compositionend'));
+    field.dispatchEvent(new InputEvent('input'));
+  };
+  try {
+    const edit = editorRequest({ kind: 'annotation', annotation: editableAnnotation() });
+    popover.open(edit);
+    editComment(popover, 'before');
+    start();
+    await popover.flushPendingChanges();
+    expect(edit.onUpdate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ comment: 'before' }),
+    );
+    finish();
+    await popover.flushPendingChanges();
+    expect(edit.onUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ comment: '日本' }));
+    const create = editorRequest({ kind: 'selection', selection: selection() });
+    popover.open(create);
+    start();
+    expect(create.onCreate).not.toHaveBeenCalled();
+    finish();
+    expect(create.onCreate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ comment: '日本' }),
+    );
+  } finally {
+    popover.destroy();
+    host.remove();
+  }
+});
+
+it('keeps the active suggestion in view and suppresses suggestions until composition ends', () => {
+  const host = document.body.createDiv();
+  const suggest = vi.fn(() =>
+    Array.from({ length: 15 }, (_, index) => ({
+      display: `#topic${index}`,
+      insertion: `#topic${index}`,
+    })),
+  );
+  const editor = new AnnotationEditorPopover(host, { suggest });
+  try {
+    editor.open(editorRequest({ kind: 'annotation', annotation: editableAnnotation() }));
+    const field = editor.element.querySelector('textarea');
+    if (field === null) throw new Error('Missing comment');
+    field.focus();
+    field.dispatchEvent(new Event('compositionstart'));
+    field.value = '#to';
+    field.setSelectionRange(3, 3);
+    field.dispatchEvent(new Event('select'));
+    expect(suggest).not.toHaveBeenCalled();
+    field.dispatchEvent(new Event('compositionend'));
+    const option = editor.element.querySelectorAll<HTMLElement>('[role="option"]')[10];
+    if (option === undefined) throw new Error('No suggestion');
+    const scroll = vi.fn();
+    option.scrollIntoView = scroll;
+    for (let i = 0; i < 10; i += 1)
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true }));
+    expect(scroll).toHaveBeenCalledWith({ block: 'nearest' });
+    expect(field.getAttribute('aria-activedescendant')).toBe(option.id);
+  } finally {
+    editor.destroy();
+    host.remove();
+  }
+});

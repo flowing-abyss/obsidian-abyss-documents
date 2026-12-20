@@ -1,30 +1,102 @@
-import { createRovingFocus, definePrimitive } from '@ui-sdk/core';
+import { createRovingFocus, definePrimitive, isComposing, spatialMove } from '@ui-sdk/core';
 import { Component } from 'obsidian';
 
-const buttonFocus = definePrimitive({
+type Control = HTMLButtonElement | HTMLInputElement;
+type Layout = 'tabs' | 'toolbar' | 'palette' | 'filters';
+
+function canFocus(element: Control, layout: Layout): boolean {
+  if (element.disabled) return false;
+  if (layout !== 'toolbar') return true;
+  if (element.closest('[hidden]') !== null) return false;
+  const toolbar = element.closest<HTMLElement>('[role="toolbar"]');
+  return (toolbar?.offsetWidth ?? 0) === 0 || element.getClientRects().length > 0;
+}
+
+interface GroupOptions {
+  controls: ReadonlyMap<string, Control>;
+  layout: Layout;
+  measured: boolean;
+}
+
+const createGroup = definePrimitive({
   name: 'reader-buttons',
-  options: {},
-  state: () => ({ focused: null as string | null }),
-  api: (context) => ({
-    roving: createRovingFocus(context, {
+  options: { controls: 'value', layout: 'string', measured: 'boolean' },
+  state: (_options: GroupOptions) => ({ focused: null as string | null }),
+  api: (context) => {
+    const { controls, layout, measured } = context.options();
+    const roving = createRovingFocus(context, {
       slot: 'item',
       key: 'focused',
-      orientation: () => 'both',
+      orientation: () => (layout === 'toolbar' || layout === 'filters' ? 'horizontal' : 'both'),
       loop: () => true,
-    }),
+      ...(measured ? { move: spatialMove() } : {}),
+      focusable: ({ key }) => {
+        const control = controls.get(key);
+        return control !== undefined && canFocus(control, layout);
+      },
+    });
+    return {
+      roving,
+      focus() {
+        const root = context.element('root');
+        const target = root?.querySelector<Control>('[tabindex="0"]:enabled');
+        if (
+          root?.isConnected !== true ||
+          root.closest('[hidden],[inert],[aria-hidden="true"]') !== null ||
+          target == null ||
+          !canFocus(target, layout)
+        )
+          throw new Error('Reader control unavailable');
+        target.focus({ preventScroll: true });
+        if (root.ownerDocument.activeElement !== target)
+          throw new Error('Cannot focus reader control');
+      },
+    };
+  },
+  agent: { actions: ['focus'] },
+  slots: (slot) => ({
+    root: slot({}),
+    item: slot<{ value: string }>({ props: { value: 'string' } }),
   }),
-  slots: (slot) => ({ item: slot<{ value: string }>({ props: { value: 'string' } }) }),
 });
+function skipKey(event: KeyboardEvent): boolean {
+  return (
+    event.defaultPrevented ||
+    isComposing(event) ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    event.shiftKey
+  );
+}
 
 let nextGroupId = 0;
 
 export class RovingButtons<Key extends string> extends Component {
-  private readonly group = buttonFocus({ id: `abyss-buttons-${++nextGroupId}` });
+  private readonly group: ReturnType<typeof createGroup>;
 
-  constructor(buttons: ReadonlyMap<Key, HTMLButtonElement>, onMove?: (key: Key) => void) {
+  constructor(
+    host: HTMLElement,
+    buttons: ReadonlyMap<Key, Control>,
+    layout: Layout,
+    onMove?: (key: Key) => void,
+  ) {
     super();
     this.load();
-    const group = this.group;
+    const group = createGroup({
+      id: `abyss-buttons-${++nextGroupId}`,
+      controls: buttons,
+      layout,
+      measured:
+        (layout === 'palette' || layout === 'toolbar') &&
+        Boolean(host.closest('.abyss-documents')?.clientWidth),
+    });
+    this.group = group;
+    const root = group.part('root');
+    root.el = host;
+    this.register(() => {
+      root.el = undefined;
+    });
     const roving = group.api.roving;
     const keys = new Map<string, Key>();
     const parts = Array.from(buttons, ([value, button]) => {
@@ -32,7 +104,9 @@ export class RovingButtons<Key extends string> extends Component {
       keys.set(part.key, value);
       this.register(roving.bind(button, part));
       this.registerDomEvent(button, 'keydown', (event) => {
-        if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey) return;
+        if (skipKey(event)) return;
+        if (button.tagName === 'INPUT' && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')
+          return;
         const moved = roving.keydown(event, button);
         if (moved === undefined) return;
         const target = keys.get(moved.key);
@@ -47,6 +121,10 @@ export class RovingButtons<Key extends string> extends Component {
     this.register(group.subscribe(sync));
     roving.check();
     sync();
+  }
+
+  refresh(): void {
+    this.group.api.roving.check();
   }
 
   select(key: Key): void {

@@ -198,6 +198,7 @@ export class ReaderShell implements AnnotationInteractionHost {
         this.intentHandler(intent);
       },
     );
+    this.toolbar.attachAnnotations(this.annotationToolbarValue);
     this.applyQuickHighlightState();
     return this.annotationToolbarValue;
   }

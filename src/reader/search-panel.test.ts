@@ -407,3 +407,43 @@ it('keeps focus in the search field and visits the first hit on Enter, ignoring 
   expect(document.activeElement).toBe(panel.input);
   host.remove();
 });
+
+it('queries once after the IME commits and retains focus across search result pages', () => {
+  const host = document.body.createDiv();
+  try {
+    const handlers = callbacks();
+    const panel = new SearchPanel(host, handlers);
+    panel.input.value = 'にh';
+    panel.input.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    expect(handlers.onQuery).not.toHaveBeenCalled();
+    panel.input.value = '日本';
+    panel.input.dispatchEvent(new Event('compositionend'));
+    panel.input.dispatchEvent(new InputEvent('input'));
+    expect(handlers.onQuery).toHaveBeenCalledExactlyOnceWith('日本');
+    panel.input.dispatchEvent(new Event('compositionstart'));
+    panel.input.dispatchEvent(new Event('compositionend'));
+    panel.input.dispatchEvent(new InputEvent('input'));
+    expect(handlers.onQuery).toHaveBeenCalledTimes(1);
+    panel.setResults(results('日本', 51, true));
+    const next = host.querySelector<HTMLButtonElement>('[data-action="show-next-results"]');
+    next?.focus();
+    next?.click();
+    expect(document.activeElement?.getAttribute('data-search-result')).toBe('hit-50');
+    host.querySelector<HTMLButtonElement>('[data-action="show-previous-results"]')?.click();
+    expect(document.activeElement?.getAttribute('data-search-result')).toBe('hit-49');
+    expect(handlers.onNavigate).not.toHaveBeenCalled();
+  } finally {
+    host.remove();
+  }
+});
+
+it('reports failure and lets Enter retry the current query', () => {
+  const handlers = callbacks();
+  const panel = new SearchPanel(createDiv(), handlers);
+  enterQuery(panel, 'test');
+  panel.setResults({ query: 'test', complete: true, failed: true, hits: [] });
+  expect(panel.root.querySelector('[data-search-count]')?.textContent).toContain('Enter');
+  panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+  expect(handlers.onQuery).toHaveBeenCalledTimes(2);
+  expect(panel.root.textContent).not.toContain('failed');
+});

@@ -22,6 +22,7 @@ import {
   markReaderPerformanceOnce,
   maximizeReaderCounter,
 } from '../../reader-performance.js';
+import { createTextButton } from '../../ui/text-button.js';
 import { replacePdfAnnotationImageSources } from './pdf-annotation-assets.js';
 import type { PdfAnnotationCapabilities } from './pdf-annotation-capabilities.js';
 import {
@@ -386,8 +387,9 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.bindAnnotationProjection(this.annotationEditorInstance);
     this.bindEvents();
     this.registerRootListeners(root);
-    if (typeof ResizeObserver === 'function') {
-      this.resizeObserver = new ResizeObserver(this.onResize);
+    const Resize = (root.win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    if (Resize !== undefined) {
+      this.resizeObserver = new Resize(this.onResize);
       this.resizeObserver.observe(root);
     }
 
@@ -526,6 +528,10 @@ export class PdfDocumentViewport implements DocumentViewport {
       .catch((cause: unknown) => {
         if (!abortController.signal.aborted) {
           console.error('[abyss-documents] Failed to search PDF text', { cause });
+          this.events.emit({
+            type: 'search-results',
+            results: { query: normalizedQuery, hits: [], complete: true, failed: true },
+          });
         }
       });
   }
@@ -1221,17 +1227,11 @@ export class PdfDocumentViewport implements DocumentViewport {
     if (page === null) return;
     this.setRenderedCanvas(page, false);
     if (page.querySelector('[data-render-error]') !== null) return;
-    const surface = createDiv();
+    const surface = page.createDiv();
     surface.dataset['renderError'] = '';
     surface.setAttribute('role', 'alert');
-    const message = createSpan();
-    message.textContent = 'Could not render this page.';
-    const retry = createEl('button');
-    retry.type = 'button';
-    retry.dataset['action'] = 'retry-page';
-    retry.textContent = 'Retry page';
-    surface.append(message, retry);
-    page.append(surface);
+    surface.createSpan({ text: 'Could not render this page.' });
+    surface.append(createTextButton(surface, 'retry-page', 'Retry page'));
   }
 
   private setRenderedCanvas(page: HTMLElement | null, rendered: boolean): void {
@@ -1429,18 +1429,19 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   private readonly onResize: ResizeObserverCallback = (entries): void => {
     const root = this.root;
-    const rootEntry = root === null ? undefined : entries.find((entry) => entry.target === root);
+    if (root === null) return;
+    const rootEntry = entries.find((entry) => entry.target === root);
     if (rootEntry !== undefined) {
       this.resizeTargetHasArea =
         rootEntry.contentRect.width > 0 && rootEntry.contentRect.height > 0;
     }
     if (!this.resizeTargetHasArea) {
-      if (this.resizeFrame !== null) window.cancelAnimationFrame(this.resizeFrame);
+      if (this.resizeFrame !== null) root.win.cancelAnimationFrame(this.resizeFrame);
       this.resizeFrame = null;
       return;
     }
     if (this.resizeFrame !== null || this.destroyPromise !== null) return;
-    this.resizeFrame = window.requestAnimationFrame(() => {
+    this.resizeFrame = root.win.requestAnimationFrame(() => {
       this.resizeFrame = null;
       const currentRoot = this.root;
       if (
@@ -1487,7 +1488,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     if (this.resizeFrame === null) return;
-    window.cancelAnimationFrame(this.resizeFrame);
+    this.root?.win.cancelAnimationFrame(this.resizeFrame);
     this.resizeFrame = null;
   }
 

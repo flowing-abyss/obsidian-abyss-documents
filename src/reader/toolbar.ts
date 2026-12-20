@@ -6,9 +6,12 @@ import {
   type ReaderScale,
   type ReadingProfileId,
 } from '../document-core/reading.js';
+import type { AnnotationToolbar } from './annotation-toolbar.js';
 import { createIconButton } from './icon-button.js';
 import { ALL_READER_FEATURES, type ReaderFeatures } from './reader-features.js';
 import { ReaderMenus } from './reader-menus.js';
+import { PROFILE_OPTIONS } from './reading-profiles.js';
+import { RovingButtons } from './roving-buttons.js';
 import { applyInputHints } from './text-editing-guard.js';
 
 export type ReaderToolbarIntent =
@@ -22,24 +25,10 @@ export type ReaderToolbarIntent =
   | { readonly type: 'set-profile'; readonly profile: ReadingProfileId }
   | { readonly type: 'set-layout'; readonly layout: ReaderLayout };
 
-interface ProfileChoice {
-  readonly id: ReadingProfileId;
-  readonly label: string;
-}
-
 interface FitChoice {
   readonly label: string;
   readonly value: ReaderScale;
 }
-
-const PROFILE_CHOICES: readonly ProfileChoice[] = [
-  { id: 'default', label: 'Default' },
-  { id: 'follow-obsidian', label: 'Follow Obsidian' },
-  { id: 'light', label: 'Light' },
-  { id: 'sepia', label: 'Sepia' },
-  { id: 'dark', label: 'Dark' },
-  { id: 'custom', label: 'Custom' },
-];
 
 const FIT_CHOICES: readonly FitChoice[] = [
   { label: 'Fit width', value: 'page-width' },
@@ -50,6 +39,8 @@ const FIT_CHOICES: readonly FitChoice[] = [
 const COMPACT_TOOLBAR_WIDTH = 760;
 export class ReaderToolbar {
   private available = ALL_READER_FEATURES;
+  private focus: RovingButtons<string> | undefined;
+  private annotations: AnnotationToolbar | undefined;
   private readonly navigation: HTMLElement;
   private readonly zoom: HTMLElement;
   private readonly overflow: HTMLButtonElement;
@@ -146,6 +137,39 @@ export class ReaderToolbar {
       this.addOverflowChoices(menu);
     });
     this.refreshPageState();
+    this.bindFocus();
+    this.observeWidth(host);
+  }
+
+  private observeWidth(host: HTMLElement): void {
+    const Resize = (host.win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    if (Resize !== undefined) {
+      const observer = new Resize(() => this.focus?.refresh());
+      observer.observe(host);
+      this.cleanups.push(() => {
+        observer.disconnect();
+      });
+    }
+  }
+
+  attachAnnotations(toolbar: AnnotationToolbar): void {
+    this.annotations = toolbar;
+    toolbar.onToolChange = () => {
+      this.focus?.refresh();
+    };
+    this.bindFocus();
+  }
+
+  private bindFocus(): void {
+    this.focus?.unload();
+    const controls = new Map<string, HTMLButtonElement | HTMLInputElement>();
+    for (const element of this.root.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
+      'button,input',
+    )) {
+      const key = element.dataset['control'] ?? element.dataset['annotationTool'];
+      if (key !== undefined) controls.set(key, element);
+    }
+    this.focus = new RovingButtons(this.root, controls, 'toolbar');
   }
 
   get features(): ReaderFeatures {
@@ -164,6 +188,7 @@ export class ReaderToolbar {
       this.navigation.hidden &&
       this.annotationHost.hidden &&
       this.overflow.hidden;
+    this.focus?.refresh();
   }
 
   private updateOverflow(features: ReaderFeatures): void {
@@ -201,6 +226,8 @@ export class ReaderToolbar {
     if (this.destroyed) return;
     this.destroyed = true;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
+    this.focus?.unload();
+    this.focus = undefined;
     this.menus.unload();
   }
 
@@ -297,11 +324,23 @@ export class ReaderToolbar {
 
   private refreshPageState(): void {
     this.restorePageField();
+    const active = this.root.doc.activeElement;
+    this.pageInput.style.setProperty(
+      '--abyss-page-digits',
+      String(Math.max(3, String(this.pageCount).length)),
+    );
     this.pageInput.disabled = this.pageCount === 0;
     this.pageInput.max = String(this.pageCount);
     this.pageTotal.textContent = `/ ${this.pageCount}`;
     this.previousButton.disabled = this.pageCount === 0 || this.currentPageIndex === 0;
     this.nextButton.disabled = this.pageCount === 0 || this.currentPageIndex >= this.pageCount - 1;
+    this.focus?.refresh();
+    if (
+      (active === this.previousButton || active === this.nextButton) &&
+      active.matches(':disabled') &&
+      !this.pageInput.disabled
+    )
+      this.pageInput.focus({ preventScroll: true });
   }
 
   private clampPageIndex(pageIndex: number): number {
@@ -325,7 +364,7 @@ export class ReaderToolbar {
   private addOverflowChoices(menu: Menu): void {
     if (this.available.zoom && this.isCompact()) this.addCompactZoomChoices(menu);
     if (this.available.writable && this.isNarrowAnnotationToolbar())
-      this.addCompactAnnotationChoices(menu);
+      this.annotations?.addCompactChoices(menu);
     this.addReadingChoices(menu);
   }
 
@@ -339,48 +378,6 @@ export class ReaderToolbar {
       if (this.available.layout || this.available.appearance) menu.addSeparator();
       this.addExportChoice(menu);
     }
-  }
-
-  private addCompactAnnotationChoices(menu: Menu): void {
-    const annotationToolbar = this.annotationHost.querySelector<HTMLElement>(
-      '[data-region="annotation-toolbar"]',
-    );
-    if (annotationToolbar === null) return;
-    const visibleTool =
-      annotationToolbar.dataset['annotationMode'] === 'select'
-        ? 'highlight'
-        : annotationToolbar.querySelector<HTMLElement>(
-            '[data-annotation-tool][aria-pressed="true"]',
-          )?.dataset['annotationTool'];
-    const choices = [
-      { icon: 'highlighter' as const, label: 'Sticky Highlight', tool: 'highlight' },
-      { icon: 'pen-tool' as const, label: 'Ink', tool: 'ink' },
-      { icon: 'type' as const, label: 'Text', tool: 'freetext' },
-    ];
-    const hidden = choices.flatMap((choice) => {
-      const button = annotationToolbar.querySelector<HTMLButtonElement>(
-        `[data-annotation-tool="${choice.tool}"]`,
-      );
-      return button === null || button.disabled || choice.tool === visibleTool
-        ? []
-        : [{ ...choice, button }];
-    });
-    if (hidden.length === 0) return;
-    menu.addItem((item) =>
-      item.setTitle('Tools').setIsLabel(true).setSection('abyss-documents-tools'),
-    );
-    for (const choice of hidden) {
-      menu.addItem((item) => {
-        item
-          .setTitle(choice.label)
-          .setIcon(choice.icon)
-          .setSection('abyss-documents-tools')
-          .onClick(() => {
-            choice.button.click();
-          });
-      });
-    }
-    menu.addSeparator();
   }
 
   private addCompactZoomChoices(menu: Menu): void {
@@ -467,14 +464,14 @@ export class ReaderToolbar {
     menu.addItem((item) =>
       item.setTitle('Appearance').setIsLabel(true).setSection('abyss-documents-appearance'),
     );
-    for (const choice of PROFILE_CHOICES) {
+    for (const id of Object.keys(PROFILE_OPTIONS) as ReadingProfileId[]) {
       menu.addItem((item) => {
         item
-          .setTitle(choice.label)
+          .setTitle(PROFILE_OPTIONS[id])
           .setSection('abyss-documents-appearance')
-          .setChecked(choice.id === this.currentProfile)
+          .setChecked(id === this.currentProfile)
           .onClick(() => {
-            this.onIntent({ type: 'set-profile', profile: choice.id });
+            this.onIntent({ type: 'set-profile', profile: id });
           });
       });
     }

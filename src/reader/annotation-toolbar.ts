@@ -28,6 +28,7 @@ interface ToolChoice {
   readonly tool: 'freetext' | 'ink';
 }
 
+const HIGHLIGHT = { icon: 'highlighter', label: 'Sticky Highlight', tool: 'highlight' } as const;
 const TOOLS: readonly ToolChoice[] = [
   { icon: 'pen-tool', label: 'Ink', tool: 'ink' },
   { icon: 'type', label: 'Text', tool: 'freetext' },
@@ -35,6 +36,7 @@ const TOOLS: readonly ToolChoice[] = [
 
 export class AnnotationToolbar {
   readonly root: HTMLElement;
+  onToolChange: (() => void) | undefined;
 
   private readonly cleanups: Array<() => void> = [];
   private readonly menus: ReaderMenus;
@@ -47,7 +49,7 @@ export class AnnotationToolbar {
   constructor(
     host: HTMLElement,
     palette: readonly AnnotationPaletteEntry[],
-    readOnlyReason: string | null,
+    private readonly readOnlyReason: string | null,
     private readonly onIntent: (intent: AnnotationToolbarIntent) => void,
   ) {
     this.palette = palette;
@@ -90,7 +92,7 @@ export class AnnotationToolbar {
         role: 'group',
       },
     });
-    const quickButton = this.iconButton('Sticky Highlight', 'highlighter', quick);
+    const quickButton = this.iconButton(HIGHLIGHT.label, HIGHLIGHT.icon, quick);
     quickButton.dataset['annotationTool'] = 'highlight';
     quickButton.addClass('abyss-reader-split-main');
     quickButton.disabled = readOnlyReason !== null;
@@ -139,6 +141,27 @@ export class AnnotationToolbar {
     }
   }
 
+  addCompactChoices(menu: Menu): void {
+    if (this.destroyed || this.readOnlyReason !== null) return;
+    const visible = this.currentTool === 'select' ? 'highlight' : this.currentTool;
+    menu.addItem((item) =>
+      item.setTitle('Tools').setIsLabel(true).setSection('abyss-documents-tools'),
+    );
+    for (const choice of [HIGHLIGHT, ...TOOLS]) {
+      if (choice.tool === visible) continue;
+      menu.addItem((item) => {
+        item
+          .setTitle(choice.label)
+          .setIcon(choice.icon)
+          .setSection('abyss-documents-tools')
+          .onClick(() => {
+            this.chooseTool(choice.tool);
+          });
+      });
+    }
+    menu.addSeparator();
+  }
+
   get tool(): AnnotationTool {
     return this.currentTool;
   }
@@ -162,6 +185,7 @@ export class AnnotationToolbar {
       button.closest('.abyss-reader-split-control')?.toggleAttribute('data-active-split', active);
     }
     this.refreshToolPresentations();
+    this.onToolChange?.();
   }
 
   setColor(color: string): void;
@@ -176,6 +200,7 @@ export class AnnotationToolbar {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.onToolChange = undefined;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.menus.unload();
     this.root.remove();
@@ -206,12 +231,7 @@ export class AnnotationToolbar {
       ({ color }) => color.toLocaleLowerCase() === currentColor.toLocaleLowerCase(),
     );
     const semantic = entry === undefined ? currentColor : paletteLabel(entry);
-    const labels: Record<WritableAnnotationTool, string> = {
-      freetext: 'Text',
-      highlight: 'Sticky Highlight',
-      ink: 'Ink',
-    };
-    const label = labels[tool];
+    const label = [HIGHLIGHT, ...TOOLS].find((choice) => choice.tool === tool)?.label ?? tool;
     updateIconButtonLabel(button, `${label}, ${semantic}`);
     button.style.setProperty('--abyss-annotation-tool-color', currentColor);
   }

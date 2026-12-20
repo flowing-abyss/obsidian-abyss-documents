@@ -458,6 +458,36 @@ describe('PDF reader foundation on Android', () => {
     });
     const selector = 'textarea[aria-label="Comment"]';
     await $(selector).waitForDisplayed();
+    const targets = await browser.execute(() => {
+      const buttons = Array.from(
+        document.querySelectorAll<HTMLButtonElement>(
+          '.abyss-annotation-editor-swatch, [data-action="delete-annotation"]',
+        ),
+      );
+      const boxes = buttons.map((button) => button.getBoundingClientRect());
+      return {
+        count: boxes.length,
+        reachable: boxes.every(
+          (box, index) =>
+            document
+              .elementFromPoint(box.left + box.width / 2, box.top + box.height / 2)
+              ?.closest('button') === buttons[index],
+        ),
+        separated: boxes.every((box, index) =>
+          boxes
+            .slice(index + 1)
+            .every(
+              (other) =>
+                box.right <= other.left ||
+                other.right <= box.left ||
+                box.bottom <= other.top ||
+                other.bottom <= box.top,
+            ),
+        ),
+        touchSized: boxes.every((box) => box.width >= 44 && box.height >= 44),
+      };
+    });
+    expect(targets).toEqual({ count: 9, reachable: true, separated: true, touchSized: true });
     await browser.execute('mobile: clickGesture', await nativeCenter(selector));
     await browser.waitUntil(
       async () =>

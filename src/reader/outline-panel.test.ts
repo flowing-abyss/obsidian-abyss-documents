@@ -665,3 +665,31 @@ describe('OutlinePanel', () => {
     ).toBe(false);
   });
 });
+
+it('mirrors expand and collapse in RTL and supports type-ahead on visible headings', () => {
+  const host = document.body.createDiv();
+  try {
+    const panel = new OutlinePanel(host, vi.fn());
+    panel.render([
+      {
+        id: 'a',
+        label: 'Alpha',
+        target: null,
+        children: [{ id: 'b', label: 'Beta', target: null, children: [] }],
+      },
+      { id: 'c', label: 'Gamma', target: null, children: [] },
+    ]);
+    const first = host.querySelector<HTMLElement>('[role="treeitem"]');
+    if (first === null) throw new Error('No heading');
+    first.style.direction = 'rtl';
+    first.focus();
+    press(panel, first, 'ArrowRight');
+    expect(first.getAttribute('aria-expanded')).toBe('false');
+    press(panel, first, 'ArrowLeft');
+    expect(first.getAttribute('aria-expanded')).toBe('true');
+    press(panel, first, 'g');
+    expect(document.activeElement?.getAttribute('data-outline-id')).toBe('c');
+  } finally {
+    host.remove();
+  }
+});

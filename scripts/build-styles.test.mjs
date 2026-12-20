@@ -305,15 +305,15 @@ describe('PDF.js style build', () => {
     expect(
       mobileDeclarations(touch, '.abyss-documents .abyss-reader-toolbar-button'),
     ).toMatchObject({
-      width: '2.75rem',
-      'min-width': '2.75rem',
-      'min-height': '2.75rem',
+      width: 'var(--abyss-touch)',
+      'min-width': 'var(--abyss-touch)',
+      'min-height': 'var(--abyss-touch)',
     });
     expect(mobileDeclarations(touch, '.abyss-documents .abyss-reader-sidebar-close')).toMatchObject(
       {
-        width: '2.75rem',
-        'min-width': '2.75rem',
-        'min-height': '2.75rem',
+        width: 'var(--abyss-touch)',
+        'min-width': 'var(--abyss-touch)',
+        'min-height': 'var(--abyss-touch)',
       },
     );
     expect(
@@ -322,29 +322,31 @@ describe('PDF.js style build', () => {
         ".abyss-documents .abyss-reader-panel-searchbar > [role='searchbox']",
       ),
     ).toMatchObject({
-      'min-height': '2.75rem',
+      'min-height': 'var(--abyss-touch)',
     });
     expect(
       mobileDeclarations(touch, '.abyss-documents .abyss-reader-outline-chevron'),
     ).toMatchObject({
-      width: '18px',
-      'min-width': '18px',
+      width: '44px',
+      'min-width': '44px',
       height: '44px',
       'min-height': '44px',
     });
+    expect(touch.toString()).not.toContain('.abyss-reader-outline-chevron.is-interactive::after');
     expect(
-      mobileDeclarations(
-        touch,
-        '.abyss-documents .abyss-reader-outline-chevron.is-interactive::after',
-      ),
-    ).toMatchObject({
-      width: '44px',
-      height: '44px',
-      inset: '50% auto auto 50%',
-      transform: 'translate(-50%, -50%)',
-    });
+      topLevelDeclarations(root, '.abyss-documents .abyss-annotation-editor-actions'),
+    ).toMatchObject({ 'grid-column': '2', 'grid-row': '1' });
+    expect(
+      topLevelDeclarations(root, '.abyss-documents .abyss-annotation-editor-palette'),
+    ).toMatchObject({ 'grid-column': '1', 'flex-wrap': 'wrap' });
+    expect(
+      topLevelDeclarations(root, '.abyss-documents .abyss-annotation-editor-popover'),
+    ).toMatchObject({ 'grid-template-columns': 'minmax(0, 1fr) auto' });
+    expect(topLevelDeclarations(root, '.abyss-documents')['--abyss-touch']).toBe(
+      'max(44px, 2.75rem)',
+    );
     expect(mobileDeclarations(touch, ".abyss-documents [data-action='retry']")).toMatchObject({
-      'min-height': '2.75rem',
+      'min-height': 'var(--abyss-touch)',
     });
     expect(mobileDeclarations(touch, '.abyss-documents .abyss-annotation-card-edit')).toMatchObject(
       {
@@ -469,9 +471,9 @@ describe('PDF.js style build', () => {
     expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-reader-toolbar-button'),
     ).toMatchObject({
-      width: '2.75rem',
-      'min-width': '2.75rem',
-      'min-height': '2.75rem',
+      width: 'var(--abyss-touch)',
+      'min-width': 'var(--abyss-touch)',
+      'min-height': 'var(--abyss-touch)',
     });
     const split = '.abyss-documents .abyss-reader-split-control';
     expect(topLevelDeclarations(root, split)).toMatchObject({
@@ -491,14 +493,14 @@ describe('PDF.js style build', () => {
     expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-reader-toolbar'),
     ).toMatchObject({
-      '--abyss-reader-split-control-size': '44px',
-      '--abyss-reader-split-menu-width': '44px',
+      '--abyss-reader-split-control-size': 'var(--abyss-touch)',
+      '--abyss-reader-split-menu-width': 'var(--abyss-touch)',
     });
     const stacked = coarsePointer.nodes.find(
       (node) =>
         node.type === 'atrule' &&
         node.name === 'container' &&
-        node.params === 'abyss-reader (inline-size < 368px)',
+        node.params === 'abyss-reader (inline-size < 376px) or (inline-size < 23.5rem)',
     );
     expect(
       mobileDeclarations(stacked, ".abyss-documents [data-toolbar-zone='right']"),
@@ -560,9 +562,9 @@ describe('PDF.js style build', () => {
     expect(
       mobileDeclarations(touch, '.abyss-documents .abyss-reader-toolbar-button'),
     ).toMatchObject({
-      width: '2.75rem',
-      'min-width': '2.75rem',
-      'min-height': '2.75rem',
+      width: 'var(--abyss-touch)',
+      'min-width': 'var(--abyss-touch)',
+      'min-height': 'var(--abyss-touch)',
     });
   });
 

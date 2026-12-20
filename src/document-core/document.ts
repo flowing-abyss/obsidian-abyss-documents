@@ -1,6 +1,6 @@
 import type { TFile } from 'obsidian';
 import type { AnnotationEditor, AnnotationInteraction } from './annotation-interaction.js';
-import type { DocumentAnnotation } from './annotations.js';
+import type { AnnotationSink, DocumentAnnotation } from './annotations.js';
 import type { ReaderLayout, ReaderScale, ReadingAppearance } from './reading.js';
 
 export type DocumentCapability =
@@ -10,6 +10,7 @@ export type DocumentCapability =
   | 'reading-colors'
   | 'outline'
   | 'text-search'
+  | 'annotation-snapshots'
   | 'existing-annotations'
   | 'annotation-write'
   | 'ocr';
@@ -89,6 +90,7 @@ export interface SearchResultSet {
   readonly query: string;
   readonly hits: readonly SearchHit[];
   readonly complete: boolean;
+  readonly failed?: boolean;
 }
 
 export type ViewportEvent =
@@ -147,6 +149,7 @@ export interface DocumentSession {
   };
   readonly descriptor: DocumentDescriptor;
   readonly capabilities: ReadonlySet<DocumentCapability>;
+  listAnnotations?(signal: AbortSignal, sink: AnnotationSink): Promise<void>;
   getOutline?(): Promise<readonly OutlineItem[]>;
   createViewport(): Promise<DocumentViewport>;
   close(): Promise<void>;

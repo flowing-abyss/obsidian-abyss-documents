@@ -1,8 +1,8 @@
-import { isComposing } from '@ui-sdk/core';
+import { createTypeahead, isComposing, isRTL, isTypeaheadKey } from '@ui-sdk/core';
 import { setIcon } from 'obsidian';
 import type { DocumentLocation, OutlineItem } from '../document-core/document.js';
 import { ownerWindow } from './owner-dom.js';
-import { createPanelSearch, isolateTextEditing } from './text-editing-guard.js';
+import { bindPanelFilter, createPanelSearch } from './text-editing-guard.js';
 
 interface OutlineRow {
   readonly chevron: HTMLSpanElement;
@@ -27,6 +27,10 @@ interface Heading {
   readonly id: string;
   readonly page: number;
   readonly offset: number;
+}
+
+function skipOutlineKey(event: KeyboardEvent): boolean {
+  return isComposing(event) || event.altKey || event.ctrlKey || event.metaKey;
 }
 
 function readingOffset(location: DocumentLocation): number {
@@ -66,6 +70,7 @@ function firstHeadingAfter(headings: readonly Heading[], page: number, offset: n
 export class OutlinePanel {
   readonly root: HTMLElement;
 
+  private readonly typeahead = createTypeahead();
   private readonly searchInput: HTMLInputElement;
   private readonly status: HTMLElement;
   private readonly tree: HTMLUListElement;
@@ -105,6 +110,7 @@ export class OutlinePanel {
   }
 
   render(items: readonly OutlineItem[]): void {
+    this.typeahead.reset();
     this.items = items;
     this.headings = indexHeadings(items);
     this.query = '';
@@ -142,27 +148,11 @@ export class OutlinePanel {
     );
     input.className = 'abyss-reader-outline-search';
     input.dataset['outlineSearch'] = '';
-    input.addEventListener('input', () => {
+    bindPanelFilter(input, () => {
       this.query = this.foldText(input.value.trim());
       this.renderTree();
     });
-    input.addEventListener('keydown', (event) => {
-      this.onSearchKeyDown(event);
-    });
-    isolateTextEditing(input);
     return { input, root };
-  }
-
-  private onSearchKeyDown(event: KeyboardEvent): void {
-    if (event.key !== 'Escape' || isComposing(event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (this.searchInput.value.length > 0) {
-      this.searchInput.value = '';
-      this.query = '';
-      this.renderTree();
-    }
-    this.searchInput.focus();
   }
 
   private renderTree(): void {
@@ -366,24 +356,44 @@ export class OutlinePanel {
   }
 
   private onRowKeyDown(event: KeyboardEvent, row: HTMLLIElement, item: OutlineItem): void {
+    if (skipOutlineKey(event)) return;
     const index = this.rowIndex(row);
     if (event.key === 'Enter' && item.target !== null) {
       event.preventDefault();
       this.onNavigate(item.target);
       return;
     }
-    if (event.key === 'ArrowRight') {
+    const rtl = isRTL(row);
+    if (event.key === (rtl ? 'ArrowLeft' : 'ArrowRight')) {
       this.moveRight(event, index);
       return;
     }
-    if (event.key === 'ArrowLeft') {
+    if (event.key === (rtl ? 'ArrowRight' : 'ArrowLeft')) {
       this.moveLeft(event, index);
+      return;
+    }
+    if (isTypeaheadKey(event)) {
+      this.findHeading(event, index);
       return;
     }
     const target = this.linearTarget(event.key, index);
     if (target === undefined) return;
     event.preventDefault();
     this.setRovingIndex(target, true);
+  }
+
+  private findHeading(event: KeyboardEvent, index: number): void {
+    const visible = this.visibleRowIndexes();
+    const match = this.typeahead(
+      event.key,
+      visible.map((i) => this.rows[i]?.item.label ?? ''),
+      visible.indexOf(index),
+    );
+    const next = visible[match];
+    if (next !== undefined) {
+      event.preventDefault();
+      this.setRovingIndex(next, true);
+    }
   }
 
   private moveRight(event: KeyboardEvent, index: number): void {

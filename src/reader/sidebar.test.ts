@@ -385,3 +385,49 @@ it('uses the same mobile keyboard and labels in every panel and returns from tab
   sidebar.destroy();
   host.remove();
 });
+
+it.each(['outline', 'annotations'] as const)(
+  'clears %s with Escape before dismissing the sidebar',
+  (tab) => {
+    const sidebar = new ReaderSidebar(createDiv(), callbacks());
+    sidebar.open(tab);
+    const input = sidebar.root.querySelector<HTMLInputElement>(
+      '[role="tabpanel"]:not([hidden]) [role="searchbox"]',
+    );
+    if (input === null) throw new Error('Missing filter');
+    input.value = 'x';
+    input.dispatchEvent(new Event('input'));
+    const escape = (): boolean =>
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+      );
+    expect(escape()).toBe(false);
+    expect(input.value).toBe('');
+    expect(sidebar.isOpen).toBe(true);
+    expect(escape()).toBe(false);
+    expect(sidebar.isOpen).toBe(false);
+    sidebar.destroy();
+  },
+);
+
+it('dismisses only an overlay after an explicit result choice and keeps the query', () => {
+  const handlers = callbacks();
+  const sidebar = new ReaderSidebar(createDiv(), handlers, { mobile: true });
+  sidebar.open('search');
+  const panel = sidebar.searchPanel;
+  if (panel === undefined) throw new Error('Missing search');
+  panel.input.value = 'a';
+  panel.setResults({
+    complete: true,
+    query: 'a',
+    hits: [{ id: 'one', matchIndex: 0, pageIndex: 0, preview: 'a', previewMatches: [] }],
+  });
+  panel.root.querySelector<HTMLButtonElement>('[data-action="next-result"]')?.click();
+  expect(sidebar.isOpen).toBe(true);
+  panel.root.querySelector<HTMLButtonElement>('[data-search-result]')?.click();
+  expect(handlers.onSearchNavigate).toHaveBeenCalled();
+  expect(sidebar.isOpen).toBe(false);
+  sidebar.open('search');
+  expect(panel.input.value).toBe('a');
+  sidebar.destroy();
+});

@@ -341,6 +341,8 @@ export class AnnotationInteractionController {
       onUpdate: (update) => this.updateAnnotations(update),
       palette: this.palette,
       resolveAnchor: (target) => {
+        if (target.kind === 'annotation' && this.interaction.resolveAnnotationAnchor === undefined)
+          return selectionAnchor(selection);
         if (target.kind === 'annotation')
           return (
             this.interaction.resolveAnnotationAnchor?.(annotationIdentity(target.annotation)) ??
@@ -400,10 +402,15 @@ export class AnnotationInteractionController {
         onUpdate: (update) => this.updateAnnotations(update),
         palette: this.palette,
         position: focus.position,
-        resolveAnchor: (resolvedTarget) => {
-          const annotation = singleTargetAnnotation(resolvedTarget) ?? first;
-          return this.interaction.resolveAnnotationAnchor?.(annotationIdentity(annotation)) ?? null;
-        },
+        resolveAnchor:
+          this.interaction.resolveAnnotationAnchor === undefined
+            ? undefined
+            : (resolvedTarget) => {
+                const annotation = singleTargetAnnotation(resolvedTarget) ?? first;
+                return (
+                  this.interaction.resolveAnnotationAnchor?.(annotationIdentity(annotation)) ?? null
+                );
+              },
         target,
       };
       opened =

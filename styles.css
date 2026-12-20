@@ -6196,6 +6196,8 @@
   --abyss-control-radius: var(--radius-s);
   --abyss-space: var(--size-4-2);
   --abyss-control: 2rem;
+  --abyss-touch: max(44px, 2.75rem);
+  --abyss-indicator-x: 2px;
   --abyss-motion: var(--anim-duration-fast, 120ms) ease;
 }
 
@@ -6313,6 +6315,52 @@
   );
 }
 
+.abyss-documents .abyss-reader-panel-searchbar [role='searchbox']::placeholder,
+.abyss-documents .abyss-annotation-editor-comment::placeholder,
+.abyss-documents [data-annotation-color-search]::placeholder {
+  color: var(--text-normal);
+  opacity: 0.8;
+}
+
+.abyss-documents
+  .abyss-annotation-card-row.is-selected
+  :is(.abyss-annotation-card-header, .abyss-annotation-card-meaning, .abyss-annotation-card-quote),
+.abyss-documents .abyss-reader-search-result[aria-current='true'] .abyss-reader-search-page {
+  color: var(--text-normal);
+}
+
+.abyss-documents:is([dir='rtl'], [dir='rtl'] *) {
+  --abyss-indicator-x: -2px;
+}
+
+.abyss-documents:is([dir='rtl'], [dir='rtl'] *)
+  .abyss-reader-outline-treeitem[aria-expanded='false']
+  > .abyss-reader-outline-row-shell
+  .abyss-reader-outline-chevron {
+  transform: scaleX(-1);
+}
+
+@media (forced-colors: active) {
+  .abyss-documents .abyss-annotation-editor-swatch::before,
+  .abyss-documents .abyss-annotation-card-swatch {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
+
+  .abyss-documents .abyss-reader-toolbar [aria-pressed='true'],
+  .abyss-documents .abyss-reader-sidebar-tab[aria-selected='true'],
+  .abyss-documents
+    .abyss-reader-outline-treeitem[aria-current='location']
+    > .abyss-reader-outline-row-shell,
+  .abyss-documents .abyss-reader-search-result[aria-current='true'],
+  .abyss-documents .abyss-annotation-card-row.is-selected,
+  .abyss-documents .abyss-annotation-color-chip[aria-pressed='true'],
+  .abyss-documents .abyss-annotation-editor-swatch[aria-pressed='true'] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 .abyss-documents[data-abyss-document] {
   --no-tooltip: true;
   --abyss-reader-sidebar-width: 20rem;
@@ -6414,7 +6462,7 @@
 }
 
 .abyss-documents .abyss-reader-toolbar-page-field {
-  width: calc(3ch + var(--size-4-3));
+  width: calc(var(--abyss-page-digits, 3) * 1ch + var(--size-4-3));
   min-width: 0;
   height: var(--abyss-reader-toolbar-control-size);
   padding-inline: var(--size-4-1);
@@ -6533,40 +6581,16 @@
   vertical-align: -0.0625rem;
 }
 
-.abyss-documents .abyss-annotation-color {
-  width: 1rem;
-  min-width: 1rem;
-  min-height: 1rem;
-  padding: 0;
-  border: var(--abyss-divider);
-  border-radius: 50%;
-}
-
-.abyss-documents .abyss-annotation-color[aria-pressed='true'] {
-  outline: 2px solid var(--text-normal);
-  outline-offset: 2px;
-}
-
-.abyss-documents .abyss-annotation-read-only-reason {
-  max-width: 18rem;
-  color: var(--text-muted);
-  font-size: var(--abyss-caption);
-  line-height: var(--line-height-tight);
-}
-
-.abyss-documents .abyss-annotation-read-only-reason[hidden] {
-  display: none;
-}
-
 .abyss-documents .abyss-annotation-editor-popover {
   position: absolute;
   z-index: calc(var(--layer-modal) + 1);
   box-sizing: border-box;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   width: max-content;
   min-width: min(240px, calc(100% - 16px));
   max-width: min(304px, calc(100vw - 16px));
-  flex-direction: column;
+  align-items: start;
   gap: var(--size-4-1);
   overflow: auto;
   overscroll-behavior: contain;
@@ -6593,16 +6617,17 @@
 }
 
 .abyss-documents .abyss-annotation-editor-palette {
+  grid-column: 1;
+  grid-row: 1;
   min-width: 0;
-  padding-inline-end: 28px;
-  overflow-x: auto;
-  overscroll-behavior-inline: contain;
-  /* stylelint-disable-next-line plugin/no-unsupported-browser-features -- The adjacent ::-webkit-scrollbar rule covers Chromium before 121. */
-  scrollbar-width: none;
+  flex-wrap: wrap;
 }
 
-.abyss-documents .abyss-annotation-editor-palette::-webkit-scrollbar {
-  display: none;
+.abyss-documents .abyss-annotation-editor-metadata,
+.abyss-documents .abyss-annotation-editor-status,
+.abyss-documents .abyss-annotation-editor-readonly-metadata {
+  grid-column: 1 / -1;
+  min-width: 0;
 }
 
 .abyss-documents .abyss-annotation-editor-swatch {
@@ -6668,9 +6693,12 @@
 }
 
 .abyss-documents .abyss-annotation-editor-actions {
-  position: absolute;
-  inset-block-start: 8px;
-  inset-inline-end: 8px;
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.abyss-documents .abyss-annotation-editor-actions:empty {
+  display: none;
 }
 
 .abyss-documents .abyss-annotation-editor-delete {
@@ -6814,6 +6842,7 @@
 }
 
 .abyss-documents .abyss-reader-sidebar-tab[aria-selected='true'] {
+  box-shadow: inset 0 -2px 0 var(--text-accent);
   background: var(--abyss-selected);
   color: var(--text-normal);
 }
@@ -6889,7 +6918,8 @@
 
 .abyss-documents .abyss-reader-outline-tree [role='group'] {
   margin: 0;
-  padding: 0 0 0 13px;
+  padding: 0;
+  padding-inline-start: var(--size-4-3);
   border-inline-start: var(--nav-indentation-guide-width, var(--border-width)) solid
     var(--nav-indentation-guide-color, var(--background-modifier-border));
   list-style: none;
@@ -6920,7 +6950,7 @@
   padding: 0;
   border: 0;
   border-radius: var(--abyss-control-radius);
-  color: var(--text-faint);
+  color: var(--icon-color);
 }
 
 .abyss-documents .abyss-reader-outline-chevron.is-interactive:hover {
@@ -6967,7 +6997,7 @@
   > .abyss-reader-outline-row-shell {
   background: var(--nav-item-background-active, var(--abyss-hover));
   color: var(--nav-item-color-active, var(--text-normal));
-  box-shadow: inset 2px 0 0 var(--interactive-accent);
+  box-shadow: inset var(--abyss-indicator-x) 0 0 var(--text-accent);
   font-weight: var(--font-medium);
 }
 
@@ -7159,10 +7189,6 @@
   display: none;
 }
 
-.abyss-documents .abyss-annotations-retry {
-  flex: 0 0 auto;
-}
-
 .abyss-documents .abyss-annotations-list {
   display: flex;
   flex-direction: column;
@@ -7204,7 +7230,7 @@
 
 .abyss-documents .abyss-annotation-card-row.is-selected {
   background: var(--nav-item-background-active, var(--abyss-hover));
-  box-shadow: inset 2px 0 0 var(--interactive-accent);
+  box-shadow: inset var(--abyss-indicator-x) 0 0 var(--text-accent);
 }
 
 .abyss-documents .abyss-annotation-card:focus-visible {
@@ -7349,7 +7375,7 @@
 }
 
 .abyss-documents .abyss-reader-search-result[aria-current='true'] {
-  box-shadow: inset 2px 0 0 var(--interactive-accent);
+  box-shadow: inset var(--abyss-indicator-x) 0 0 var(--text-accent);
 }
 
 .abyss-documents .abyss-reader-toolbar-page-field:focus,
@@ -7360,8 +7386,8 @@
 .abyss-documents .abyss-reader-sidebar-close:focus-visible,
 .abyss-documents .abyss-reader-search-input:focus-visible,
 .abyss-documents .abyss-reader-search-result:focus-visible {
-  outline: var(--border-width) solid var(--interactive-accent);
-  outline-offset: var(--size-2-1);
+  outline: 2px solid var(--text-accent);
+  outline-offset: -2px;
 }
 
 .abyss-documents .abyss-reader-outline-treeitem:focus-visible > .abyss-reader-outline-row-shell {
@@ -7572,13 +7598,13 @@
 
 @media (pointer: coarse) {
   .abyss-documents .abyss-reader-toolbar {
-    --abyss-reader-toolbar-control-size: 2.75rem;
-    --abyss-reader-split-control-size: 44px;
-    --abyss-reader-split-menu-width: 44px;
+    --abyss-reader-toolbar-control-size: var(--abyss-touch);
+    --abyss-reader-split-control-size: var(--abyss-touch);
+    --abyss-reader-split-menu-width: var(--abyss-touch);
   }
 
-  /* Eight touch targets plus gaps and padding need 368px in a single row. */
-  @container abyss-reader (inline-size < 368px) {
+  /* Keep room for eight targets at both the minimum size and enlarged text. */
+  @container abyss-reader (inline-size < 376px) or (inline-size < 23.5rem) {
     .abyss-documents [data-toolbar-zone='right'] {
       grid-column: 1 / -1;
       justify-content: center;
@@ -7616,11 +7642,13 @@
   .abyss-documents .abyss-annotation-editor-palette {
     display: grid;
     align-self: start;
-    grid-template-columns: repeat(auto-fit, 44px);
+    grid-template-columns: repeat(auto-fit, var(--abyss-touch));
     width: 100%;
     gap: 6px;
-    padding-inline-end: 50px;
-    overflow-x: visible;
+  }
+
+  .abyss-documents .abyss-annotation-editor-swatch {
+    height: var(--abyss-touch);
   }
 
   .abyss-documents .abyss-annotation-editor-swatch::before {
@@ -7646,37 +7674,26 @@
   }
 
   .abyss-documents .abyss-reader-outline-chevron {
-    position: relative;
-    width: 18px;
-    min-width: 18px;
+    width: 44px;
+    min-width: 44px;
     height: 44px;
     min-height: 44px;
   }
 
-  .abyss-documents .abyss-reader-outline-chevron.is-interactive::after {
-    position: absolute;
-    inset: 50% auto auto 50%;
-    width: 44px;
-    height: 44px;
-    transform: translate(-50%, -50%);
-    content: '';
-  }
-
   .abyss-documents .abyss-reader-toolbar-button,
   .abyss-documents .abyss-annotation-tool,
-  .abyss-documents .abyss-annotation-color,
   .abyss-documents .abyss-annotation-editor-delete,
   .abyss-documents .abyss-annotation-editor-swatch,
   .abyss-documents .abyss-reader-sidebar-close,
   .abyss-documents .abyss-reader-search-button {
-    width: 2.75rem;
-    min-width: 2.75rem;
-    min-height: 2.75rem;
+    width: var(--abyss-touch);
+    min-width: var(--abyss-touch);
+    min-height: var(--abyss-touch);
   }
 
   .abyss-documents .abyss-annotation-color-chip {
-    min-width: 2.75rem;
-    min-height: 2.75rem;
+    min-width: var(--abyss-touch);
+    min-height: var(--abyss-touch);
   }
 
   .abyss-documents
@@ -7694,8 +7711,11 @@
   .abyss-documents .abyss-reader-toolbar-page-field,
   .abyss-documents .abyss-reader-sidebar-tab,
   .abyss-documents .abyss-reader-panel-searchbar > [role='searchbox'],
-  .abyss-documents [data-action='retry'] {
-    min-height: 2.75rem;
+  .abyss-documents [data-action='retry'],
+  .abyss-documents [data-action='retry-page'],
+  .abyss-documents[data-action='retry-save'],
+  .abyss-documents.abyss-reader-dialog .modal-button-container [data-action] {
+    min-height: var(--abyss-touch);
   }
 
   .abyss-documents .abyss-reader-panel-searchbar > [role='searchbox'],
@@ -7704,7 +7724,7 @@
   }
 
   .abyss-documents .abyss-reader-toolbar-page-field {
-    min-width: 2.75rem;
+    min-width: var(--abyss-touch);
   }
 }
 
