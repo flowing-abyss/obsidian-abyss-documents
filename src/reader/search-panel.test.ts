@@ -383,3 +383,27 @@ describe('SearchPanel', () => {
     expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(50);
   });
 });
+
+it('keeps focus in the search field and visits the first hit on Enter, ignoring IME', () => {
+  const handlers = callbacks();
+  const host = document.body.createDiv();
+  const panel = new SearchPanel(host, handlers);
+  enterQuery(panel, 'sample');
+  panel.setResults(results('sample', 3, true));
+  panel.input.focus();
+  const press = (init: KeyboardEventInit = {}): void => {
+    panel.input.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', ...init }),
+    );
+  };
+  press({ isComposing: true });
+  expect(handlers.onNavigate).not.toHaveBeenCalled();
+  press();
+  expect(handlers.onNavigate).toHaveBeenLastCalledWith(hit(0), 0, 'direct');
+  press();
+  expect(handlers.onNavigate).toHaveBeenLastCalledWith(hit(1), 1, 'next');
+  press({ shiftKey: true });
+  expect(handlers.onNavigate).toHaveBeenLastCalledWith(hit(0), 0, 'previous');
+  expect(document.activeElement).toBe(panel.input);
+  host.remove();
+});

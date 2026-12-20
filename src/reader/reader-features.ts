@@ -38,7 +38,7 @@ export function readerFeatures(
   const { capabilities } = session;
   const annotations = hasAnnotations(session);
   const tabs = availableTabs(session, viewport, annotations);
-  const writable = capabilities.has('annotation-write') && viewport.annotationEditor != null;
+  const writable = canEditAnnotations(session, viewport);
   return {
     tabs,
     pages: capabilities.has('page-navigation'),
@@ -75,4 +75,12 @@ function availableTabs(
 
 function hasAnnotations({ capabilities }: DocumentSession): boolean {
   return capabilities.has('existing-annotations') || capabilities.has('annotation-write');
+}
+
+function canEditAnnotations(session: DocumentSession, viewport: DocumentViewport): boolean {
+  return (
+    session.capabilities.has('annotation-write') &&
+    session.annotationCapabilities?.readOnlyReason == null &&
+    viewport.annotationEditor != null
+  );
 }

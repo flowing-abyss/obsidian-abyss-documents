@@ -49,6 +49,10 @@ describe('AnnotationToolbar', () => {
       color: '#ffd400',
     });
     toolbar.setTool('highlight');
+    expect(host.querySelectorAll('[data-active-split]')).toHaveLength(1);
+    expect(
+      host.querySelector('[data-active-split] [data-annotation-tool="highlight"]'),
+    ).not.toBeNull();
     expect(
       host.querySelector('[data-annotation-tool="highlight"]')?.getAttribute('aria-pressed'),
     ).toBe('true');

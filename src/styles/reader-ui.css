@@ -1,0 +1,116 @@
+.abyss-documents {
+  --abyss-surface: var(--background-primary);
+  --abyss-hover: var(--background-modifier-hover);
+  --abyss-selected: var(--nav-item-background-active, var(--abyss-hover));
+  --abyss-divider: var(--border-width) solid var(--background-modifier-border);
+  --abyss-label: var(--font-ui-small);
+  --abyss-caption: var(--font-ui-smaller);
+  --abyss-control-radius: var(--radius-s);
+  --abyss-space: var(--size-4-2);
+  --abyss-control: 2rem;
+  --abyss-motion: var(--anim-duration-fast, 120ms) ease;
+}
+
+.abyss-documents .abyss-reader-toolbar,
+.abyss-documents .abyss-reader-sidebar,
+.abyss-documents .abyss-annotation-editor-popover,
+.abyss-documents.abyss-reader-dialog {
+  font-family: var(--font-interface);
+  font-size: var(--abyss-label);
+  line-height: var(--line-height-tight);
+  color: var(--text-normal);
+}
+
+.abyss-documents[aria-busy='true'] .abyss-reader-toolbar {
+  visibility: hidden;
+}
+
+.abyss-documents .abyss-reader-toolbar[hidden],
+.abyss-documents .abyss-reader-toolbar [hidden] {
+  display: none;
+}
+
+.abyss-documents .abyss-reader-icon-button,
+.abyss-documents .abyss-reader-sidebar-tab,
+.abyss-documents .abyss-annotation-card-row,
+.abyss-documents .abyss-reader-search-result,
+.abyss-documents .abyss-reader-outline-row-shell,
+.abyss-documents .abyss-documents-settings-header {
+  transition:
+    background-color var(--abyss-motion),
+    color var(--abyss-motion);
+}
+
+.abyss-documents .abyss-reader-icon-button {
+  border-radius: var(--abyss-control-radius);
+  box-shadow: none;
+  color: var(--icon-color);
+  touch-action: manipulation;
+}
+
+.abyss-documents .abyss-reader-icon-button:disabled {
+  opacity: var(--icon-opacity-inactive, 0.45);
+}
+
+.abyss-documents .abyss-reader-icon-button[aria-expanded='true'],
+.abyss-documents .abyss-reader-icon-button[aria-pressed='true'] {
+  background: var(--abyss-selected);
+  color: var(--text-accent);
+}
+
+.abyss-documents .abyss-reader-icon-button:focus-visible,
+.abyss-documents .abyss-reader-panel-searchbar > [role='searchbox']:focus {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .abyss-documents .abyss-reader-sidebar-tab:hover,
+  .abyss-documents .abyss-reader-icon-button:enabled:hover {
+    background: var(--abyss-hover);
+    color: var(--text-normal);
+  }
+}
+
+.abyss-documents .abyss-reader-toolbar-page-field {
+  font-variant-numeric: tabular-nums;
+  background: var(--background-modifier-form-field);
+  box-shadow: none;
+}
+
+.abyss-documents .abyss-reader-outline-tree,
+.abyss-documents .abyss-reader-search-results,
+.abyss-documents .abyss-annotations-list {
+  overscroll-behavior: contain;
+  scroll-padding: var(--abyss-space);
+}
+
+.abyss-documents .abyss-annotation-editor-popover[data-presentation='sheet'] {
+  width: 100%;
+  min-width: 0;
+  padding-bottom: max(var(--abyss-space), env(safe-area-inset-bottom));
+  border-radius: var(--radius-l);
+  box-shadow: var(--shadow-l);
+}
+
+.abyss-documents.abyss-reader-dialog {
+  overflow-wrap: anywhere;
+}
+
+.abyss-documents.abyss-reader-dialog .abyss-reader-dialog-field {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--abyss-space);
+  padding-block: var(--abyss-space);
+}
+
+.abyss-documents.abyss-reader-dialog .abyss-reader-dialog-field > [aria-label] {
+  min-width: 0;
+  flex: 1 1 12rem;
+}
+
+.abyss-documents.abyss-reader-dialog .modal-button-container {
+  flex-wrap: wrap;
+  gap: var(--abyss-space);
+}

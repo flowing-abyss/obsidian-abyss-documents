@@ -6,6 +6,7 @@ import {
   type AnnotationPanelActivation,
   type AnnotationsPanelOptions,
 } from './annotations-panel.js';
+import { createIconButton } from './icon-button.js';
 import { OutlinePanel } from './outline-panel.js';
 import { ownerWindow } from './owner-dom.js';
 import { RovingButtons } from './roving-buttons.js';
@@ -37,6 +38,7 @@ export interface ReaderSidebarCallbacks {
 
 interface ReaderSidebarOptions {
   readonly mobile?: boolean;
+  readonly hasOpenOverlay?: () => boolean;
   readonly tabs?: readonly ReaderSidebarTab[];
 }
 
@@ -97,6 +99,18 @@ export class ReaderSidebar {
       this.selectTab(tab, false);
     });
     this.bindTabs();
+    this.focus.registerDomEvent(this.root, 'keydown', (event) => {
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        options.hasOpenOverlay?.() === true
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      this.close();
+    });
     this.activateTab(this.tabs[0]?.id ?? 'outline');
   }
 
@@ -126,6 +140,7 @@ export class ReaderSidebar {
     this.root.removeAttribute('aria-hidden');
     this.activateTab(tab);
     if (tab === 'search') this.searchPanel?.focus();
+    else this.tabButtons.get(tab)?.focus({ preventScroll: true });
   }
 
   close(): void {
@@ -143,7 +158,7 @@ export class ReaderSidebar {
     this.root.remove();
   }
 
-  private tabButton(tab: ReaderSidebarTab, label: string): HTMLButtonElement {
+  private tabButton({ id: tab, label, icon }: (typeof SIDEBAR_TABS)[number]): HTMLButtonElement {
     const button = ownerWindow(this.root).createEl('button');
     button.type = 'button';
     button.className = 'abyss-reader-sidebar-tab';
@@ -152,7 +167,13 @@ export class ReaderSidebar {
     button.setAttribute('role', 'tab');
     button.id = this.tabId(tab);
     button.setAttribute('aria-controls', this.panelId(tab));
-    button.textContent = label;
+    const glyph = button.createSpan({
+      cls: 'abyss-reader-tab-icon',
+      attr: { 'aria-hidden': 'true' },
+    });
+    setIcon(glyph, icon);
+    button.createSpan({ cls: 'abyss-reader-tab-label', text: label });
+    button.setAttribute('aria-label', label);
     this.tabButtons.set(tab, button);
     return button;
   }
@@ -165,17 +186,17 @@ export class ReaderSidebar {
     tabs.className = 'abyss-reader-sidebar-tabs';
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', 'Document sidebar');
-    for (const tab of this.tabs) tabs.append(this.tabButton(tab.id, tab.label));
-    const close = owner.createEl('button');
-    close.type = 'button';
-    close.className = 'clickable-icon abyss-reader-sidebar-close';
+    for (const tab of this.tabs) tabs.append(this.tabButton(tab));
+    header.append(tabs);
+    const close = createIconButton(header, {
+      label: 'Close document sidebar',
+      icon: 'x',
+      classes: ['abyss-reader-sidebar-close'],
+    });
     close.dataset['action'] = 'close-sidebar';
-    close.setAttribute('aria-label', 'Close document sidebar');
-    setIcon(close, 'x');
     close.addEventListener('click', () => {
       this.close();
     });
-    header.append(tabs, close);
     return header;
   }
 

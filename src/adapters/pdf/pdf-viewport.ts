@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
 import annotationImageData from 'pdfjs-dist/web/images/annotation-assets?data-url-map';
 import type {
+  AnnotationTargets,
   DocumentLocation,
   DocumentViewport,
   PdfPageRect,
@@ -287,6 +288,16 @@ function sameViewportAnnotation(
 }
 
 export class PdfDocumentViewport implements DocumentViewport {
+  readonly annotationTargets: AnnotationTargets = {
+    isSelectedEditor: (element) =>
+      element.closest(
+        '.annotationEditorLayer :is(.highlightEditor, .inkEditor, .freeTextEditor).selectedEditor',
+      ) !== null,
+    isInactiveLayer: (element) => element.matches('.annotationEditorLayer.disabled.nonEditing'),
+    isFocusSink: (element) =>
+      element.matches('.annotationEditorLayer, .annotationEditorLayer .selectedEditor'),
+  };
+
   readonly pageCount: number;
 
   private readonly events = new TypedEventSource<ViewportEvent>();
@@ -346,14 +357,11 @@ export class PdfDocumentViewport implements DocumentViewport {
     if (this.destroyPromise !== null) throw new DOMException('Destroyed', 'InvalidStateError');
     if (this.root !== null) throw new DOMException('Already mounted', 'InvalidStateError');
 
-    const root = createDiv();
-    root.className = 'pdfViewerContainer';
+    const root = host.createDiv({ cls: 'pdfViewerContainer' });
+    root.dataset['documentViewport'] = '';
     root.dataset['pinchCapable'] = 'true';
     root.tabIndex = 0;
-    const viewerElement = createDiv();
-    viewerElement.className = 'pdfViewer';
-    root.append(viewerElement);
-    host.append(root);
+    const viewerElement = root.createDiv({ cls: 'pdfViewer' });
     this.attachRoot(root, viewerElement);
 
     const eventBus = new this.pdfjsViewer.EventBus();

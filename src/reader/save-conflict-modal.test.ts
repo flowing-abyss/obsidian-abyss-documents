@@ -7,6 +7,7 @@ describe('SaveConflictModal', () => {
     const modal = new SaveConflictModal(App.createConfigured__().asOriginalType__(), 'Guide.pdf');
     document.body.append(modal.containerEl);
     modal.onOpen();
+    expect(modal.contentEl.matches('.abyss-documents.abyss-reader-dialog')).toBe(true);
     const buttons = Array.from(modal.contentEl.querySelectorAll<HTMLButtonElement>('button'));
 
     expect(buttons.map((button) => button.textContent)).toEqual([

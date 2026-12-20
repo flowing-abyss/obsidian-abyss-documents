@@ -1,5 +1,4 @@
 import {
-  Modal,
   Notice,
   TFile,
   normalizePath,
@@ -16,6 +15,7 @@ import type {
   DocumentAnnotation,
 } from './document-core/annotations.js';
 import { buildAnnotationTransfer, renderAnnotationMarkdown } from './reader/annotation-transfer.js';
+import { ChoiceModal } from './reader/choice-modal.js';
 import { ownerWindow } from './reader/owner-dom.js';
 
 export type AnnotationExportFormat = 'markdown' | 'json-v1';
@@ -126,10 +126,7 @@ export function proposedAnnotationExportPath(
   return `${folder}${source.basename}.annotations.${extension}`;
 }
 
-export class AnnotationExportModal extends Modal {
-  private choice: AnnotationExportChoice | null = null;
-  private resolveChoice: ((choice: AnnotationExportChoice | null) => void) | null = null;
-  private choicePromise: Promise<AnnotationExportChoice | null> | null = null;
+export class AnnotationExportModal extends ChoiceModal<AnnotationExportChoice | null> {
   private format: AnnotationExportFormat = 'markdown';
 
   constructor(
@@ -137,30 +134,15 @@ export class AnnotationExportModal extends Modal {
     private readonly vault: Pick<Vault, 'getAbstractFileByPath'>,
     private readonly source: TFile,
   ) {
-    super(app);
+    super(app, null);
   }
 
   override onOpen(): void {
-    this.renderForm();
-  }
-
-  override onClose(): void {
-    this.finish(this.choice);
-    this.contentEl.empty();
-  }
-
-  waitForChoice(): Promise<AnnotationExportChoice | null> {
-    this.choicePromise ??= new Promise((resolve) => {
-      this.resolveChoice = resolve;
-    });
-    return this.choicePromise;
-  }
-
-  private renderForm(): void {
     this.setTitle('Export annotations');
     this.contentEl.empty();
     const owner = ownerWindow(this.contentEl);
     const formatLabel = owner.createEl('label');
+    formatLabel.className = 'abyss-reader-dialog-field';
     formatLabel.textContent = 'Format';
     const format = owner.createEl('select');
     format.setAttribute('aria-label', 'Export format');
@@ -173,6 +155,7 @@ export class AnnotationExportModal extends Modal {
     format.append(markdownOption, jsonOption);
     format.value = this.format;
     const pathLabel = owner.createEl('label');
+    pathLabel.className = 'abyss-reader-dialog-field';
     pathLabel.textContent = 'Vault destination';
     const path = owner.createEl('input');
     path.type = 'text';
@@ -182,15 +165,9 @@ export class AnnotationExportModal extends Modal {
       this.format = format.value === 'json-v1' ? 'json-v1' : 'markdown';
       path.value = proposedAnnotationExportPath(this.source, this.format);
     });
-    const actions = owner.createDiv();
-    actions.className = 'modal-button-container';
-    actions.append(
+    const actions = this.actions(
       this.button('Export', 'export', () => {
         this.confirm(path.value);
-      }),
-      this.button('Cancel', 'cancel', () => {
-        this.finish(null);
-        this.close();
       }),
     );
     formatLabel.append(format);
@@ -231,28 +208,13 @@ export class AnnotationExportModal extends Modal {
   }
 
   private renderOverwriteConfirmation(destination: string): void {
-    this.contentEl.empty();
-    const owner = ownerWindow(this.contentEl);
-    const warning = owner.createEl('p');
-    warning.textContent = `${destination} already exists. Replace it?`;
-    const actions = owner.createDiv();
-    actions.className = 'modal-button-container';
-    actions.append(
-      this.button(
-        'Overwrite',
-        'confirm-overwrite',
-        () => {
-          this.complete({ format: this.format, destination, overwrite: true });
-        },
-        true,
-      ),
-      this.button('Cancel', 'cancel', () => {
-        this.finish(null);
-        this.close();
-      }),
-    );
-    this.contentEl.append(warning, actions);
-    actions.querySelector<HTMLButtonElement>('[data-action="cancel"]')?.focus();
+    this.warning(`${destination} already exists. Replace it?`, [
+      {
+        label: 'Overwrite',
+        action: 'confirm-overwrite',
+        value: { format: this.format, destination, overwrite: true },
+      },
+    ]);
   }
 
   private renderInlineError(message: string): void {
@@ -261,32 +223,6 @@ export class AnnotationExportModal extends Modal {
     alert.setAttribute('role', 'alert');
     alert.textContent = message;
     this.contentEl.prepend(alert);
-  }
-
-  private button(
-    label: string,
-    action: string,
-    callback: () => void,
-    warning = false,
-  ): HTMLButtonElement {
-    const button = ownerWindow(this.contentEl).createEl('button');
-    button.type = 'button';
-    button.textContent = label;
-    button.dataset['action'] = action;
-    if (warning) button.classList.add('mod-warning');
-    button.addEventListener('click', callback);
-    return button;
-  }
-
-  private complete(choice: AnnotationExportChoice): void {
-    this.choice = choice;
-    this.finish(choice);
-    this.close();
-  }
-
-  private finish(choice: AnnotationExportChoice | null): void {
-    this.resolveChoice?.(choice);
-    this.resolveChoice = null;
   }
 }
 

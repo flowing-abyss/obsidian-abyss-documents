@@ -17,6 +17,7 @@ const PDFJS_STATIC_ROOT_METRICS = new Map([
   ['--outline-width', '2px'],
 ]);
 const PDFJS_STYLES_PATH = 'node_modules/pdfjs-dist/web/pdf_viewer.css';
+const READER_UI_PATH = 'src/styles/reader-ui.css';
 const READER_STYLES_PATH = 'src/styles/reader.css';
 const SETTINGS_STYLES_PATH = 'src/styles/settings.css';
 const OUTPUT_PATH = 'styles.css';
@@ -48,7 +49,7 @@ export function assertScopedSelectors(css) {
         assertStaticRootMetrics(rule);
         continue;
       }
-      if (!selector.trimStart().startsWith(SCOPE_SELECTOR)) {
+      if (!/^\.abyss-documents(?=$|[\s.:[>])/u.test(selector.trimStart())) {
         throw rule.error(`Unscoped selector: ${selector}`);
       }
     }
@@ -79,15 +80,16 @@ export function assertNoRelativeUrls(css) {
 }
 
 export async function buildStyles(check = false) {
-  const [pdfjsStyles, readerStyles, settingsStyles] = await Promise.all([
+  const [pdfjsStyles, readerUI, readerStyles, settingsStyles] = await Promise.all([
     readFile(PDFJS_STYLES_PATH, 'utf8'),
+    readFile(READER_UI_PATH, 'utf8'),
     readFile(READER_STYLES_PATH, 'utf8'),
     readFile(SETTINGS_STYLES_PATH, 'utf8'),
   ]);
   const prefixed = await prefixPdfStyles(pdfjsStyles);
   const prettierConfig = (await resolveConfig(OUTPUT_PATH)) ?? {};
   const output = await format(
-    `${GENERATED_HEADER}${prefixed.trimEnd()}\n\n${readerStyles.trim()}\n\n${settingsStyles.trim()}\n`,
+    `${GENERATED_HEADER}${prefixed.trimEnd()}\n\n${readerUI.trim()}\n\n${readerStyles.trim()}\n\n${settingsStyles.trim()}\n`,
     {
       ...prettierConfig,
       filepath: OUTPUT_PATH,

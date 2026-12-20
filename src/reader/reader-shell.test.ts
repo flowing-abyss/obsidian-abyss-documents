@@ -1180,3 +1180,25 @@ describe('ReaderShell', () => {
     shell.destroy();
   });
 });
+
+it('dismisses annotation details before the sidebar when Escape starts on a card', () => {
+  const host = document.body.createDiv();
+  const shell = new ReaderShell(host);
+  const item = annotation('details');
+  const sidebar = openAnnotationSidebar(shell, [item]);
+  const card = sidebar.root.querySelector<HTMLButtonElement>('.abyss-annotation-card');
+  if (card === null) throw new Error('Missing annotation card');
+  card.focus();
+  shell.openAnnotationEditor(annotationEditorRequest(item));
+  card.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+  );
+  expect(shell.annotationEditorOpen).toBe(false);
+  expect(sidebar.isOpen).toBe(true);
+  card.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+  );
+  expect(sidebar.isOpen).toBe(false);
+  shell.destroy();
+  host.remove();
+});

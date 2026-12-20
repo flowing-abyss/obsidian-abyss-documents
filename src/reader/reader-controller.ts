@@ -578,6 +578,7 @@ export class ReaderController {
       { sourcePath: file.path },
     );
     this.shell = shell;
+    shell.root.setAttribute('aria-busy', 'true');
     let session: DocumentSession | null = null;
     let viewport: DocumentViewport | null = null;
     let unsubscribeViewport: (() => void) | null = null;
@@ -589,6 +590,7 @@ export class ReaderController {
       await viewport.mount(shell.documentHost);
       this.throwIfCancelled(file, signal);
       unsubscribeViewport = this.activate(session, viewport, shell);
+      shell.root.removeAttribute('aria-busy');
       this.currentFile = file;
       this.currentHost = host;
       delete host.dataset['saveConflict'];
@@ -652,7 +654,7 @@ export class ReaderController {
       viewport,
       this.services.annotationExporter !== undefined && hasAnnotationListing(session),
     );
-    shell.toolbar.setFeatures(features);
+    shell.configureSurface(features, viewport.annotationTargets);
     this.configureReading(session, viewport, shell, features);
     const unsubscribeViewport = viewport.onEvent((event) => {
       this.handleViewportEvent(viewport, shell, event);
@@ -672,7 +674,7 @@ export class ReaderController {
     this.viewport = viewport;
     this.unsubscribeViewport = unsubscribeViewport;
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
-    this.activateNativeSave(session);
+    if (session.annotationCapabilities?.readOnlyReason == null) this.activateNativeSave(session);
     return unsubscribeViewport;
   }
 
@@ -783,6 +785,7 @@ export class ReaderController {
   ): AnnotationInteractionControllerOptions {
     return {
       color: this.annotationToolColors.highlight,
+      isFocusSink: viewport.annotationTargets?.isFocusSink,
       onColorChange: (color) => {
         this.annotationToolColors.highlight = color;
       },

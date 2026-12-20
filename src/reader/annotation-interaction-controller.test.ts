@@ -1461,7 +1461,7 @@ describe('AnnotationInteractionController', () => {
 
   it('restores the latest focusable click-away target after native neutralization steals focus', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = 0;
     const search = reader.createEl('input', { type: 'search' });
     const replacement = reader.createEl('button');
@@ -1496,7 +1496,7 @@ describe('AnnotationInteractionController', () => {
 
   it('restores the clicked search input when native neutralization leaves focus in the viewer', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = 0;
     const search = reader.createEl('input', { type: 'search' });
     const neutralization = deferred<void>();
@@ -1528,7 +1528,7 @@ describe('AnnotationInteractionController', () => {
 
   it('guards the clicked input from a viewer focus task queued after neutralization settles', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = 0;
     const search = reader.createEl('input', { type: 'search' });
     const test = fixture();
@@ -1559,12 +1559,12 @@ describe('AnnotationInteractionController', () => {
 
   it('guards the clicked input from a selected PDF.js editor focus task', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     const layer = viewer.createDiv({ cls: 'annotationEditorLayer' });
     const nativeEditor = layer.createDiv({ cls: 'highlightEditor selectedEditor' });
     nativeEditor.tabIndex = 0;
     const search = reader.createEl('input', { type: 'search' });
-    const test = fixture();
+    const test = fixture('neutral', { isFocusSink: (element) => element === nativeEditor });
     test.emitAnnotationFocus({
       annotations: [nativeAnnotation('Late editor focus')],
       editable: true,
@@ -1594,7 +1594,7 @@ describe('AnnotationInteractionController', () => {
 
   it('prefers the current custom tabindex focus over the close-context target', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = 0;
     const search = reader.createEl('input', { type: 'search' });
     const customControl = reader.createDiv();
@@ -1627,7 +1627,7 @@ describe('AnnotationInteractionController', () => {
 
   it('tracks a newer custom tabindex control while native neutralization is pending', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = 0;
     const search = reader.createEl('input', { type: 'search' });
     const customControl = reader.createDiv();
@@ -1661,7 +1661,7 @@ describe('AnnotationInteractionController', () => {
 
   it('stops a pending focus guard when the controller is destroyed', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = 0;
     const search = reader.createEl('input', { type: 'search' });
     const neutralization = deferred<void>();
@@ -1699,7 +1699,7 @@ describe('AnnotationInteractionController', () => {
 
   it('does not install a user-focus guard for the viewer focus sink', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = 0;
     const test = fixture();
     test.emitAnnotationFocus({
@@ -1722,7 +1722,7 @@ describe('AnnotationInteractionController', () => {
 
   it('prevents a superseded neutralization from restoring its stale target', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = reader.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = 0;
     const staleTarget = reader.createEl('input', { type: 'search' });
     const currentTarget = reader.createDiv();

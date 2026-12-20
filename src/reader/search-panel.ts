@@ -1,7 +1,8 @@
-import { setIcon } from 'obsidian';
+import { isComposing } from '@ui-sdk/core';
 import type { SearchHit, SearchResultSet } from '../document-core/document.js';
+import { createIconButton } from './icon-button.js';
 import { ownerWindow } from './owner-dom.js';
-import { configureTextSearchInput, isolateTextEditing } from './text-editing-guard.js';
+import { createPanelSearch, isolateTextEditing } from './text-editing-guard.js';
 
 export type SearchNavigationKind = 'direct' | 'next' | 'previous';
 
@@ -24,6 +25,7 @@ export class SearchPanel {
   private results: SearchResultSet = { query: '', hits: [], complete: true };
   private windowStart = 0;
   private selectedIndex = -1;
+  private visited = false;
   private readonly visibleHits = new Map<number, { hit: SearchHit; item: HTMLLIElement }>();
 
   constructor(
@@ -57,11 +59,19 @@ export class SearchPanel {
     this.input.addEventListener('input', () => {
       this.results = { query: this.input.value.trim(), hits: [], complete: false };
       this.selectedIndex = -1;
+      this.visited = false;
       this.windowStart = 0;
       this.render();
       this.callbacks.onQuery(this.input.value);
     });
     this.input.addEventListener('keydown', (event) => {
+      if (isComposing(event)) return;
+      if (event.key === 'Enter' && this.results.hits.length > 0) {
+        event.preventDefault();
+        if (!event.shiftKey && !this.visited) this.select(this.selectedIndex, 'direct', true);
+        else this.moveSelection(event.shiftKey ? 'previous' : 'next', true);
+        return;
+      }
       this.handleEscape(event);
     });
     isolateTextEditing(this.input);
@@ -84,6 +94,7 @@ export class SearchPanel {
       this.input.value = '';
       this.results = { query: '', hits: [], complete: true };
       this.selectedIndex = -1;
+      this.visited = false;
       this.windowStart = 0;
       this.render();
       this.callbacks.onQuery('');
@@ -237,23 +248,27 @@ export class SearchPanel {
     return merged;
   }
 
-  private moveSelection(direction: 'next' | 'previous'): void {
+  private moveSelection(direction: 'next' | 'previous', keepInput = false): void {
     if (this.results.hits.length === 0) return;
     const offset = direction === 'next' ? 1 : -1;
     const current = this.selectedIndex < 0 ? 0 : this.selectedIndex;
     const index = (current + offset + this.results.hits.length) % this.results.hits.length;
-    this.select(index, direction);
+    this.select(index, direction, keepInput);
   }
 
-  private select(index: number, kind: SearchNavigationKind): void {
+  private select(index: number, kind: SearchNavigationKind, keepInput = false): void {
     const hit = this.results.hits[index];
     if (hit === undefined) return;
+    this.visited = true;
     this.selectedIndex = index;
     this.windowStart = this.windowStartFor(index, this.results.hits.length);
     this.render();
-    Array.from(this.list.querySelectorAll<HTMLElement>('[data-search-result]'))
-      .find((element) => element.dataset['searchResult'] === hit.id)
-      ?.focus();
+    const target = Array.from(this.list.querySelectorAll<HTMLElement>('[data-search-result]')).find(
+      (element) => element.dataset['searchResult'] === hit.id,
+    );
+    if (!keepInput) target?.focus();
+    else if (typeof target?.scrollIntoView === 'function')
+      target.scrollIntoView({ block: 'nearest' });
     this.callbacks.onNavigate(hit, index, kind);
   }
 
@@ -284,36 +299,29 @@ export class SearchPanel {
     return item;
   }
 
-  private iconButton(label: string, icon: 'chevron-down' | 'chevron-up'): HTMLButtonElement {
-    const button = ownerWindow(this.root).createEl('button');
-    button.type = 'button';
-    button.className = 'clickable-icon abyss-reader-search-button';
-    button.setAttribute('aria-label', label);
-    setIcon(button, icon);
-    return button;
-  }
-
   private createControls(): {
     readonly root: HTMLElement;
     readonly input: HTMLInputElement;
     readonly previous: HTMLButtonElement;
     readonly next: HTMLButtonElement;
   } {
-    const owner = ownerWindow(this.root);
-    const root = owner.createDiv();
-    root.className = 'abyss-reader-panel-searchbar abyss-reader-search-controls';
-    const input = owner.createEl('input');
-    configureTextSearchInput(input);
+    const { root, input } = createPanelSearch(
+      this.root,
+      'abyss-reader-search-controls',
+      'Search document',
+    );
     input.className = 'abyss-reader-search-input';
-    input.placeholder = 'Search document';
-    input.setAttribute('aria-label', 'Search document');
     input.dataset['searchInput'] = '';
     input.dataset['documentSearch'] = '';
-    const previous = this.iconButton('Previous result', 'chevron-up');
+    const classes = ['abyss-reader-search-button'];
+    const previous = createIconButton(root, {
+      label: 'Previous result',
+      icon: 'chevron-up',
+      classes,
+    });
     previous.dataset['action'] = 'previous-result';
-    const next = this.iconButton('Next result', 'chevron-down');
+    const next = createIconButton(root, { label: 'Next result', icon: 'chevron-down', classes });
     next.dataset['action'] = 'next-result';
-    root.append(input, previous, next);
     return { input, next, previous, root };
   }
 }

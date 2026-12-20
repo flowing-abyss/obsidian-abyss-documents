@@ -4648,3 +4648,19 @@ describe('PdfDocumentViewport contextual close snapshot ownership', () => {
     }
   });
 });
+
+it('identifies the scrolling surface and native annotation targets for the shared reader', async () => {
+  const { host, viewport } = await mountedViewport();
+  const scroller = host.querySelector<HTMLElement>('[data-document-viewport]');
+  expect(scroller).toBe(host.querySelector('.pdfViewerContainer'));
+  if (scroller === null) throw new Error('No viewport');
+  const layer = scroller.createDiv({ cls: 'annotationEditorLayer disabled nonEditing' });
+  const editor = layer.createDiv({ cls: 'highlightEditor selectedEditor' });
+  const nested = editor.createSpan();
+  expect(viewport.annotationTargets.isSelectedEditor(nested)).toBe(true);
+  expect(viewport.annotationTargets.isSelectedEditor(layer)).toBe(false);
+  expect(viewport.annotationTargets.isInactiveLayer(layer)).toBe(true);
+  expect(viewport.annotationTargets.isFocusSink(editor)).toBe(true);
+  expect(viewport.annotationTargets.isFocusSink(nested)).toBe(false);
+  await viewport.destroy();
+});

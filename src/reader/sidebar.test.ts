@@ -201,6 +201,7 @@ describe('ReaderSidebar', () => {
       }
     ).KeyboardEvent;
 
+    expect(document.activeElement).toBe(tabs[0]);
     expect(sidebar.tabLabels).toEqual(['Outline', 'Annotations', 'Search']);
     expect(tabs.map((tab) => tab.textContent)).toEqual(['Outline', 'Annotations', 'Search']);
     tabs[0]?.dispatchEvent(new OwnerKeyboardEvent('keydown', { key: 'End' }));
@@ -355,5 +356,24 @@ it('respects direction, browser shortcuts and teardown in the tab strip', () => 
   first.click();
   first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
   expect(handlers.onTabChange).toHaveBeenCalledOnce();
+  host.remove();
+});
+
+it('uses the same mobile keyboard and labels in every panel and returns from tabs with Escape', () => {
+  const host = document.body.createDiv();
+  const sidebar = new ReaderSidebar(host, callbacks());
+  sidebar.open('outline');
+  const inputs = sidebar.root.querySelectorAll('[role="searchbox"]');
+  expect(inputs).toHaveLength(4);
+  for (const input of inputs) {
+    expect(input.getAttribute('enterkeyhint')).toBe('search');
+    expect(input.getAttribute('aria-label')).toBeTruthy();
+    expect(input.getAttribute('autocapitalize')).toBe('none');
+  }
+  sidebar.root
+    .querySelector('[role="tab"]')
+    ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  expect(sidebar.isOpen).toBe(false);
+  sidebar.destroy();
   host.remove();
 });

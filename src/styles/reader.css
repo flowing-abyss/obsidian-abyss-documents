@@ -1,4 +1,4 @@
-.abyss-documents {
+.abyss-documents[data-abyss-document] {
   --no-tooltip: true;
   --abyss-reader-sidebar-width: 20rem;
 
@@ -43,8 +43,8 @@
 }
 
 .abyss-documents .abyss-reader-toolbar {
-  --abyss-reader-toolbar-control-size: 2rem;
-  --abyss-reader-split-control-size: 2rem;
+  --abyss-reader-toolbar-control-size: var(--abyss-control);
+  --abyss-reader-split-control-size: var(--abyss-control);
   --abyss-reader-split-menu-width: 24px;
 
   display: grid;
@@ -55,8 +55,8 @@
   grid-template-columns: minmax(max-content, 1fr) max-content minmax(max-content, 1fr);
   gap: var(--size-2-1);
   padding: var(--size-2-1) var(--size-4-1);
-  border-bottom: var(--border-width) solid var(--background-modifier-border);
-  background: var(--background-primary);
+  border-bottom: var(--abyss-divider);
+  background: var(--abyss-surface);
   overflow-x: hidden;
 }
 
@@ -169,7 +169,7 @@
   min-width: var(--abyss-reader-split-control-size);
   min-height: var(--abyss-reader-split-control-size);
   height: var(--abyss-reader-split-control-size);
-  border-radius: var(--radius-s) 0 0 var(--radius-s);
+  border-radius: var(--abyss-control-radius) 0 0 var(--abyss-control-radius);
 }
 
 .abyss-documents .abyss-reader-split-control .abyss-reader-split-menu {
@@ -178,7 +178,7 @@
   min-height: var(--abyss-reader-split-control-size);
   height: var(--abyss-reader-split-control-size);
   padding-inline: 0;
-  border-radius: 0 var(--radius-s) var(--radius-s) 0;
+  border-radius: 0 var(--abyss-control-radius) var(--abyss-control-radius) 0;
 }
 
 .abyss-documents .abyss-reader-split-menu :where(.svg-icon) {
@@ -187,7 +187,7 @@
 }
 
 .abyss-documents .abyss-annotation-tool[aria-pressed='true'] {
-  background: var(--background-modifier-hover);
+  background: var(--abyss-hover);
   color: var(--text-accent);
 }
 
@@ -207,12 +207,12 @@
   box-shadow: 0 0 0 var(--border-width) var(--background-modifier-border);
 }
 
-.abyss-documents-menu-color {
+.abyss-documents.abyss-documents-menu-color {
   display: inline-block;
   width: 0.75rem;
   height: 0.75rem;
   margin-inline-end: var(--size-4-2);
-  border: var(--border-width) solid var(--background-modifier-border);
+  border: var(--abyss-divider);
   border-radius: 50%;
   background: var(--abyss-documents-menu-color);
   vertical-align: -0.0625rem;
@@ -223,7 +223,7 @@
   min-width: 1rem;
   min-height: 1rem;
   padding: 0;
-  border: var(--border-width) solid var(--background-modifier-border);
+  border: var(--abyss-divider);
   border-radius: 50%;
 }
 
@@ -235,7 +235,7 @@
 .abyss-documents .abyss-annotation-read-only-reason {
   max-width: 18rem;
   color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
+  font-size: var(--abyss-caption);
   line-height: var(--line-height-tight);
 }
 
@@ -249,14 +249,14 @@
   box-sizing: border-box;
   display: flex;
   width: max-content;
-  min-width: min(240px, calc(100vw - 16px));
+  min-width: min(240px, calc(100% - 16px));
   max-width: min(304px, calc(100vw - 16px));
   flex-direction: column;
-  gap: 4px;
+  gap: var(--size-4-1);
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 8px;
-  border: var(--border-width) solid var(--background-modifier-border);
+  padding: var(--abyss-space);
+  border: var(--abyss-divider);
   border-radius: var(--radius-m);
   background: var(--background-primary);
   box-shadow: var(--shadow-s);
@@ -298,19 +298,19 @@
   place-items: center;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: var(--abyss-control-radius);
   background: transparent;
   box-shadow: none;
 }
 
 .abyss-documents .abyss-annotation-editor-swatch:hover {
-  background: var(--background-modifier-hover);
+  background: var(--abyss-hover);
 }
 
 .abyss-documents .abyss-annotation-editor-swatch::before {
   width: 19px;
   height: 19px;
-  border: var(--border-width) solid var(--background-modifier-border);
+  border: var(--abyss-divider);
   border-radius: 50%;
   background: var(--abyss-annotation-swatch-color);
   content: '';
@@ -343,7 +343,7 @@
   overflow-y: auto;
   resize: none;
   font-family: var(--font-interface);
-  font-size: var(--font-ui-small);
+  font-size: var(--abyss-label);
   field-sizing: content;
 }
 
@@ -377,7 +377,7 @@
 
 .abyss-documents .abyss-annotation-editor-status {
   color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
+  font-size: var(--abyss-caption);
 }
 
 .abyss-documents .abyss-annotation-editor-readonly-metadata {
@@ -397,6 +397,7 @@
 }
 
 .abyss-documents .abyss-reader-sidebar {
+  container: abyss-sidebar / inline-size;
   position: relative;
   box-sizing: border-box;
   display: flex;
@@ -406,7 +407,7 @@
   min-height: 0;
   flex: 0 0 auto;
   flex-direction: column;
-  border-inline-end: var(--border-width) solid var(--background-modifier-border);
+  border-inline-end: var(--abyss-divider);
   background: var(--background-primary);
 }
 
@@ -418,7 +419,7 @@
   width: min(var(--abyss-reader-sidebar-width), 90%);
   max-width: 90%;
   padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
-  padding-inline-start: env(safe-area-inset-left);
+  padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
 }
 
 .abyss-documents .abyss-reader-sidebar[hidden],
@@ -436,21 +437,59 @@
   min-height: var(--input-height);
   justify-content: space-between;
   gap: var(--size-4-1);
-  padding: var(--size-2-1) var(--size-4-2);
-  border-bottom: var(--border-width) solid var(--background-modifier-border);
+  padding: var(--size-4-1) var(--abyss-space);
+  border-bottom: var(--abyss-divider);
 }
 
 .abyss-documents .abyss-reader-sidebar-tabs {
+  flex: 1;
+  min-width: 0;
   gap: var(--size-2-1);
 }
 
 .abyss-documents .abyss-reader-sidebar-tab {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: var(--size-4-1);
+  min-width: 0;
   min-height: var(--input-height);
-  padding: var(--size-2-1) var(--size-4-2);
+  padding: var(--size-2-1) var(--size-4-1);
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: var(--abyss-control-radius);
+  box-shadow: none;
   background: transparent;
   color: var(--text-muted);
+  font-size: var(--abyss-label);
+  font-weight: var(--font-medium);
+}
+
+.abyss-documents .abyss-reader-tab-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.abyss-documents .abyss-reader-tab-icon {
+  display: none;
+  align-items: center;
+}
+
+@container abyss-sidebar (inline-size < 294px) {
+  .abyss-documents .abyss-reader-tab-icon {
+    display: flex;
+  }
+
+  .abyss-documents .abyss-reader-tab-label {
+    display: none;
+  }
+}
+
+@container abyss-sidebar (inline-size >= 364px) {
+  .abyss-documents .abyss-reader-tab-icon {
+    display: flex;
+  }
 }
 
 .abyss-documents .abyss-reader-sidebar-close,
@@ -460,7 +499,7 @@
 }
 
 .abyss-documents .abyss-reader-sidebar-tab[aria-selected='true'] {
-  background: var(--background-modifier-hover);
+  background: var(--abyss-selected);
   color: var(--text-normal);
 }
 
@@ -549,7 +588,7 @@
   align-items: center;
   gap: 0;
   padding-inline: 0 var(--size-2-2);
-  border-radius: var(--nav-item-radius, var(--radius-s));
+  border-radius: var(--nav-item-radius, var(--abyss-control-radius));
   background: transparent;
   color: var(--nav-item-color, var(--text-normal));
   text-align: start;
@@ -565,12 +604,12 @@
   justify-content: center;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: var(--abyss-control-radius);
   color: var(--text-faint);
 }
 
 .abyss-documents .abyss-reader-outline-chevron.is-interactive:hover {
-  background: var(--nav-item-background-hover, var(--background-modifier-hover));
+  background: var(--nav-item-background-hover, var(--abyss-hover));
   color: var(--nav-item-color-hover, var(--text-muted));
 }
 
@@ -592,26 +631,26 @@
   text-align: start;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: var(--nav-item-size, var(--font-ui-small));
+  font-size: var(--nav-item-size, var(--abyss-label));
   line-height: var(--line-height-tight);
 }
 
 .abyss-documents .abyss-reader-outline-match {
   border-radius: 2px;
-  background: var(--text-highlight-bg, var(--background-modifier-hover));
+  background: var(--text-highlight-bg, var(--abyss-hover));
   color: inherit;
 }
 
 .abyss-documents .abyss-reader-outline-treeitem:hover > .abyss-reader-outline-row-shell,
 .abyss-documents .abyss-reader-outline-treeitem:focus-visible > .abyss-reader-outline-row-shell {
-  background: var(--nav-item-background-hover, var(--background-modifier-hover));
+  background: var(--nav-item-background-hover, var(--abyss-hover));
   color: var(--nav-item-color-hover, var(--text-normal));
 }
 
 .abyss-documents
   .abyss-reader-outline-treeitem[aria-current='location']
   > .abyss-reader-outline-row-shell {
-  background: var(--nav-item-background-active, var(--background-modifier-hover));
+  background: var(--nav-item-background-active, var(--abyss-hover));
   color: var(--nav-item-color-active, var(--text-normal));
   box-shadow: inset 2px 0 0 var(--interactive-accent);
   font-weight: var(--font-medium);
@@ -632,7 +671,7 @@
   flex: 0 0 auto;
   padding-inline: var(--size-4-2);
   color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
+  font-size: var(--abyss-caption);
 }
 
 .abyss-documents .abyss-reader-search-results {
@@ -672,9 +711,9 @@
 .abyss-documents .abyss-annotations-context-status {
   margin: var(--size-4-2) var(--size-4-2) 0;
   padding: var(--size-2-2) var(--size-4-2);
-  border-radius: var(--radius-s);
-  background: var(--background-modifier-hover);
-  font-size: var(--font-ui-smaller);
+  border-radius: var(--abyss-control-radius);
+  background: var(--abyss-hover);
+  font-size: var(--abyss-caption);
 }
 
 .abyss-documents .abyss-annotation-controls {
@@ -689,7 +728,7 @@
   align-items: center;
   gap: var(--size-2-2);
   padding: var(--size-2-1) var(--size-4-2);
-  border-top: var(--border-width) solid var(--background-modifier-border);
+  border-top: var(--abyss-divider);
   background: var(--background-primary);
 }
 
@@ -725,11 +764,11 @@
   align-items: center;
   gap: var(--size-2-1);
   padding: 2px var(--size-2-2);
-  border: var(--border-width) solid var(--background-modifier-border);
+  border: var(--abyss-divider);
   border-radius: var(--radius-l);
   background: transparent;
   color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
+  font-size: var(--abyss-caption);
   font-weight: var(--font-medium);
   line-height: var(--line-height-tight);
   white-space: nowrap;
@@ -748,7 +787,7 @@
     var(--abyss-annotation-color) 58%,
     var(--background-modifier-border)
   );
-  background: var(--background-modifier-hover);
+  background: var(--abyss-hover);
   color: var(--text-normal);
 }
 
@@ -770,7 +809,7 @@
   min-width: 1.35em;
   padding-inline: 0.35em;
   border-radius: var(--radius-l);
-  background: var(--background-modifier-hover);
+  background: var(--abyss-hover);
   color: var(--text-normal);
   font-variant-numeric: tabular-nums;
   text-align: center;
@@ -830,7 +869,7 @@
   gap: 4px;
   padding: 6px 36px 6px 8px;
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: var(--abyss-control-radius);
   background: transparent;
   color: var(--text-normal);
   text-align: start;
@@ -841,15 +880,15 @@
   position: relative;
   display: block;
   margin: 1px 0;
-  border-radius: var(--radius-s);
+  border-radius: var(--abyss-control-radius);
 }
 
 .abyss-documents .abyss-annotation-card-row:hover {
-  background: var(--background-modifier-hover);
+  background: var(--abyss-hover);
 }
 
 .abyss-documents .abyss-annotation-card-row.is-selected {
-  background: var(--nav-item-background-active, var(--background-modifier-hover));
+  background: var(--nav-item-background-active, var(--abyss-hover));
   box-shadow: inset 2px 0 0 var(--interactive-accent);
 }
 
@@ -896,8 +935,8 @@
   max-height: min(14rem, 40vh);
   overflow: auto;
   padding: var(--size-2-1);
-  border: var(--border-width) solid var(--background-modifier-border);
-  border-radius: var(--radius-s);
+  border: var(--abyss-divider);
+  border-radius: var(--abyss-control-radius);
   background: var(--background-primary-alt);
   box-shadow: var(--shadow-s);
 }
@@ -913,7 +952,7 @@
 }
 
 .abyss-documents .abyss-annotation-comment-suggestions > [role='option'][aria-selected='true'] {
-  background: var(--background-modifier-hover);
+  background: var(--abyss-hover);
 }
 
 .abyss-documents .abyss-annotation-card-header {
@@ -924,7 +963,7 @@
   align-items: center;
   gap: var(--size-2-1);
   color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
+  font-size: var(--abyss-caption);
   font-variant-numeric: tabular-nums;
 }
 
@@ -958,7 +997,7 @@
   padding-inline-start: var(--size-2-2);
   border-inline-start: 2px solid var(--abyss-annotation-color, var(--background-modifier-border));
   color: var(--text-muted);
-  font-size: var(--font-ui-small);
+  font-size: var(--abyss-label);
   line-height: 1.35;
   -webkit-line-clamp: 2;
 }
@@ -967,7 +1006,7 @@
   display: -webkit-box;
   overflow: hidden;
   color: var(--text-normal);
-  font-size: var(--font-ui-small);
+  font-size: var(--abyss-label);
   line-height: 1.35;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 3;
@@ -982,7 +1021,7 @@
   gap: 2px;
   padding: var(--size-2-2) var(--size-4-1);
   border: 0;
-  border-radius: var(--radius-s);
+  border-radius: var(--abyss-control-radius);
   background: transparent;
   color: var(--text-normal);
   text-align: start;
@@ -991,7 +1030,7 @@
 
 .abyss-documents .abyss-reader-search-result:hover,
 .abyss-documents .abyss-reader-search-result[aria-current='true'] {
-  background: var(--background-modifier-hover);
+  background: var(--abyss-hover);
 }
 
 .abyss-documents .abyss-reader-search-result[aria-current='true'] {
@@ -1017,7 +1056,7 @@
 
 .abyss-documents .abyss-reader-search-page {
   color: var(--text-muted);
-  font-size: var(--font-ui-smaller);
+  font-size: var(--abyss-caption);
 }
 
 .abyss-documents .abyss-reader-search-preview {
@@ -1132,6 +1171,27 @@
 }
 /* stylelint-enable selector-class-pattern */
 
+/* Overflow can be the only way to reach collapsed controls on a partial session. */
+@container abyss-reader (inline-size > 760px) {
+  .abyss-documents [data-overflow='zoom'] {
+    display: none;
+  }
+
+  @media not (pointer: coarse) {
+    .abyss-documents [data-overflow='both'] {
+      display: none;
+    }
+  }
+}
+
+@container abyss-reader (inline-size > 600px) {
+  @media not (pointer: coarse) {
+    .abyss-documents [data-overflow='tools'] {
+      display: none;
+    }
+  }
+}
+
 @container abyss-reader (inline-size <= 760px) {
   .abyss-documents .abyss-reader-fit-control,
   .abyss-documents .abyss-reader-toolbar-zoom {
@@ -1140,6 +1200,10 @@
 }
 
 @container abyss-reader (inline-size <= 420px) {
+  .abyss-documents .abyss-reader-toolbar-page-field {
+    text-align: center;
+  }
+
   .abyss-documents .abyss-reader-toolbar-page-total {
     display: none;
   }
@@ -1155,7 +1219,7 @@
     max-width: 90%;
     min-width: 0;
     padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
-    padding-inline-start: env(safe-area-inset-left);
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
   }
 
   .abyss-documents .abyss-reader-toolbar {
@@ -1184,13 +1248,11 @@
     display: none;
   }
 
-  /* stylelint-disable selector-pseudo-class-disallowed-list -- Bounded to a toolbar control's pressed tool, not the document subtree. */
   .abyss-documents
     .abyss-annotation-toolbar:not([data-annotation-mode='select'])
-    > .abyss-reader-split-control:not(:has([data-annotation-tool][aria-pressed='true'])) {
+    > .abyss-reader-split-control:not([data-active-split]) {
     display: none;
   }
-  /* stylelint-enable selector-pseudo-class-disallowed-list */
 }
 
 @media (pointer: coarse) {
@@ -1218,7 +1280,7 @@
   }
 
   .abyss-documents .abyss-annotation-editor-popover {
-    gap: 6px;
+    gap: var(--size-2-3);
   }
 
   .abyss-documents .abyss-annotation-card-row {
@@ -1239,7 +1301,8 @@
   .abyss-documents .abyss-annotation-editor-palette {
     display: grid;
     align-self: start;
-    grid-template-columns: repeat(4, 44px);
+    grid-template-columns: repeat(auto-fit, 44px);
+    width: 100%;
     gap: 6px;
     padding-inline-end: 50px;
     overflow-x: visible;
@@ -1307,19 +1370,22 @@
     display: none;
   }
 
-  /* stylelint-disable selector-pseudo-class-disallowed-list -- Bounded to a toolbar control's pressed tool, not the document subtree. */
   .abyss-documents
     .abyss-annotation-toolbar:not([data-annotation-mode='select'])
-    > .abyss-reader-split-control:not(:has([data-annotation-tool][aria-pressed='true'])) {
+    > .abyss-reader-split-control:not([data-active-split]) {
     display: none;
   }
-  /* stylelint-enable selector-pseudo-class-disallowed-list */
 
   .abyss-documents .abyss-reader-toolbar-page-field,
   .abyss-documents .abyss-reader-sidebar-tab,
   .abyss-documents .abyss-reader-panel-searchbar > [role='searchbox'],
   .abyss-documents [data-action='retry'] {
     min-height: 2.75rem;
+  }
+
+  .abyss-documents .abyss-reader-panel-searchbar > [role='searchbox'],
+  .abyss-documents .abyss-annotation-editor-comment {
+    font-size: max(16px, var(--abyss-label));
   }
 
   .abyss-documents .abyss-reader-toolbar-page-field {

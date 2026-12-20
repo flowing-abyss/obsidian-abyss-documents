@@ -4,7 +4,11 @@ import type { DocumentLocation } from '../document-core/document.js';
 import { maximizeReaderCounter, recordReaderPerformanceSample } from '../reader-performance.js';
 import type { AnnotationProjectionRow } from './annotation-projection.js';
 import { ownerWindow, type ReaderOwnerWindow } from './owner-dom.js';
-import { configureTextSearchInput, isolateTextEditing } from './text-editing-guard.js';
+import {
+  configureTextSearchInput,
+  createPanelSearch,
+  isolateTextEditing,
+} from './text-editing-guard.js';
 
 const MAX_CARDS = 48;
 const MAX_COLOR_FACETS = 16;
@@ -151,18 +155,14 @@ export class AnnotationsPanel {
     this.configureRoot();
     this.status = createStatus(owner);
     this.contextStatus = createContextStatus(owner);
-    this.controls = owner.createDiv();
-    this.controls.className = 'abyss-reader-panel-searchbar abyss-annotation-controls';
-    this.query = owner.createEl('input');
-    configureTextSearchInput(this.query);
-    this.query.placeholder = 'Filter annotations';
-    this.query.setAttribute('aria-label', 'Filter annotations');
+    const search = createPanelSearch(this.root, 'abyss-annotation-controls', 'Filter annotations');
+    this.controls = search.root;
+    this.query = search.input;
     this.query.dataset['annotationSearch'] = '';
     const colorControls = createColorFacetControls(owner);
     this.colors = colorControls.colors;
     this.colorSearch = colorControls.search;
     this.colorRows = colorControls.rows;
-    this.controls.append(this.query);
     this.list = owner.createDiv();
     this.list.className = 'abyss-annotations-list';
     this.list.setAttribute('role', 'list');

@@ -116,7 +116,14 @@ export type ViewportEvent =
     }
   | { readonly type: 'render-error'; readonly pageIndex: number; readonly cause: unknown };
 
+export interface AnnotationTargets {
+  readonly isSelectedEditor: (element: Element) => boolean;
+  readonly isInactiveLayer: (element: Element) => boolean;
+  readonly isFocusSink: (element: Element) => boolean;
+}
+
 export interface DocumentViewport {
+  readonly annotationTargets?: AnnotationTargets;
   readonly annotationEditor?: AnnotationEditor | null;
   readonly annotationInteraction?: AnnotationInteraction | null;
   readonly pageCount: number;

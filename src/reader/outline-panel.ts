@@ -1,7 +1,7 @@
 import { setIcon } from 'obsidian';
 import type { DocumentLocation, OutlineItem } from '../document-core/document.js';
 import { ownerWindow } from './owner-dom.js';
-import { configureTextSearchInput, isolateTextEditing } from './text-editing-guard.js';
+import { createPanelSearch, isolateTextEditing } from './text-editing-guard.js';
 
 interface OutlineRow {
   readonly chevron: HTMLSpanElement;
@@ -133,15 +133,14 @@ export class OutlinePanel {
     readonly input: HTMLInputElement;
     readonly root: HTMLElement;
   } {
-    const owner = ownerWindow(this.root);
-    const root = owner.createDiv();
-    root.className = 'abyss-reader-panel-searchbar abyss-reader-outline-controls';
-    const input = owner.createEl('input');
-    configureTextSearchInput(input);
+    const { root, input } = createPanelSearch(
+      this.root,
+      'abyss-reader-outline-controls',
+      'Find a heading',
+      'Find a heading…',
+    );
     input.className = 'abyss-reader-outline-search';
     input.dataset['outlineSearch'] = '';
-    input.placeholder = 'Find a heading…';
-    input.setAttribute('aria-label', 'Find a heading');
     input.addEventListener('input', () => {
       this.query = this.foldText(input.value.trim());
       this.renderTree();
@@ -150,7 +149,6 @@ export class OutlinePanel {
       this.onSearchKeyDown(event);
     });
     isolateTextEditing(input);
-    root.append(input);
     return { input, root };
   }
 

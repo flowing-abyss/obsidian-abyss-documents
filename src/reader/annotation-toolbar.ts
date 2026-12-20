@@ -2,9 +2,8 @@ import type { IconName, Menu } from 'obsidian';
 import type { AnnotationTool } from '../document-core/annotation-interaction.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
-import { bindMenuTriggerEvents, ReaderMenu, shouldRestoreMenuTriggerFocus } from './menu-focus.js';
 import { ownerWindow } from './owner-dom.js';
-import { LongPressMenuGesture } from './toolbar.js';
+import { ReaderMenus } from './reader-menus.js';
 
 export type AnnotationToolbarIntent =
   | { readonly type: 'set-annotation-tool'; readonly tool: 'select' }
@@ -29,11 +28,6 @@ interface ToolChoice {
   readonly tool: 'freetext' | 'ink';
 }
 
-interface ActiveMenu {
-  readonly menu: Menu;
-  readonly trigger: HTMLButtonElement;
-}
-
 const TOOLS: readonly ToolChoice[] = [
   { icon: 'pen-tool', label: 'Ink', tool: 'ink' },
   { icon: 'type', label: 'Text', tool: 'freetext' },
@@ -43,10 +37,10 @@ export class AnnotationToolbar {
   readonly root: HTMLElement;
 
   private readonly cleanups: Array<() => void> = [];
-  private readonly focusFrames = new Set<number>();
+  private readonly menus: ReaderMenus;
   private readonly palette: readonly AnnotationPaletteEntry[];
   private readonly toolColors: Record<WritableAnnotationTool, string>;
-  private activeMenu: ActiveMenu | null = null;
+
   private currentTool: AnnotationTool = 'select';
   private destroyed = false;
 
@@ -68,19 +62,10 @@ export class AnnotationToolbar {
     this.root.dataset['region'] = 'annotation-toolbar';
     this.root.dataset['annotationMode'] = 'select';
     this.root.setAttribute('role', 'group');
-    this.root.setAttribute('aria-label', 'PDF annotation tools');
+    this.root.setAttribute('aria-label', 'Annotation tools');
     if (readOnlyReason !== null) this.root.setAttribute('aria-description', readOnlyReason);
     host.append(this.root);
-    this.cleanups.push(
-      bindMenuTriggerEvents(
-        this.root,
-        () => this.activeMenu?.trigger ?? null,
-        () => {
-          this.activeMenu?.menu.hide();
-        },
-      ),
-    );
-
+    this.menus = new ReaderMenus(this.root);
     this.createSelectControl();
     this.createQuickControl(readOnlyReason);
     this.addToolControls(readOnlyReason);
@@ -110,51 +95,18 @@ export class AnnotationToolbar {
     quickButton.addClass('abyss-reader-split-main');
     quickButton.disabled = readOnlyReason !== null;
     quickButton.setAttribute('aria-pressed', 'false');
-    quickButton.setAttribute('aria-haspopup', 'menu');
-    quickButton.setAttribute('aria-expanded', 'false');
     this.addToolColorMarker(quickButton);
-    const showQuickMenu = (): void => {
-      this.showPaletteMenu(quickButton, 'highlight');
+    const populate = (menu: Menu): void => {
+      this.populatePalette(menu, 'highlight');
     };
-    const longPress = this.bindLongPressMenuTrigger(quickButton, showQuickMenu);
-    this.listen(quickButton, 'click', (event) => {
-      if (event.button !== 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (longPress.consumeClick()) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
+    this.menus.bindPrimary(quickButton, populate, () => {
       this.chooseTool(this.currentTool === 'highlight' ? 'select' : 'highlight');
     });
-    this.listen(quickButton, 'keydown', (event) => {
-      if (event.key !== 'ArrowDown') return;
-      event.preventDefault();
-      showQuickMenu();
-    });
-    this.listen(quickButton, 'contextmenu', (event) => {
-      if (
-        longPress.handleContextMenu(event, () => {
-          this.showPaletteMenu(quickButton, 'highlight', event);
-        })
-      )
-        return;
-      event.preventDefault();
-      this.showPaletteMenu(quickButton, 'highlight', event);
-    });
-
     const quickMenu = this.iconButton('Sticky Highlight colors', 'chevron-down', quick);
     quickMenu.dataset['control'] = 'quick-highlight-menu';
     quickMenu.addClass('abyss-reader-split-menu');
     quickMenu.disabled = readOnlyReason !== null;
-    quickMenu.setAttribute('aria-haspopup', 'menu');
-    quickMenu.setAttribute('aria-expanded', 'false');
-    this.bindMenuTrigger(quickMenu, () => {
-      this.showPaletteMenu(quickMenu, 'highlight');
-    });
+    this.menus.bind(quickMenu, populate);
     return quickButton;
   }
 
@@ -181,10 +133,8 @@ export class AnnotationToolbar {
       disclosure.dataset['control'] = `${choice.tool}-color-menu`;
       disclosure.addClass('abyss-reader-split-menu');
       disclosure.disabled = readOnlyReason !== null;
-      disclosure.setAttribute('aria-haspopup', 'menu');
-      disclosure.setAttribute('aria-expanded', 'false');
-      this.bindMenuTrigger(disclosure, () => {
-        this.showPaletteMenu(disclosure, choice.tool);
+      this.menus.bind(disclosure, (menu) => {
+        this.populatePalette(menu, choice.tool);
       });
     }
   }
@@ -207,7 +157,9 @@ export class AnnotationToolbar {
     for (const button of Array.from(
       this.root.querySelectorAll<HTMLElement>('[data-annotation-tool]'),
     )) {
-      button.setAttribute('aria-pressed', String(button.dataset['annotationTool'] === tool));
+      const active = button.dataset['annotationTool'] === tool;
+      button.setAttribute('aria-pressed', String(active));
+      button.closest('.abyss-reader-split-control')?.toggleAttribute('data-active-split', active);
     }
     this.refreshToolPresentations();
   }
@@ -225,10 +177,7 @@ export class AnnotationToolbar {
     if (this.destroyed) return;
     this.destroyed = true;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
-    this.activeMenu?.menu.hide();
-    this.activeMenu = null;
-    for (const frame of this.focusFrames) this.root.win.cancelAnimationFrame(frame);
-    this.focusFrames.clear();
+    this.menus.unload();
     this.root.remove();
   }
 
@@ -274,21 +223,7 @@ export class AnnotationToolbar {
     button.append(marker);
   }
 
-  private showPaletteMenu(
-    trigger: HTMLButtonElement,
-    tool: WritableAnnotationTool,
-    event?: MouseEvent,
-  ): void {
-    if (this.activeMenu?.trigger === trigger) {
-      this.activeMenu.menu.hide();
-      return;
-    }
-    this.activeMenu?.menu.hide();
-    const menu = new ReaderMenu();
-    menu.setUseNativeMenu(false);
-    menu.setParentElement(trigger);
-    this.activeMenu = { menu, trigger };
-    trigger.setAttribute('aria-expanded', 'true');
+  private populatePalette(menu: Menu, tool: WritableAnnotationTool): void {
     for (const entry of this.palette) {
       menu.addItem((item) => {
         item
@@ -299,39 +234,13 @@ export class AnnotationToolbar {
           });
       });
     }
-    menu.onHide(() => {
-      if (this.activeMenu?.menu === menu) this.activeMenu = null;
-      trigger.setAttribute('aria-expanded', 'false');
-      this.restoreMenuTriggerFocus(trigger);
-    });
-    if (event === undefined) {
-      const bounds = trigger.getBoundingClientRect();
-      menu.showAtPosition({ x: bounds.left, y: bounds.bottom }, this.root.doc);
-    } else {
-      menu.showAtMouseEvent(event);
-    }
-  }
-
-  private restoreMenuTriggerFocus(trigger: HTMLButtonElement): void {
-    const frame = this.root.win.requestAnimationFrame(() => {
-      this.focusFrames.delete(frame);
-      if (
-        !this.destroyed &&
-        this.activeMenu === null &&
-        trigger.isConnected &&
-        shouldRestoreMenuTriggerFocus(trigger)
-      ) {
-        trigger.focus();
-      }
-    });
-    this.focusFrames.add(frame);
   }
 
   private paletteMenuTitle(entry: AnnotationPaletteEntry): DocumentFragment {
     const owner = ownerWindow(this.root);
     const title = owner.createFragment();
     const swatch = owner.createSpan();
-    swatch.className = 'abyss-documents-menu-color';
+    swatch.className = 'abyss-documents abyss-documents-menu-color';
     swatch.setCssProps({ '--abyss-documents-menu-color': entry.color });
     swatch.setAttribute('aria-hidden', 'true');
     const label = owner.createSpan();
@@ -361,42 +270,6 @@ export class AnnotationToolbar {
     this.cleanups.push(() => {
       target.removeEventListener(type, listener);
     });
-  }
-
-  private bindMenuTrigger(trigger: HTMLButtonElement, show: () => void): void {
-    let lastTouchPointerUp = Number.NEGATIVE_INFINITY;
-    this.listen(trigger, 'pointerup', (event) => {
-      if (event.pointerType !== 'touch') return;
-      event.preventDefault();
-      lastTouchPointerUp = event.timeStamp;
-      show();
-    });
-    this.listen(trigger, 'click', (event) => {
-      const elapsed = event.timeStamp - lastTouchPointerUp;
-      if (event.detail > 0 && elapsed >= 0 && elapsed < 750) return;
-      show();
-    });
-    this.listen(trigger, 'keydown', (event) => {
-      if (event.key !== 'ArrowDown') return;
-      event.preventDefault();
-      show();
-    });
-  }
-
-  private bindLongPressMenuTrigger(
-    trigger: HTMLButtonElement,
-    show: () => void,
-  ): LongPressMenuGesture {
-    const gesture = new LongPressMenuGesture(trigger, this.root.win, show);
-    this.listen(trigger, 'pointerdown', gesture.onPointerDown);
-    this.listen(trigger, 'pointermove', gesture.onPointerMove);
-    this.listen(trigger, 'pointerup', gesture.onPointerUp);
-    this.listen(trigger, 'pointercancel', gesture.onPointerCancel);
-    this.listen(trigger, 'lostpointercapture', gesture.onPointerCancel);
-    this.cleanups.push(() => {
-      gesture.destroy();
-    });
-    return gesture;
   }
 }
 

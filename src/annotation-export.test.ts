@@ -351,6 +351,7 @@ describe('annotation export', () => {
     const modal = new AnnotationExportModal(originalApp, originalApp.vault, source);
     document.body.append(modal.containerEl);
     modal.onOpen();
+    expect(modal.contentEl.matches('.abyss-documents.abyss-reader-dialog')).toBe(true);
     expect(modal.contentEl.querySelector('input')?.value).toBe('Books/Guide.annotations.md');
     const choice = modal.waitForChoice();
     modal.contentEl.querySelector<HTMLButtonElement>('[data-action="export"]')?.click();

@@ -1,7 +1,10 @@
-import { setIcon, setTooltip } from 'obsidian';
+import { bindViewport } from '@ui-sdk/core';
+import { setTooltip } from 'obsidian';
 import type { TextSelection } from '../document-core/annotation-interaction.js';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
+import type { AnnotationTargets } from '../document-core/document.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
+import { createIconButton } from './icon-button.js';
 import {
   annotationCaretTokenAtCursor,
   replaceAnnotationSuggestion,
@@ -9,6 +12,7 @@ import {
   type AnnotationSuggestionProvider,
 } from './link-suggestions.js';
 import { focusableTarget, ownerWindow } from './owner-dom.js';
+import { RovingButtons } from './roving-buttons.js';
 import { isolateTextEditing } from './text-editing-guard.js';
 
 export type AnnotationEditorTarget =
@@ -127,6 +131,7 @@ interface AnnotationPopoverPlacement {
 export class AnnotationEditorPopover {
   readonly element: HTMLDivElement;
 
+  private targets: AnnotationTargets | undefined;
   private readonly paletteElement: HTMLDivElement;
   private readonly metadataElement: HTMLDivElement;
   private readonly commentInput: HTMLTextAreaElement;
@@ -151,6 +156,7 @@ export class AnnotationEditorPopover {
   private suggestionIndex = -1;
   private suggestionItems: readonly AnnotationSuggestion[] = [];
   private suggestionOrigin: { readonly open: number; readonly query: string } | null = null;
+  private colorFocus: RovingButtons<string> | undefined;
   private destroyed = false;
   private anchorFrame: number | null = null;
   private readonly anchorResizeObserver: ResizeObserver | null;
@@ -169,9 +175,11 @@ export class AnnotationEditorPopover {
     this.readOnlyElement = elements.readOnly;
     this.statusElement = elements.status;
     this.actionsElement = elements.actions;
+    const Resize = (ownerWindow(host) as Window & { ResizeObserver?: typeof ResizeObserver })
+      .ResizeObserver;
     this.anchorResizeObserver =
-      typeof ResizeObserver === 'function'
-        ? new ResizeObserver(() => {
+      typeof Resize === 'function'
+        ? new Resize(() => {
             this.scheduleLivePlacement();
           })
         : null;
@@ -319,11 +327,9 @@ export class AnnotationEditorPopover {
     this.cleanups.push(() => {
       owner.removeEventListener('resize', place);
     });
-    const visualViewport = owner.visualViewport;
-    visualViewport?.addEventListener('resize', place);
-    this.cleanups.push(() => {
-      visualViewport?.removeEventListener('resize', place);
-    });
+    if (owner.visualViewport != null && typeof owner.matchMedia === 'function') {
+      this.cleanups.push(bindViewport(this.element, { onChange: place }));
+    }
     const scroll = (): void => {
       this.scheduleLivePlacement();
     };
@@ -333,13 +339,15 @@ export class AnnotationEditorPopover {
     });
   }
 
+  setAnnotationTargets(targets: AnnotationTargets | undefined): void {
+    this.targets = targets;
+  }
+
   private isAnnotationInteractionTarget(target: EventTarget | null): boolean {
     return (
       target instanceof ownerWindow(this.host).Element &&
       this.host.contains(target) &&
-      (target.closest(
-        '.annotationEditorLayer :is(.highlightEditor, .inkEditor, .freeTextEditor).selectedEditor',
-      ) !== null ||
+      (this.targets?.isSelectedEditor(target) === true ||
         target.closest('.abyss-annotation-card') !== null)
     );
   }
@@ -350,7 +358,7 @@ export class AnnotationEditorPopover {
       this.active?.target.kind !== 'selection' &&
       target instanceof ownerWindow(this.host).Element &&
       this.host.contains(target) &&
-      target.matches('.pdfViewerContainer, .annotationEditorLayer.disabled.nonEditing')
+      (target.matches('[data-document-viewport]') || this.targets?.isInactiveLayer(target) === true)
     );
   }
 
@@ -496,6 +504,7 @@ export class AnnotationEditorPopover {
     if (this.destroyed) return true;
     if (!this.flushPendingMetadata()) return false;
     this.destroyed = true;
+    this.colorFocus?.unload();
     this.openGeneration += 1;
     this.cancelMetadataTimer();
     this.cancelFocusAwayTimer();
@@ -555,7 +564,10 @@ export class AnnotationEditorPopover {
     activeColor: string,
     disableBatch: boolean,
   ): void {
+    this.colorFocus?.unload();
+    this.colorFocus = undefined;
     this.paletteElement.replaceChildren();
+    const buttons = new Map<string, HTMLButtonElement>();
     for (const entry of palette) {
       const button = ownerWindow(this.host).createEl('button');
       button.type = 'button';
@@ -568,10 +580,15 @@ export class AnnotationEditorPopover {
       button.setAttribute('aria-pressed', String(entry.color === activeColor));
       if (disableBatch) this.disableBatchAction(button);
       this.paletteElement.append(button);
+      if (!button.disabled) buttons.set(entry.color, button);
     }
+    if (buttons.size === 0) return;
+    this.colorFocus = new RovingButtons(buttons);
+    if (buttons.has(activeColor)) this.colorFocus.select(activeColor);
   }
 
   private updatePressedColor(): void {
+    this.colorFocus?.select(this.activeColor);
     this.paletteElement
       .querySelectorAll<HTMLButtonElement>('[data-editor-color]')
       .forEach((button) => {
@@ -945,13 +962,12 @@ export class AnnotationEditorPopover {
   }
 
   private contextAction(label: string, icon: 'trash-2' | 'x'): HTMLButtonElement {
-    const button = ownerWindow(this.host).createEl('button');
-    button.type = 'button';
-    button.className = 'clickable-icon abyss-annotation-editor-delete';
+    const button = createIconButton(this.actionsElement, {
+      label,
+      icon,
+      classes: ['abyss-annotation-editor-delete'],
+    });
     button.dataset['touchTarget'] = '44';
-    button.setAttribute('aria-label', label);
-    setIcon(button, icon);
-    setTooltip(button, label, { delay: 250 });
     return button;
   }
 
@@ -1039,6 +1055,11 @@ export class AnnotationEditorPopover {
     const viewport = documentViewportBounds(this.host, this.element, owner);
     this.applyViewportConstraints(viewport);
     const bounds = this.element.getBoundingClientRect();
+    if (this.element.dataset['presentation'] === 'sheet') {
+      this.element.style.left = `${viewport.left + (viewport.right - viewport.left - bounds.width) / 2 - viewport.originLeft}px`;
+      this.element.style.top = `${Math.max(viewport.top, viewport.bottom - bounds.height) - viewport.originTop}px`;
+      return;
+    }
     const x = anchor.left;
     const y = anchor.bottom + POPOVER_ANCHOR_GAP;
     const placedY =
@@ -1057,7 +1078,7 @@ export class AnnotationEditorPopover {
   private observeLiveAnchor(request: AnnotationEditorPopoverRequest): void {
     this.anchorResizeObserver?.disconnect();
     if (request.resolveAnchor === undefined) return;
-    const viewport = this.host.querySelector<HTMLElement>('.pdfViewerContainer');
+    const viewport = this.host.querySelector<HTMLElement>('[data-document-viewport]');
     if (viewport !== null) this.anchorResizeObserver?.observe(viewport);
   }
 
@@ -1073,22 +1094,19 @@ export class AnnotationEditorPopover {
   private refreshLivePlacement(): void {
     const request = this.active;
     if (request === null) return;
-    const rect = request.resolveAnchor?.(request.target);
+    const viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host));
+    this.applyViewportConstraints(viewport);
     if (request.resolveAnchor !== undefined) {
-      if (
-        rect === null ||
-        rect === undefined ||
-        !anchorInViewport(
-          rect,
-          documentViewportBounds(this.host, this.element, ownerWindow(this.host)),
-        )
-      ) {
+      const rect = request.resolveAnchor(request.target);
+      const editingSheet =
+        this.element.dataset['presentation'] === 'sheet' &&
+        this.host.ownerDocument.activeElement === this.commentInput;
+      if (rect === null || (!editingSheet && !anchorInViewport(rect, viewport))) {
         this.close('external');
         return;
       }
       this.placement = { anchor: rect, target: request.target };
     }
-    this.applyViewportConstraints();
     this.resizeComment();
     this.placeActive();
   }
@@ -1107,7 +1125,13 @@ export class AnnotationEditorPopover {
   private applyViewportConstraints(
     viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host)),
   ): void {
-    this.element.style.maxWidth = `${Math.min(304, Math.max(0, viewport.right - viewport.left))}px`;
+    const owner = ownerWindow(this.host);
+    const sheet =
+      viewport.right - viewport.left <= 600 &&
+      typeof owner.matchMedia === 'function' &&
+      owner.matchMedia('(pointer: coarse)').matches;
+    this.element.dataset['presentation'] = sheet ? 'sheet' : 'popover';
+    this.element.style.maxWidth = `${Math.min(sheet ? 480 : 304, Math.max(0, viewport.right - viewport.left))}px`;
     this.element.style.maxHeight = `${Math.max(0, viewport.bottom - viewport.top)}px`;
   }
 
@@ -1176,7 +1200,7 @@ function documentViewportBounds(
   owner: ReturnType<typeof ownerWindow>,
 ): FixedViewportBounds {
   const bounds = fixedViewportBounds(owner, element);
-  const scroller = host.querySelector<HTMLElement>('.pdfViewerContainer');
+  const scroller = host.querySelector<HTMLElement>('[data-document-viewport]');
   if (scroller === null) return bounds;
   const rect = scroller.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return bounds;
@@ -1208,7 +1232,7 @@ function pointerDismissalFocusTarget(
   owner: ReturnType<typeof ownerWindow>,
 ): HTMLElement | null {
   const candidate = focusableTarget(target, owner);
-  if (candidate === null || candidate.matches('.pdfViewerContainer, [data-region="document"]'))
+  if (candidate === null || candidate.matches('[data-document-viewport], [data-region="document"]'))
     return null;
   return candidate;
 }

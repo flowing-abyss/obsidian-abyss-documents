@@ -117,7 +117,7 @@ export class AbyssDocumentsSettingTab extends PluginSettingTab {
     const AbortControllerConstructor = host.doc.defaultView?.AbortController ?? AbortController;
     this.sectionEvents = new AbortControllerConstructor();
     host.empty();
-    host.addClass('abyss-documents-settings');
+    host.classList.add('abyss-documents', 'abyss-documents-settings');
     const reading = this.collapsibleSection(
       'Reading appearance',
       'reading-appearance',

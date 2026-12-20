@@ -1,4 +1,5 @@
 import type { DocumentAnnotation } from '../document-core/annotations.js';
+import type { AnnotationTargets } from '../document-core/document.js';
 import type { ReaderLayout } from '../document-core/reading.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import { FocusReturn, PoliteAnnouncer } from './a11y.js';
@@ -111,6 +112,11 @@ export class ReaderShell implements AnnotationInteractionHost {
       this.root.removeEventListener('keydown', onKeyDown, true);
       this.root.removeEventListener('keydown', onEscape);
     });
+  }
+
+  configureSurface(features: ReaderFeatures, targets: AnnotationTargets | undefined): void {
+    this.toolbar.setFeatures(features);
+    this.annotationEditor.setAnnotationTargets(targets);
   }
 
   get features(): ReaderFeatures {
@@ -354,7 +360,10 @@ export class ReaderShell implements AnnotationInteractionHost {
           callbacks.onClose();
         },
       },
-      { tabs: this.features.tabs },
+      {
+        tabs: this.features.tabs,
+        hasOpenOverlay: () => this.annotationEditor.isOpen || hasOpenReaderMenu(this.root),
+      },
     );
     if (this.sidebarValue.root.nextElementSibling !== this.documentHost)
       this.body.insertBefore(this.sidebarValue.root, this.documentHost);

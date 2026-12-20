@@ -895,3 +895,28 @@ describe('ReaderToolbar', () => {
     expect(onIntent).not.toHaveBeenCalled();
   });
 });
+
+it('labels the page keyboard and avoids submitting a composing value', () => {
+  const { host, toolbar } = fixture();
+  toolbar.setPageCount(20);
+  const field = host.querySelector<HTMLInputElement>('[data-control="page-field"]');
+  if (field === null) throw new Error('Missing page field');
+  expect(field.getAttribute('enterkeyhint')).toBe('go');
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, cancelable: true });
+  field.dispatchEvent(enter);
+  expect(enter.defaultPrevented).toBe(false);
+  toolbar.destroy();
+});
+
+it('reserves overflow for controls that collapse at the current width', () => {
+  const { toolbar, host } = fixture();
+  const overflow = host.querySelector('[data-control="overflow"]');
+  const base = { ...toolbar.features, layout: false, appearance: false, exportAnnotations: false };
+  toolbar.setFeatures({ ...base, writable: false });
+  expect(overflow?.getAttribute('data-overflow')).toBe('zoom');
+  toolbar.setFeatures({ ...base, zoom: false });
+  expect(overflow?.getAttribute('data-overflow')).toBe('tools');
+  toolbar.setFeatures(base);
+  expect(overflow?.getAttribute('data-overflow')).toBe('both');
+  toolbar.destroy();
+});

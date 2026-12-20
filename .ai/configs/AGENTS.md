@@ -4,6 +4,10 @@ Reference template for an Obsidian Community Plugin (TypeScript → `main.js` vi
 
 Before taking action, ensure the `using-superpowers` skill is active. Specifically dispatched subagents follow their task brief instead.
 
+## Reader components
+
+For reader controls, styling and adapter capabilities, read [Reader UI](.ai/reader-ui.md) and use the version-matched `ui-sdk` skill linked by pnpm in `.ai/skills/`.
+
 ## Manual UI verification
 
 Obsidian ships a CLI for driving a _running_ Obsidian instance from the terminal — use it instead of guessing whether a UI change works: `obsidian devtools` (toggle DevTools), `obsidian plugin:reload id=<plugin-id>` (hot-reload after a build), `obsidian dev:dom selector=<css>` (query the live DOM), `obsidian dev:screenshot path=out.png`, `obsidian dev:console` / `dev:errors` (captured console/errors), `obsidian eval code="..."` (run JS in-app). Requires Obsidian 1.12+ with **Settings → General → Command line interface** enabled, and the app running. Docs: https://obsidian.md/help/cli#Developer+commands

@@ -17,7 +17,7 @@ import type {
   AnnotationEditorTarget,
   AnnotationEditorUpdate,
 } from './annotation-editor-popover.js';
-import { focusableTarget, ownerWindow, type ReaderOwnerWindow } from './owner-dom.js';
+import { focusableTarget, ownerWindow } from './owner-dom.js';
 
 export interface QuickHighlightState {
   readonly armed: boolean;
@@ -37,6 +37,7 @@ export interface AnnotationInteractionHost {
 export type AnnotationInteractionInvalidation = 'zoom' | 'layout' | 'navigation' | 'session';
 
 export interface AnnotationInteractionControllerOptions {
+  readonly isFocusSink?: ((target: Element) => boolean) | undefined;
   readonly color?: string;
   readonly onColorChange?: (color: string) => void;
   readonly onFailure?: (
@@ -698,7 +699,7 @@ export class AnnotationInteractionController {
 
   private neutralizeNativeEditor(context?: AnnotationEditorCloseContext): void {
     this.stopNativeFocusGuard();
-    const focus = trackNeutralizationFocus(context?.focusTarget);
+    const focus = trackNeutralizationFocus(context?.focusTarget, this.options.isFocusSink);
     this.nativeFocusGuard = focus;
     const neutralize = this.interaction.abortInteraction?.('The PDF annotation editor was closed.');
     if (neutralize === undefined) {
@@ -758,12 +759,27 @@ interface NeutralizationFocusTracker {
 
 function trackNeutralizationFocus(
   initialTarget: HTMLElement | undefined,
+  isFocusSink: AnnotationInteractionControllerOptions['isFocusSink'],
 ): NeutralizationFocusTracker | null {
   if (initialTarget?.isConnected !== true) return null;
   const document = initialTarget.ownerDocument;
   const owner = ownerWindow(initialTarget);
+  const readerFocusSink = (target: EventTarget | null): boolean =>
+    target instanceof owner.HTMLElement &&
+    (target.matches('[data-document-viewport], [data-region="document"]') ||
+      isFocusSink?.(target) === true);
+  const userFocusTarget = (target: EventTarget | null): HTMLElement | null => {
+    const candidate = focusableTarget(target, owner);
+    if (
+      candidate === null ||
+      readerFocusSink(candidate) ||
+      candidate.closest('[data-annotation-editor-popover][hidden]') !== null
+    )
+      return null;
+    return candidate;
+  };
   const initialFocusTarget =
-    userFocusTarget(document.activeElement, owner) ?? userFocusTarget(initialTarget, owner);
+    userFocusTarget(document.activeElement) ?? userFocusTarget(initialTarget);
   if (initialFocusTarget === null) return null;
   let target: HTMLElement = initialFocusTarget;
   let restoreFrame: number | null = null;
@@ -780,7 +796,7 @@ function trackNeutralizationFocus(
   };
   const restore = (): void => {
     if (stopped || !target.isConnected || document.activeElement === target) return;
-    if (userFocusTarget(document.activeElement, owner) !== null) return;
+    if (userFocusTarget(document.activeElement) !== null) return;
     target.focus({ preventScroll: true });
   };
   const scheduleRestore = (): void => {
@@ -791,12 +807,12 @@ function trackNeutralizationFocus(
     });
   };
   const onFocus = (event: FocusEvent): void => {
-    const candidate = userFocusTarget(event.target, owner);
+    const candidate = userFocusTarget(event.target);
     if (candidate !== null) {
       target = candidate;
       return;
     }
-    if (readerFocusSink(event.target, owner)) scheduleRestore();
+    if (readerFocusSink(event.target)) scheduleRestore();
   };
   document.addEventListener('focusin', onFocus, true);
   return {
@@ -809,26 +825,6 @@ function trackNeutralizationFocus(
     },
     stop,
   };
-}
-
-function readerFocusSink(target: EventTarget | null, owner: ReaderOwnerWindow): boolean {
-  return (
-    target instanceof owner.HTMLElement &&
-    target.matches(
-      '.pdfViewerContainer, [data-region="document"], .annotationEditorLayer, .annotationEditorLayer .selectedEditor',
-    )
-  );
-}
-
-function userFocusTarget(target: EventTarget | null, owner: ReaderOwnerWindow): HTMLElement | null {
-  const candidate = focusableTarget(target, owner);
-  if (candidate === null) return null;
-  if (
-    readerFocusSink(candidate, owner) ||
-    candidate.closest('[data-annotation-editor-popover][hidden]') !== null
-  )
-    return null;
-  return candidate;
 }
 
 function shouldNeutralizeAnnotationFocus(

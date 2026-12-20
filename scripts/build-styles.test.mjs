@@ -136,11 +136,13 @@ describe('PDF.js style build', () => {
       return values;
     };
 
-    expect(Object.fromEntries(declarations('.abyss-documents'))).toMatchObject({
-      position: 'relative',
-      height: '100%',
-      overflow: 'hidden',
-    });
+    expect(Object.fromEntries(declarations('.abyss-documents[data-abyss-document]'))).toMatchObject(
+      {
+        position: 'relative',
+        height: '100%',
+        overflow: 'hidden',
+      },
+    );
     expect(
       Object.fromEntries(declarations(".abyss-documents [data-region='document']")),
     ).toMatchObject({
@@ -434,7 +436,7 @@ describe('PDF.js style build', () => {
     expect(
       topLevelDeclarations(root, ".abyss-documents [data-toolbar-zone='right']"),
     ).toMatchObject({ 'justify-content': 'flex-end' });
-    expect(topLevelDeclarations(root, '.abyss-documents')).toMatchObject({
+    expect(topLevelDeclarations(root, '.abyss-documents[data-abyss-document]')).toMatchObject({
       'container-name': 'abyss-reader',
       'container-type': 'inline-size',
     });
@@ -461,7 +463,7 @@ describe('PDF.js style build', () => {
     expect(
       mobileDeclarations(
         narrow,
-        ".abyss-documents .abyss-annotation-toolbar:not([data-annotation-mode='select']) > .abyss-reader-split-control:not(:has([data-annotation-tool][aria-pressed='true']))",
+        ".abyss-documents .abyss-annotation-toolbar:not([data-annotation-mode='select']) > .abyss-reader-split-control:not([data-active-split])",
       ),
     ).toMatchObject({ display: 'none' });
     expect(
@@ -579,7 +581,10 @@ describe('PDF.js style build', () => {
     const selectors = [];
     root.walkRules((rule) => selectors.push(rule.selector));
 
-    expect(selectors).toContain('.abyss-documents-settings');
+    expect(() => assertScopedSelectors('.abyss-documents-example { color: red }')).toThrow(
+      'Unscoped selector',
+    );
+    expect(selectors).toContain('.abyss-documents.abyss-documents-settings');
     expect(selectors).toContain('.abyss-documents .abyss-reader-sidebar.is-mobile');
     expect(output).toContain('width: var(--abyss-reader-sidebar-width)');
     expect(output).toContain('env(safe-area-inset-bottom)');

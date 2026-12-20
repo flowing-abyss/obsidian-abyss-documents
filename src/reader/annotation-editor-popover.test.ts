@@ -21,6 +21,12 @@ const palette: readonly AnnotationPaletteEntry[] = [
   { color: '#5fb236', meaning: 'Question', name: 'Green' },
 ];
 
+const annotationTargets = {
+  isSelectedEditor: (element: Element) => element.closest('.selectedEditor') !== null,
+  isInactiveLayer: (element: Element) => element.matches('.disabled.nonEditing'),
+  isFocusSink: () => false,
+};
+
 function editableAnnotation(overrides: Partial<DocumentAnnotation> = {}): DocumentAnnotation {
   const available = { available: true } as const;
   return {
@@ -703,7 +709,7 @@ describe('AnnotationEditorPopover', () => {
   it('coalesces document scrolling into one live-anchor resolution per frame', () => {
     vi.useFakeTimers();
     const host = document.body.createDiv();
-    const viewport = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
     const popover = new AnnotationEditorPopover(host);
     Object.defineProperty(popover.element, 'getBoundingClientRect', {
       configurable: true,
@@ -756,7 +762,7 @@ describe('AnnotationEditorPopover', () => {
     }
     vi.stubGlobal('ResizeObserver', FakeResizeObserver);
     const host = document.body.createDiv();
-    const viewport = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
     Object.defineProperty(host, 'getBoundingClientRect', {
       configurable: true,
       value: () => new DOMRect(0, 0, 900, 700),
@@ -812,7 +818,7 @@ describe('AnnotationEditorPopover', () => {
   it('switches a materialized selection to its live native annotation anchor', async () => {
     vi.useFakeTimers();
     const host = document.body.createDiv();
-    const viewport = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
     Object.defineProperty(viewport, 'getBoundingClientRect', {
       configurable: true,
       value: () => new DOMRect(0, 0, 800, 600),
@@ -858,7 +864,7 @@ describe('AnnotationEditorPopover', () => {
 
   it('flips a live annotation above from the full anchor top edge', () => {
     const host = document.body.createDiv();
-    const viewport = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
     Object.defineProperty(viewport, 'getBoundingClientRect', {
       configurable: true,
       value: () => new DOMRect(0, 0, 500, 250),
@@ -890,7 +896,7 @@ describe('AnnotationEditorPopover', () => {
   it('closes instead of floating when its live annotation anchor is detached', () => {
     vi.useFakeTimers();
     const host = document.body.createDiv();
-    const viewport = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
     const popover = new AnnotationEditorPopover(host);
     const request = {
       ...editorRequest({ annotation: editableAnnotation(), kind: 'annotation' }),
@@ -912,7 +918,7 @@ describe('AnnotationEditorPopover', () => {
   it('closes when scrolling moves its live anchor outside the document viewport', () => {
     vi.useFakeTimers();
     const host = document.body.createDiv();
-    const viewport = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
     const popover = new AnnotationEditorPopover(host);
     Object.defineProperty(host, 'getBoundingClientRect', {
       configurable: true,
@@ -944,7 +950,7 @@ describe('AnnotationEditorPopover', () => {
   it('removes live-anchor scroll work when destroyed', () => {
     vi.useFakeTimers();
     const host = document.body.createDiv();
-    const viewport = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
     const popover = new AnnotationEditorPopover(host);
     const resolveAnchor = vi.fn(() => new DOMRect(100, 100, 20, 10));
     popover.open({
@@ -980,7 +986,7 @@ describe('AnnotationEditorPopover', () => {
     }
     vi.stubGlobal('ResizeObserver', FakeResizeObserver);
     const host = document.body.createDiv();
-    const viewport = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
     const unrelated = document.body.createEl('button');
     const creation = deferred<DocumentAnnotation>();
     const onClose = vi.fn();
@@ -1329,6 +1335,7 @@ describe('AnnotationEditorPopover', () => {
       onCreate: () => creation.promise,
     };
     const popover = new AnnotationEditorPopover(host);
+    popover.setAnnotationTargets(annotationTargets);
     popover.open(request);
     popover.element.querySelector<HTMLButtonElement>('[data-editor-color="#ffd400"]')?.click();
 
@@ -2521,6 +2528,7 @@ describe('AnnotationEditorPopover', () => {
     const onClose = vi.fn();
     const onCreate = vi.fn(() => creation.promise);
     const popover = new AnnotationEditorPopover(host);
+    popover.setAnnotationTargets(annotationTargets);
     popover.open({
       ...editorRequest({ kind: 'selection', selection: chosenSelection }),
       onClose,
@@ -2571,6 +2579,7 @@ describe('AnnotationEditorPopover', () => {
     const disabledLayer = host.createDiv({ cls: 'annotationEditorLayer disabled nonEditing' });
     const onClose = vi.fn();
     const popover = new AnnotationEditorPopover(host);
+    popover.setAnnotationTargets(annotationTargets);
     popover.open({
       ...editorRequest({ annotation: editableAnnotation(), kind: 'annotation' }),
       onClose,
@@ -2593,6 +2602,7 @@ describe('AnnotationEditorPopover', () => {
     otherLayer.tabIndex = -1;
     const onClose = vi.fn();
     const popover = new AnnotationEditorPopover(host);
+    popover.setAnnotationTargets(annotationTargets);
     popover.open({
       ...editorRequest({ annotation: editableAnnotation(), kind: 'annotation' }),
       onClose,
@@ -2611,7 +2621,7 @@ describe('AnnotationEditorPopover', () => {
 
   it('keeps an annotation editor open across the current PDF viewer focus handoff', async () => {
     const host = document.body.createDiv({ cls: 'abyss-documents' });
-    const viewer = host.createDiv({ cls: 'pdfViewerContainer' });
+    const viewer = host.createDiv({ attr: { 'data-document-viewport': '' } });
     viewer.tabIndex = -1;
     const onClose = vi.fn();
     const popover = new AnnotationEditorPopover(host);
@@ -2748,4 +2758,60 @@ describe('AnnotationEditorPopover', () => {
 
     host.remove();
   });
+});
+
+it('moves palette focus independently from color edits and disposes the previous group', () => {
+  const host = document.body.createDiv();
+  const editor = new AnnotationEditorPopover(host);
+  const request = editorRequest({ kind: 'annotation', annotation: editableAnnotation() });
+  editor.open(request);
+  const [first, second] = editor.element.querySelectorAll<HTMLButtonElement>('[data-editor-color]');
+  if (first === undefined || second === undefined) throw new Error('Missing palette');
+  first.focus();
+  first.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  expect(document.activeElement).toBe(second);
+  expect(second.tabIndex).toBe(0);
+  expect(first.tabIndex).toBe(-1);
+  expect(request.onUpdate).not.toHaveBeenCalled();
+  editor.destroy();
+  host.remove();
+});
+
+it('anchors a touch sheet above the keyboard and tracks visual viewport panning', async () => {
+  const host = document.body.createDiv();
+  const visual = Object.assign(new EventTarget(), {
+    height: 360,
+    width: 390,
+    offsetTop: 10,
+    offsetLeft: 0,
+    scale: 1,
+  });
+  vi.stubGlobal('visualViewport', visual);
+  vi.stubGlobal('matchMedia', (query: string) => ({
+    matches: query.includes('coarse'),
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }));
+  const editor = new AnnotationEditorPopover(host);
+  try {
+    vi.spyOn(editor.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 304, 120));
+    let anchor = new DOMRect(100, 160, 20, 10);
+    editor.open({
+      ...editorRequest({ kind: 'annotation', annotation: editableAnnotation() }),
+      resolveAnchor: () => anchor,
+    });
+    editor.element.querySelector('textarea')?.focus();
+    anchor = new DOMRect(100, 600, 20, 10);
+    expect(editor.element.dataset['presentation']).toBe('sheet');
+    expect(editor.element.style.top).toBe('242px');
+    visual.offsetTop = 60;
+    visual.dispatchEvent(new Event('scroll'));
+    await vi.waitFor(() => {
+      expect(editor.element.style.top).toBe('292px');
+    });
+  } finally {
+    editor.destroy();
+    vi.unstubAllGlobals();
+    host.remove();
+  }
 });

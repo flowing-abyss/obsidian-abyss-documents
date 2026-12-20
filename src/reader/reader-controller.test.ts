@@ -817,7 +817,9 @@ describe('ReaderController', () => {
       shell.createShell,
     );
     await controller.open(pdf, createDiv());
-    const scroller = shell.created.documentHost.createDiv({ cls: 'pdfViewerContainer' });
+    const scroller = shell.created.documentHost.createDiv({
+      attr: { 'data-document-viewport': '' },
+    });
     Object.defineProperty(scroller, 'getBoundingClientRect', {
       configurable: true,
       value: () => new DOMRect(0, 0, 800, 600),
@@ -8275,6 +8277,27 @@ describe('reader capabilities', () => {
     await controller.close();
   });
 
+  it('keeps a restricted session read-only even when its adapter supplies editing operations', async () => {
+    const [file] = files('Books/Signed.pdf');
+    if (file === undefined) throw new Error('Missing fixture');
+    const vp = editableViewport();
+    const source = session(file.path, vp);
+    Object.assign(source.value, {
+      annotationCapabilities: {
+        readOnlyReason: { code: 'signed-document', message: 'Signed PDF' },
+      },
+    });
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
+      shell.createShell,
+    );
+    await controller.open(file, createDiv());
+    expect(shell.created.features.writable).toBe(false);
+    expect(shell.created.features.tabs).toContain('annotations');
+    await controller.close();
+  });
+
   it('selects the first supported tab and omits unavailable panels, shortcuts and tools', async () => {
     const [file] = files('Books/Search.epub');
     if (file === undefined) throw new Error('Missing fixture');
@@ -8300,4 +8323,32 @@ describe('reader capabilities', () => {
     expect(sidebar?.outlinePanel).toBeUndefined();
     await controller.close();
   });
+});
+
+it('reserves the toolbar during a slow open but exposes it only when the session can act', async () => {
+  const [file] = files('Books/Slow.pdf');
+  if (file === undefined) throw new Error('Missing fixture');
+  const source = session(file.path);
+  const gate = deferred<void>();
+  const adapter = adapterFor(file.path, source);
+  adapter.open.mockImplementation(async () => {
+    await gate.promise;
+    return source.value;
+  });
+  const shell = capturingShellFactory();
+  const controller = new ReaderController(
+    new DocumentAdapterRegistry([adapter.value]),
+    shell.createShell,
+  );
+  const opening = controller.open(file, createDiv());
+  await vi.waitFor(() => {
+    expect(adapter.open).toHaveBeenCalledOnce();
+  });
+  expect(shell.created.root.getAttribute('aria-busy')).toBe('true');
+  gate.resolve();
+  await opening;
+  expect(shell.created.root.hasAttribute('aria-busy')).toBe(false);
+  shell.created.toolbar.sidebarButton.click();
+  expect(shell.created.sidebar?.isOpen).toBe(true);
+  await controller.close();
 });

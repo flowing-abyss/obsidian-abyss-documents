@@ -1,3 +1,4 @@
+import { isComposing } from '@ui-sdk/core';
 import type { IconName, Menu } from 'obsidian';
 import {
   DEFAULT_READER_LAYOUT,
@@ -6,8 +7,9 @@ import {
   type ReadingProfileId,
 } from '../document-core/reading.js';
 import { createIconButton } from './icon-button.js';
-import { bindMenuTriggerEvents, ReaderMenu, shouldRestoreMenuTriggerFocus } from './menu-focus.js';
 import { ALL_READER_FEATURES, type ReaderFeatures } from './reader-features.js';
+import { ReaderMenus } from './reader-menus.js';
+import { applyInputHints } from './text-editing-guard.js';
 
 export type ReaderToolbarIntent =
   | { readonly type: 'toggle-sidebar' }
@@ -30,11 +32,6 @@ interface FitChoice {
   readonly value: ReaderScale;
 }
 
-interface ActiveMenu {
-  readonly menu: Menu;
-  readonly trigger: HTMLButtonElement;
-}
-
 const PROFILE_CHOICES: readonly ProfileChoice[] = [
   { id: 'default', label: 'Default' },
   { id: 'follow-obsidian', label: 'Follow Obsidian' },
@@ -51,142 +48,6 @@ const FIT_CHOICES: readonly FitChoice[] = [
 ];
 
 const COMPACT_TOOLBAR_WIDTH = 760;
-const LONG_PRESS_DELAY_MS = 500;
-const LONG_PRESS_MOVE_TOLERANCE = 10;
-
-function isLongPressPointer(event: PointerEvent): boolean {
-  return event.pointerType !== 'mouse' && event.isPrimary && event.button === 0;
-}
-
-/** @internal Shared gesture state for the reader toolbar's split controls. */
-export class LongPressMenuGesture {
-  private clickSuppressionTimer: number | null = null;
-  private pointerId: number | null = null;
-  private startX = 0;
-  private startY = 0;
-  private suppressClick = false;
-  private timer: number | null = null;
-
-  constructor(
-    private readonly trigger: HTMLElement,
-    private readonly ownerWindow: Window,
-    private readonly show: () => void,
-  ) {}
-
-  readonly onPointerDown = (event: PointerEvent): void => {
-    if (!isLongPressPointer(event)) return;
-    this.clearTimer();
-    this.pointerId = event.pointerId;
-    this.startX = event.clientX;
-    this.startY = event.clientY;
-    this.clearClickSuppression();
-    try {
-      if (typeof this.trigger.setPointerCapture === 'function')
-        this.trigger.setPointerCapture(this.pointerId);
-    } catch (cause) {
-      // Capture is optional if the pointer has already left the active set.
-      if (!(cause instanceof DOMException && cause.name === 'NotFoundError')) throw cause;
-    }
-    this.timer = this.ownerWindow.setTimeout(() => {
-      this.timer = null;
-      if (this.pointerId === null) return;
-      this.suppressClick = true;
-      this.show();
-    }, LONG_PRESS_DELAY_MS);
-  };
-
-  readonly onPointerMove = (event: PointerEvent): void => {
-    if (
-      event.pointerId !== this.pointerId ||
-      Math.hypot(event.clientX - this.startX, event.clientY - this.startY) <=
-        LONG_PRESS_MOVE_TOLERANCE
-    )
-      return;
-    this.clearTimer();
-  };
-
-  readonly onPointerUp = (event: PointerEvent): void => {
-    if (event.pointerId !== this.pointerId) return;
-    this.clearTimer();
-    this.releasePointer();
-    if (!this.suppressClick) return;
-    event.preventDefault();
-    this.scheduleClickSuppressionCleanup();
-  };
-
-  readonly onPointerCancel = (event: PointerEvent): void => {
-    if (event.pointerId !== this.pointerId) return;
-    this.clearTimer();
-    this.releasePointer();
-    if (this.suppressClick) this.scheduleClickSuppressionCleanup();
-    else this.clearClickSuppression();
-  };
-
-  consumeClick(): boolean {
-    if (!this.suppressClick) return false;
-    this.clearClickSuppression();
-    return true;
-  }
-
-  handleContextMenu(event: MouseEvent, showContextMenu: () => void): boolean {
-    if (this.pointerId === null && !this.suppressClick) return false;
-    event.preventDefault();
-    event.stopPropagation();
-    this.clearTimer();
-    if (!this.suppressClick) {
-      this.suppressClick = true;
-      showContextMenu();
-    }
-    return true;
-  }
-
-  destroy(): void {
-    this.clearTimer();
-    this.clearClickSuppression();
-    this.releasePointer();
-  }
-
-  private clearTimer(): void {
-    if (this.timer === null) return;
-    this.ownerWindow.clearTimeout(this.timer);
-    this.timer = null;
-  }
-
-  private clearClickSuppression(): void {
-    if (this.clickSuppressionTimer !== null) {
-      this.ownerWindow.clearTimeout(this.clickSuppressionTimer);
-      this.clickSuppressionTimer = null;
-    }
-    this.suppressClick = false;
-  }
-
-  private scheduleClickSuppressionCleanup(): void {
-    if (!this.suppressClick) return;
-    if (this.clickSuppressionTimer !== null)
-      this.ownerWindow.clearTimeout(this.clickSuppressionTimer);
-    this.clickSuppressionTimer = this.ownerWindow.setTimeout(() => {
-      this.clickSuppressionTimer = null;
-      this.suppressClick = false;
-    }, 1_000);
-  }
-
-  private releasePointer(): void {
-    const releasedPointerId = this.pointerId;
-    this.pointerId = null;
-    releaseCapturedPointer(this.trigger, releasedPointerId);
-  }
-}
-
-function releaseCapturedPointer(trigger: HTMLElement, pointerId: number | null): void {
-  if (
-    pointerId !== null &&
-    typeof trigger.hasPointerCapture === 'function' &&
-    trigger.hasPointerCapture(pointerId)
-  ) {
-    trigger.releasePointerCapture(pointerId);
-  }
-}
-
 export class ReaderToolbar {
   private available = ALL_READER_FEATURES;
   private readonly navigation: HTMLElement;
@@ -197,12 +58,12 @@ export class ReaderToolbar {
   readonly sidebarButton: HTMLButtonElement;
 
   private readonly cleanups: Array<() => void> = [];
-  private readonly focusFrames = new Set<number>();
+  private readonly menus: ReaderMenus;
   private readonly nextButton: HTMLButtonElement;
   private readonly pageInput: HTMLInputElement;
   private readonly pageTotal: HTMLElement;
   private readonly previousButton: HTMLButtonElement;
-  private activeMenu: ActiveMenu | null = null;
+
   private currentLayout: ReaderLayout = DEFAULT_READER_LAYOUT;
   private currentPageIndex = 0;
   private currentProfile: ReadingProfileId = 'default';
@@ -216,7 +77,7 @@ export class ReaderToolbar {
   ) {
     this.root = host;
     this.root.addClass('abyss-reader-toolbar');
-    this.bindMenuKeyboardToggle();
+    this.menus = new ReaderMenus(this.root);
     const left = this.root.createDiv({
       cls: 'abyss-reader-toolbar-zone',
       attr: { 'data-toolbar-zone': 'left' },
@@ -253,12 +114,12 @@ export class ReaderToolbar {
       attr: {
         'aria-label': 'Current page',
         'data-control': 'page-field',
-        inputmode: 'numeric',
         min: '1',
         step: '1',
       },
       type: 'number',
     });
+    applyInputHints(this.pageInput, 'numeric');
     this.listen(this.pageInput, 'keydown', (event) => {
       this.onPageKeyDown(event);
     });
@@ -281,12 +142,8 @@ export class ReaderToolbar {
 
     const overflow = this.iconButton('overflow', 'More options', 'ellipsis', right);
     this.overflow = overflow;
-    overflow.setAttribute('aria-haspopup', 'menu');
-    overflow.setAttribute('aria-expanded', 'false');
-    this.bindMenuTrigger(overflow, () => {
-      this.showMenuAtButton(overflow, (menu) => {
-        this.addOverflowChoices(menu);
-      });
+    this.menus.bind(overflow, (menu) => {
+      this.addOverflowChoices(menu);
     });
     this.refreshPageState();
   }
@@ -301,13 +158,7 @@ export class ReaderToolbar {
     this.navigation.hidden = !features.pages;
     this.zoom.hidden = !features.zoom;
     this.annotationHost.hidden = !features.annotationTools;
-    this.overflow.hidden = !(
-      features.layout ||
-      features.appearance ||
-      features.exportAnnotations ||
-      features.zoom ||
-      features.writable
-    );
+    this.updateOverflow(features);
     this.root.hidden =
       this.sidebarButton.hidden &&
       this.navigation.hidden &&
@@ -315,22 +166,18 @@ export class ReaderToolbar {
       this.overflow.hidden;
   }
 
+  private updateOverflow(features: ReaderFeatures): void {
+    const persistent = features.layout || features.appearance || features.exportAnnotations;
+    this.overflow.hidden = !(persistent || features.zoom || features.writable);
+    if (persistent) delete this.overflow.dataset['overflow'];
+    else if (features.zoom && features.writable) this.overflow.dataset['overflow'] = 'both';
+    else this.overflow.dataset['overflow'] = features.zoom ? 'zoom' : 'tools';
+  }
+
   setPageCount(pageCount: number): void {
     this.pageCount = Number.isFinite(pageCount) ? Math.max(0, Math.floor(pageCount)) : 0;
     this.currentPageIndex = this.clampPageIndex(this.currentPageIndex);
     this.refreshPageState();
-  }
-
-  private bindMenuKeyboardToggle(): void {
-    this.cleanups.push(
-      bindMenuTriggerEvents(
-        this.root,
-        () => this.activeMenu?.trigger ?? null,
-        () => {
-          this.activeMenu?.menu.hide();
-        },
-      ),
-    );
   }
 
   setCurrentPage(pageIndex: number): void {
@@ -354,10 +201,7 @@ export class ReaderToolbar {
     if (this.destroyed) return;
     this.destroyed = true;
     for (const cleanup of this.cleanups.splice(0)) cleanup();
-    this.activeMenu?.menu.hide();
-    this.activeMenu = null;
-    for (const frame of this.focusFrames) this.root.win.cancelAnimationFrame(frame);
-    this.focusFrames.clear();
+    this.menus.unload();
   }
 
   private createZoom(left: HTMLElement): HTMLElement {
@@ -387,57 +231,15 @@ export class ReaderToolbar {
     });
     const fit = this.iconButton('fit', 'Fit width', 'scan-line', split);
     fit.addClass('abyss-reader-split-main');
-    fit.setAttribute('aria-haspopup', 'menu');
-    fit.setAttribute('aria-expanded', 'false');
-    const showFitMenu = (): void => {
-      this.showMenuAtButton(fit, (menu) => {
-        this.addFitChoices(menu);
-      });
+    const populate = (menu: Menu): void => {
+      this.addFitChoices(menu);
     };
-    const longPress = this.bindLongPressMenuTrigger(fit, showFitMenu);
-    this.listen(fit, 'click', (event) => {
-      if (event.button !== 0) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (longPress.consumeClick()) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
+    this.menus.bindPrimary(fit, populate, () => {
       this.onIntent({ type: 'set-scale', scale: 'page-width' });
     });
-    this.listen(fit, 'keydown', (event) => {
-      const opensFitMenu = event.key === 'ArrowDown' || (event.key === 'F10' && event.shiftKey);
-      if (!opensFitMenu) return;
-      event.preventDefault();
-      showFitMenu();
-    });
-    this.listen(fit, 'contextmenu', (event) => {
-      if (
-        longPress.handleContextMenu(event, () => {
-          this.showMenuAtEvent(fit, event, (menu) => {
-            this.addFitChoices(menu);
-          });
-        })
-      )
-        return;
-      event.preventDefault();
-      this.showMenuAtEvent(fit, event, (menu) => {
-        this.addFitChoices(menu);
-      });
-    });
-
     const fitMenu = this.iconButton('fit-menu', 'Fit options', 'chevron-down', split);
     fitMenu.addClass('abyss-reader-split-menu');
-    fitMenu.setAttribute('aria-haspopup', 'menu');
-    fitMenu.setAttribute('aria-expanded', 'false');
-    this.bindMenuTrigger(fitMenu, () => {
-      this.showMenuAtButton(fitMenu, (menu) => {
-        this.addFitChoices(menu);
-      });
-    });
+    this.menus.bind(fitMenu, populate);
   }
 
   private iconButton(
@@ -466,6 +268,7 @@ export class ReaderToolbar {
   }
 
   private onPageKeyDown(event: KeyboardEvent): void {
+    if (isComposing(event)) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       this.restorePageField();
@@ -687,95 +490,6 @@ export class ReaderToolbar {
           this.onIntent({ type: 'export-annotations' });
         });
     });
-  }
-
-  private showMenuAtButton(trigger: HTMLButtonElement, populate: (menu: Menu) => void): void {
-    const menu = this.createMenu(trigger);
-    if (menu === null) return;
-    populate(menu);
-    const bounds = trigger.getBoundingClientRect();
-    menu.showAtPosition({ x: bounds.left, y: bounds.bottom }, this.root.doc);
-  }
-
-  private showMenuAtEvent(
-    trigger: HTMLButtonElement,
-    event: MouseEvent,
-    populate: (menu: Menu) => void,
-  ): void {
-    const menu = this.createMenu(trigger);
-    if (menu === null) return;
-    populate(menu);
-    menu.showAtMouseEvent(event);
-  }
-
-  private createMenu(trigger: HTMLButtonElement): Menu | null {
-    if (this.activeMenu?.trigger === trigger) {
-      this.activeMenu.menu.hide();
-      return null;
-    }
-    this.activeMenu?.menu.hide();
-    const menu = new ReaderMenu();
-    menu.setUseNativeMenu(false);
-    menu.setParentElement(trigger);
-    this.activeMenu = { menu, trigger };
-    trigger.setAttribute('aria-expanded', 'true');
-    menu.onHide(() => {
-      if (this.activeMenu?.menu === menu) this.activeMenu = null;
-      trigger.setAttribute('aria-expanded', 'false');
-      this.restoreMenuTriggerFocus(trigger);
-    });
-    return menu;
-  }
-
-  private restoreMenuTriggerFocus(trigger: HTMLButtonElement): void {
-    const frame = this.root.win.requestAnimationFrame(() => {
-      this.focusFrames.delete(frame);
-      if (
-        !this.destroyed &&
-        this.activeMenu === null &&
-        trigger.isConnected &&
-        shouldRestoreMenuTriggerFocus(trigger)
-      ) {
-        trigger.focus();
-      }
-    });
-    this.focusFrames.add(frame);
-  }
-
-  private bindMenuTrigger(trigger: HTMLButtonElement, show: () => void): void {
-    let lastTouchPointerUp = Number.NEGATIVE_INFINITY;
-    this.listen(trigger, 'pointerup', (event) => {
-      if (event.pointerType !== 'touch') return;
-      event.preventDefault();
-      lastTouchPointerUp = event.timeStamp;
-      show();
-    });
-    this.listen(trigger, 'click', (event) => {
-      const elapsed = event.timeStamp - lastTouchPointerUp;
-      if (event.detail > 0 && elapsed >= 0 && elapsed < 750) return;
-      show();
-    });
-    this.listen(trigger, 'keydown', (event) => {
-      if (event.key !== 'ArrowDown') return;
-      event.preventDefault();
-      show();
-    });
-  }
-
-  private bindLongPressMenuTrigger(
-    trigger: HTMLButtonElement,
-    show: () => void,
-  ): LongPressMenuGesture {
-    const gesture = new LongPressMenuGesture(trigger, this.root.win, show);
-    this.listen(trigger, 'pointerdown', gesture.onPointerDown);
-    this.listen(trigger, 'pointermove', gesture.onPointerMove);
-    this.listen(trigger, 'pointerup', gesture.onPointerUp);
-    this.listen(trigger, 'pointercancel', gesture.onPointerCancel);
-    this.listen(trigger, 'lostpointercapture', gesture.onPointerCancel);
-    this.cleanups.push(() => {
-      gesture.destroy();
-    });
-    return gesture;
   }
 
   private isCompact(): boolean {

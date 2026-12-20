@@ -16,7 +16,9 @@ export function createIconButton(
     attr: {
       'aria-label': options.label,
       ...(options.control === undefined ? {} : { 'data-control': options.control }),
-      'data-toolbar-control': '',
+      ...(parent.closest('.abyss-reader-toolbar,.abyss-annotation-toolbar') === null
+        ? {}
+        : { 'data-toolbar-control': '' }),
     },
     type: 'button',
   });
