@@ -16,6 +16,7 @@ import type {
 import { AnnotationToolbar, type AnnotationToolbarIntent } from './annotation-toolbar.js';
 import type { ResolvedAnnotationPanelActivation } from './annotations-panel.js';
 import type { AnnotationSuggestionProvider } from './link-suggestions.js';
+import { type ReaderFeatures } from './reader-features.js';
 import type { ObsidianTheme } from './reading-profiles.js';
 import { ReaderSidebar, type ReaderSidebarCallbacks, type ReaderSidebarTab } from './sidebar.js';
 import { ReaderToolbar, type ReaderToolbarIntent } from './toolbar.js';
@@ -112,6 +113,10 @@ export class ReaderShell implements AnnotationInteractionHost {
     });
   }
 
+  get features(): ReaderFeatures {
+    return this.toolbar.features;
+  }
+
   get sidebar(): ReaderSidebar | null {
     return this.sidebarValue;
   }
@@ -190,7 +195,7 @@ export class ReaderShell implements AnnotationInteractionHost {
       annotation.identity.kind === 'stable'
         ? annotation.identity.id
         : annotation.identity.fingerprint;
-    this.sidebarValue?.annotationsPanel.selectAnnotation(id, false);
+    this.sidebarValue?.annotationsPanel?.selectAnnotation(id, false);
   }
 
   private captureAnnotationEditorLifecycle(
@@ -199,9 +204,7 @@ export class ReaderShell implements AnnotationInteractionHost {
     generation: number,
   ): AnnotationEditorLifecycle {
     const selectedRow = captureSelectedRow
-      ? (this.sidebarValue?.annotationsPanel.root.querySelector<HTMLButtonElement>(
-          '.abyss-annotation-card[aria-current="true"]',
-        ) ?? undefined)
+      ? (this.selectedAnnotationCard() ?? undefined)
       : undefined;
     const selectedRowId = selectedRow?.dataset['annotationRowId'];
     const sidebarInvoker =
@@ -209,6 +212,12 @@ export class ReaderShell implements AnnotationInteractionHost {
         ? selectedRow
         : undefined;
     return { generation, selectedRowId, sidebarInvoker };
+  }
+
+  private selectedAnnotationCard(): HTMLButtonElement | null | undefined {
+    return this.sidebarValue?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
+      '.abyss-annotation-card[aria-current="true"]',
+    );
   }
 
   private ownsSidebarFocusTransfer(sidebarInvoker: HTMLButtonElement | undefined): boolean {
@@ -262,10 +271,7 @@ export class ReaderShell implements AnnotationInteractionHost {
     context: AnnotationEditorCloseContext | undefined,
   ): boolean {
     const contextFocusTarget = context?.focusTarget;
-    const currentSelected =
-      this.sidebarValue?.annotationsPanel.root.querySelector<HTMLButtonElement>(
-        '.abyss-annotation-card[aria-current="true"]',
-      );
+    const currentSelected = this.selectedAnnotationCard();
     return (
       reason === 'escape' &&
       this.root.doc.activeElement === focusAtCloseStart &&
@@ -284,7 +290,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   }
 
   resolveAnnotationActivation(rowId: string): ResolvedAnnotationPanelActivation | null {
-    return this.sidebarValue?.annotationsPanel.resolveActivation(rowId) ?? null;
+    return this.sidebarValue?.annotationsPanel?.resolveActivation(rowId) ?? null;
   }
 
   closeAnnotationEditor(reason?: AnnotationEditorCloseReason): boolean {
@@ -337,15 +343,19 @@ export class ReaderShell implements AnnotationInteractionHost {
 
   openSidebar(tab: ReaderSidebarTab, callbacks: ReaderSidebarCallbacks): ReaderSidebar {
     if (this.sidebarValue?.isOpen !== true) this.captureSidebarInvoker();
-    this.sidebarValue ??= new ReaderSidebar(this.body, {
-      ...callbacks,
-      onClose: () => {
-        this.setSidebarPressed(false);
-        this.focusReturn.restore();
-        this.announce('Document sidebar closed');
-        callbacks.onClose();
+    this.sidebarValue ??= new ReaderSidebar(
+      this.body,
+      {
+        ...callbacks,
+        onClose: () => {
+          this.setSidebarPressed(false);
+          this.focusReturn.restore();
+          this.announce('Document sidebar closed');
+          callbacks.onClose();
+        },
       },
-    });
+      { tabs: this.features.tabs },
+    );
     if (this.sidebarValue.root.nextElementSibling !== this.documentHost)
       this.body.insertBefore(this.sidebarValue.root, this.documentHost);
     this.sidebarValue.open(tab);
@@ -412,13 +422,18 @@ export class ReaderShell implements AnnotationInteractionHost {
     if (this.handlePagedNavigationShortcut(event)) return;
     if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
     const key = event.key.toLocaleLowerCase();
-    if (key === 'f') {
+    if (key === 'f' && this.features.tabs.includes('search')) {
       event.preventDefault();
       event.stopPropagation();
       this.intentHandler({ type: 'open-sidebar', tab: 'search' });
       return;
     }
-    if (key !== 'z' || isTextEditingTarget(event.target, this.root)) return;
+    this.handleHistoryShortcut(key, event);
+  }
+
+  private handleHistoryShortcut(key: string, event: KeyboardEvent): void {
+    if (!this.features.writable || key !== 'z' || isTextEditingTarget(event.target, this.root))
+      return;
     event.preventDefault();
     event.stopPropagation();
     this.intentHandler({ type: event.shiftKey ? 'redo-annotation' : 'undo-annotation' });
@@ -445,6 +460,7 @@ export class ReaderShell implements AnnotationInteractionHost {
 
   private pagedNavigationEnabled(event: KeyboardEvent): boolean {
     return (
+      this.features.pages &&
       this.currentLayout.scrolling === 'page-by-page' &&
       !event.ctrlKey &&
       !event.metaKey &&

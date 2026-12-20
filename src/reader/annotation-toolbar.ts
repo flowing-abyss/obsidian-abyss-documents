@@ -1,5 +1,5 @@
 import type { IconName, Menu } from 'obsidian';
-import type { PdfAnnotationTool } from '../adapters/pdf/pdf-annotation-editor.js';
+import type { AnnotationTool } from '../document-core/annotation-interaction.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { bindMenuTriggerEvents, ReaderMenu, shouldRestoreMenuTriggerFocus } from './menu-focus.js';
@@ -21,7 +21,7 @@ export type AnnotationToolbarIntent =
   | { readonly type: 'undo-annotation' }
   | { readonly type: 'redo-annotation' };
 
-type WritableAnnotationTool = Exclude<PdfAnnotationTool, 'select'>;
+type WritableAnnotationTool = Exclude<AnnotationTool, 'select'>;
 
 interface ToolChoice {
   readonly icon: IconName;
@@ -47,7 +47,7 @@ export class AnnotationToolbar {
   private readonly palette: readonly AnnotationPaletteEntry[];
   private readonly toolColors: Record<WritableAnnotationTool, string>;
   private activeMenu: ActiveMenu | null = null;
-  private currentTool: PdfAnnotationTool = 'select';
+  private currentTool: AnnotationTool = 'select';
   private destroyed = false;
 
   constructor(
@@ -189,7 +189,7 @@ export class AnnotationToolbar {
     }
   }
 
-  get tool(): PdfAnnotationTool {
+  get tool(): AnnotationTool {
     return this.currentTool;
   }
 
@@ -201,7 +201,7 @@ export class AnnotationToolbar {
     return this.toolColors[tool];
   }
 
-  setTool(tool: PdfAnnotationTool): void {
+  setTool(tool: AnnotationTool): void {
     this.currentTool = tool;
     this.root.dataset['annotationMode'] = tool === 'highlight' ? 'sticky-highlight' : tool;
     for (const button of Array.from(
@@ -232,7 +232,7 @@ export class AnnotationToolbar {
     this.root.remove();
   }
 
-  private chooseTool(tool: PdfAnnotationTool): void {
+  private chooseTool(tool: AnnotationTool): void {
     if (tool === 'select') {
       this.onIntent({ type: 'set-annotation-tool', tool });
       return;

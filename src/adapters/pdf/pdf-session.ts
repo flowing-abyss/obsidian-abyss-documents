@@ -20,6 +20,10 @@ import type { PdfRuntime } from './pdf-runtime.js';
 import { PdfTextSearch } from './pdf-text-search.js';
 
 const PDF_READ_CAPABILITIES: readonly DocumentCapability[] = [
+  'page-navigation',
+  'zoom',
+  'page-layout',
+  'reading-colors',
   'outline',
   'text-search',
   'existing-annotations',

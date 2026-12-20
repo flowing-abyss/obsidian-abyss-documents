@@ -1,12 +1,12 @@
 import type {
-  PdfAnnotationActivationResult,
-  PdfAnnotationActivationSource,
-  PdfAnnotationInteraction,
-  PdfAnnotationLogicalMode,
-  PdfAnnotationTool,
-} from '../adapters/pdf/pdf-annotation-editor.js';
-import type { PdfAnnotationFocus } from '../adapters/pdf/pdf-comment-bridge.js';
-import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
+  AnnotationActivationResult,
+  AnnotationActivationSource,
+  AnnotationFocus,
+  AnnotationInteraction,
+  AnnotationLogicalMode,
+  AnnotationTool,
+  TextSelection,
+} from '../document-core/annotation-interaction.js';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import type {
@@ -44,7 +44,7 @@ export interface AnnotationInteractionControllerOptions {
     cause: unknown,
     context: Readonly<Record<string, unknown>>,
   ) => void;
-  readonly onModeChange?: (mode: PdfAnnotationLogicalMode) => void;
+  readonly onModeChange?: (mode: AnnotationLogicalMode) => void;
   readonly onToolColorChange?: (tool: 'ink' | 'freetext', color: string) => void;
   readonly onAnnotationPreview?: (update: AnnotationEditorUpdate) => void;
   readonly onAnnotationDelete?: (annotations: readonly DocumentAnnotation[]) => void;
@@ -61,7 +61,7 @@ export interface AnnotationInteractionControllerOptions {
 interface QueuedStickySelection {
   readonly color: string;
   readonly intentRevision: number;
-  readonly selection: PdfTextSelection;
+  readonly selection: TextSelection;
 }
 
 const DEFAULT_COLOR = '#ffd400';
@@ -78,7 +78,7 @@ export class AnnotationInteractionController {
   private destroyed = false;
   private nativeNeutralization: Promise<void> = Promise.resolve();
   private nativeFocusGuard: NeutralizationFocusTracker | null = null;
-  private mode: PdfAnnotationLogicalMode = 'neutral';
+  private mode: AnnotationLogicalMode = 'neutral';
   private palette: readonly AnnotationPaletteEntry[];
   private quickRequestRevision = 0;
   private quickColorPending = false;
@@ -90,7 +90,7 @@ export class AnnotationInteractionController {
   private lastStickySelectionToken: string | null = null;
 
   constructor(
-    private readonly interaction: PdfAnnotationInteraction,
+    private readonly interaction: AnnotationInteraction,
     private readonly host: AnnotationInteractionHost,
     palette: readonly AnnotationPaletteEntry[],
     private readonly options: AnnotationInteractionControllerOptions = {},
@@ -132,7 +132,7 @@ export class AnnotationInteractionController {
     return this.nativeNeutralization;
   }
 
-  requestTool(tool: PdfAnnotationTool, color?: string): boolean {
+  requestTool(tool: AnnotationTool, color?: string): boolean {
     if (this.destroyed || (tool !== 'highlight' && tool !== 'select')) return false;
     if (this.activeEditorKind !== 'annotation' && !this.closeActiveSelection()) return false;
     this.quickColorPending = false;
@@ -153,8 +153,8 @@ export class AnnotationInteractionController {
 
   async activateAnnotation(
     stableId: string,
-    source: PdfAnnotationActivationSource,
-  ): Promise<PdfAnnotationActivationResult> {
+    source: AnnotationActivationSource,
+  ): Promise<AnnotationActivationResult> {
     if (activationUnavailable(this.destroyed, source)) return 'cancelled';
     this.discardQueuedStickySelection();
     if (this.activeEditorKind === 'annotation') {
@@ -235,7 +235,7 @@ export class AnnotationInteractionController {
     return true;
   }
 
-  private handleMode(mode: PdfAnnotationLogicalMode): void {
+  private handleMode(mode: AnnotationLogicalMode): void {
     if (this.destroyed) return;
     this.mode = mode;
     this.options.onModeChange?.(mode);
@@ -248,7 +248,7 @@ export class AnnotationInteractionController {
     this.publishQuickHighlightState();
   }
 
-  private disarmStickyForTerminalMode(mode: PdfAnnotationLogicalMode): void {
+  private disarmStickyForTerminalMode(mode: AnnotationLogicalMode): void {
     if (mode !== 'ink' && mode !== 'freetext' && mode !== 'disabled') return;
     this.discardQueuedStickySelection();
     this.stickyArmed = false;
@@ -271,7 +271,7 @@ export class AnnotationInteractionController {
     this.publishQuickHighlightState();
   }
 
-  private handleSelection(selection: PdfTextSelection | null): void {
+  private handleSelection(selection: TextSelection | null): void {
     if (this.activeAbort !== null) {
       this.queueActiveStickySelection(selection);
       return;
@@ -303,7 +303,7 @@ export class AnnotationInteractionController {
     this.closeActiveSelection();
   }
 
-  private commitStickySelection(selection: PdfTextSelection, color = this.activeColor): void {
+  private commitStickySelection(selection: TextSelection, color = this.activeColor): void {
     if (selection.token === this.lastStickySelectionToken) return;
     this.lastStickySelectionToken = selection.token;
     const revision = this.activeSelectionRevision + 1;
@@ -316,7 +316,7 @@ export class AnnotationInteractionController {
       });
   }
 
-  private openSelectionEditor(selection: PdfTextSelection): void {
+  private openSelectionEditor(selection: TextSelection): void {
     this.interaction.clearAnnotationSelection?.();
     const revision = this.activeSelectionRevision + 1;
     const opened = this.host.openAnnotationEditor({
@@ -361,7 +361,7 @@ export class AnnotationInteractionController {
     } else this.interaction.releaseSelection?.(selection.token);
   }
 
-  private handleAnnotationFocus(focus: PdfAnnotationFocus | null): void {
+  private handleAnnotationFocus(focus: AnnotationFocus | null): void {
     if (this.ignoreAnnotationFocus(focus)) return;
     const first = focus?.annotations[0];
     if (focus === null || first === undefined) {
@@ -416,7 +416,7 @@ export class AnnotationInteractionController {
     this.finishAnnotationFocusOpen(opened, target, revision, focus);
   }
 
-  private ignoreAnnotationFocus(focus: PdfAnnotationFocus | null): boolean {
+  private ignoreAnnotationFocus(focus: AnnotationFocus | null): boolean {
     if (!this.destroyed && this.activeAbort === null) return false;
     if (focus !== null) this.releaseAnnotationFocusLease(focus);
     return true;
@@ -426,7 +426,7 @@ export class AnnotationInteractionController {
     opened: boolean,
     target: AnnotationEditorTarget,
     revision: number,
-    focus: PdfAnnotationFocus,
+    focus: AnnotationFocus,
   ): void {
     if (!opened) {
       this.releaseAnnotationFocusLease(focus);
@@ -437,12 +437,12 @@ export class AnnotationInteractionController {
     this.ownedSelectionRevision = revision;
   }
 
-  private releaseAnnotationFocusLease(focus: PdfAnnotationFocus): void {
+  private releaseAnnotationFocusLease(focus: AnnotationFocus): void {
     focus.lease?.release();
   }
 
   private annotationFocusTarget(
-    focus: PdfAnnotationFocus,
+    focus: AnnotationFocus,
     first: DocumentAnnotation,
   ): AnnotationEditorTarget {
     if (focus.annotations.length > 1) return { annotations: focus.annotations, kind: 'multiple' };
@@ -662,7 +662,7 @@ export class AnnotationInteractionController {
     abort?.abort(new DOMException(message, 'AbortError'));
   }
 
-  private queueStickySelection(selection: PdfTextSelection): void {
+  private queueStickySelection(selection: TextSelection): void {
     if (this.destroyed) return;
     this.queuedStickySelection = {
       color: this.activeColor,
@@ -671,7 +671,7 @@ export class AnnotationInteractionController {
     };
   }
 
-  private queueActiveStickySelection(selection: PdfTextSelection | null): void {
+  private queueActiveStickySelection(selection: TextSelection | null): void {
     if (selection !== null && (this.stickyArmed || this.stickyArming))
       this.queueStickySelection(selection);
   }
@@ -833,13 +833,13 @@ function userFocusTarget(target: EventTarget | null, owner: ReaderOwnerWindow): 
 
 function shouldNeutralizeAnnotationFocus(
   target: AnnotationEditorTarget,
-  focus: PdfAnnotationFocus,
+  focus: AnnotationFocus,
 ): boolean {
   return target.kind !== 'readonly' || focus.editable;
 }
 
 function sidebarAnnotationEditorOptions(
-  focus: PdfAnnotationFocus,
+  focus: AnnotationFocus,
 ): { readonly sidebarInvokerRowId: string } | undefined {
   return focus.activation === undefined
     ? undefined
@@ -863,11 +863,11 @@ function isAbortFailure(cause: unknown): boolean {
   );
 }
 
-function activationSourceAborted(source: PdfAnnotationActivationSource): boolean {
+function activationSourceAborted(source: AnnotationActivationSource): boolean {
   return source.signal?.aborted === true;
 }
 
-function activationUnavailable(destroyed: boolean, source: PdfAnnotationActivationSource): boolean {
+function activationUnavailable(destroyed: boolean, source: AnnotationActivationSource): boolean {
   return destroyed || activationSourceAborted(source);
 }
 
@@ -893,7 +893,7 @@ function singleTargetAnnotation(target: AnnotationEditorTarget): DocumentAnnotat
   return null;
 }
 
-function selectionAnchor(selection: PdfTextSelection): DOMRect {
+function selectionAnchor(selection: TextSelection): DOMRect {
   const rect = selection.clientRects[selection.clientRects.length - 1] ?? selection.clientRect;
   return new DOMRect(rect.left, rect.top, rect.width, rect.height);
 }

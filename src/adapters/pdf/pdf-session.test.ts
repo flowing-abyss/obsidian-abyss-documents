@@ -203,7 +203,16 @@ describe('PdfDocumentSession', () => {
       pageCount: 3,
     });
     expect(session.capabilities).toEqual(
-      new Set(['outline', 'text-search', 'existing-annotations', 'annotation-write']),
+      new Set([
+        'page-navigation',
+        'zoom',
+        'page-layout',
+        'reading-colors',
+        'outline',
+        'text-search',
+        'existing-annotations',
+        'annotation-write',
+      ]),
     );
   });
 

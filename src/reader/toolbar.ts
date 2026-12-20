@@ -7,6 +7,7 @@ import {
 } from '../document-core/reading.js';
 import { createIconButton } from './icon-button.js';
 import { bindMenuTriggerEvents, ReaderMenu, shouldRestoreMenuTriggerFocus } from './menu-focus.js';
+import { ALL_READER_FEATURES, type ReaderFeatures } from './reader-features.js';
 
 export type ReaderToolbarIntent =
   | { readonly type: 'toggle-sidebar' }
@@ -187,6 +188,10 @@ function releaseCapturedPointer(trigger: HTMLElement, pointerId: number | null):
 }
 
 export class ReaderToolbar {
+  private available = ALL_READER_FEATURES;
+  private readonly navigation: HTMLElement;
+  private readonly zoom: HTMLElement;
+  private readonly overflow: HTMLButtonElement;
   readonly annotationHost: HTMLElement;
   readonly root: HTMLElement;
   readonly sidebarButton: HTMLButtonElement;
@@ -232,6 +237,7 @@ export class ReaderToolbar {
     });
 
     const navigation = center.createDiv({ cls: 'abyss-reader-toolbar-navigation' });
+    this.navigation = navigation;
     this.previousButton = this.iconButton(
       'previous-page',
       'Previous page',
@@ -269,20 +275,12 @@ export class ReaderToolbar {
       this.onIntent({ type: 'next-page' });
     });
 
-    const zoom = left.createDiv({ cls: 'abyss-reader-toolbar-zoom' });
-    const zoomOut = this.iconButton('zoom-out', 'Zoom out', 'minus', zoom);
-    this.listen(zoomOut, 'click', () => {
-      this.onIntent({ type: 'zoom-step', direction: -1 });
-    });
-    this.createFitControl(zoom);
-    const zoomIn = this.iconButton('zoom-in', 'Zoom in', 'plus', zoom);
-    this.listen(zoomIn, 'click', () => {
-      this.onIntent({ type: 'zoom-step', direction: 1 });
-    });
+    this.zoom = this.createZoom(left);
 
     this.annotationHost = right.createDiv({ cls: 'abyss-reader-toolbar-annotations' });
 
     const overflow = this.iconButton('overflow', 'More options', 'ellipsis', right);
+    this.overflow = overflow;
     overflow.setAttribute('aria-haspopup', 'menu');
     overflow.setAttribute('aria-expanded', 'false');
     this.bindMenuTrigger(overflow, () => {
@@ -291,6 +289,30 @@ export class ReaderToolbar {
       });
     });
     this.refreshPageState();
+  }
+
+  get features(): ReaderFeatures {
+    return this.available;
+  }
+
+  setFeatures(features: ReaderFeatures): void {
+    this.available = features;
+    this.sidebarButton.hidden = features.tabs.length === 0;
+    this.navigation.hidden = !features.pages;
+    this.zoom.hidden = !features.zoom;
+    this.annotationHost.hidden = !features.annotationTools;
+    this.overflow.hidden = !(
+      features.layout ||
+      features.appearance ||
+      features.exportAnnotations ||
+      features.zoom ||
+      features.writable
+    );
+    this.root.hidden =
+      this.sidebarButton.hidden &&
+      this.navigation.hidden &&
+      this.annotationHost.hidden &&
+      this.overflow.hidden;
   }
 
   setPageCount(pageCount: number): void {
@@ -336,6 +358,22 @@ export class ReaderToolbar {
     this.activeMenu = null;
     for (const frame of this.focusFrames) this.root.win.cancelAnimationFrame(frame);
     this.focusFrames.clear();
+  }
+
+  private createZoom(left: HTMLElement): HTMLElement {
+    const zoom = left.createDiv({ cls: 'abyss-reader-toolbar-zoom' });
+
+    const zoomOut = this.iconButton('zoom-out', 'Zoom out', 'minus', zoom);
+    this.listen(zoomOut, 'click', () => {
+      this.onIntent({ type: 'zoom-step', direction: -1 });
+    });
+    this.createFitControl(zoom);
+    const zoomIn = this.iconButton('zoom-in', 'Zoom in', 'plus', zoom);
+    this.listen(zoomIn, 'click', () => {
+      this.onIntent({ type: 'zoom-step', direction: 1 });
+    });
+
+    return zoom;
   }
 
   private createFitControl(parent: HTMLElement): void {
@@ -482,13 +520,22 @@ export class ReaderToolbar {
   }
 
   private addOverflowChoices(menu: Menu): void {
-    if (this.isCompact()) this.addCompactZoomChoices(menu);
-    if (this.isNarrowAnnotationToolbar()) this.addCompactAnnotationChoices(menu);
-    this.addLayoutChoices(menu);
-    menu.addSeparator();
-    this.addAppearanceChoices(menu);
-    menu.addSeparator();
-    this.addExportChoice(menu);
+    if (this.available.zoom && this.isCompact()) this.addCompactZoomChoices(menu);
+    if (this.available.writable && this.isNarrowAnnotationToolbar())
+      this.addCompactAnnotationChoices(menu);
+    this.addReadingChoices(menu);
+  }
+
+  private addReadingChoices(menu: Menu): void {
+    if (this.available.layout) this.addLayoutChoices(menu);
+    if (this.available.appearance) {
+      if (this.available.layout) menu.addSeparator();
+      this.addAppearanceChoices(menu);
+    }
+    if (this.available.exportAnnotations) {
+      if (this.available.layout || this.available.appearance) menu.addSeparator();
+      this.addExportChoice(menu);
+    }
   }
 
   private addCompactAnnotationChoices(menu: Menu): void {

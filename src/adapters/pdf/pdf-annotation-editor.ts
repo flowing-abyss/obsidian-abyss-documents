@@ -1,8 +1,16 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
 import { decodeAnnotationComment } from '../../annotation-tokens.js';
+import type {
+  AnnotationActivationResult as PdfAnnotationActivationResult,
+  AnnotationActivationSource as PdfAnnotationActivationSource,
+  AnnotationLogicalMode as PdfAnnotationLogicalMode,
+  AnnotationResolver as PdfAnnotationResolver,
+  AnnotationTool as PdfAnnotationTool,
+  ProjectedAnnotation as PdfProjectedAnnotation,
+  SelectionAction as PdfSelectionAction,
+} from '../../document-core/annotation-interaction.js';
 import type { AnnotationGeometry, DocumentAnnotation } from '../../document-core/annotations.js';
 import { beginReaderTimedOperation } from '../../reader-performance.js';
-import type { AnnotationPaletteEntry } from '../../settings.js';
 import type {
   PdfAnnotationFocus,
   PdfAnnotationFocusActivation,
@@ -10,31 +18,21 @@ import type {
   PdfCommentBridge,
 } from './pdf-comment-bridge.js';
 import type { PdfSelectionObserver, PdfTextSelection } from './pdf-selection-observer.js';
+export type {
+  AnnotationActivationResult as PdfAnnotationActivationResult,
+  AnnotationActivationSource as PdfAnnotationActivationSource,
+  AnnotationInteraction as PdfAnnotationInteraction,
+  AnnotationLogicalMode as PdfAnnotationLogicalMode,
+  AnnotationResolver as PdfAnnotationResolver,
+  AnnotationTool as PdfAnnotationTool,
+  ProjectedAnnotation as PdfProjectedAnnotation,
+  SelectionAction as PdfSelectionAction,
+} from '../../document-core/annotation-interaction.js';
 
 const SELECTION_TRANSACTION_TIMEOUT_MS = 2_000;
 const ANNOTATION_ACTIVATION_TIMEOUT_MS = 20_000;
 
-export type PdfAnnotationLogicalMode =
-  'neutral' | 'one-shot' | 'quick-highlight' | 'ink' | 'freetext' | 'disabled';
-
 export type PdfEditableAnnotationKind = 'highlight' | 'ink' | 'freetext';
-
-export type PdfAnnotationActivationResult = 'editable' | 'readonly' | 'cancelled';
-
-export type PdfAnnotationActivationSource = {
-  readonly clientPosition?: { readonly x: number; readonly y: number } | undefined;
-  readonly kind: 'root-click' | 'root-context' | 'sidebar';
-  readonly preserveNativeSelection?: boolean | undefined;
-  readonly rowId?: string | undefined;
-  readonly signal?: AbortSignal | undefined;
-};
-
-export interface PdfProjectedAnnotation {
-  readonly aliases?: readonly string[];
-  readonly annotation: DocumentAnnotation;
-  readonly editorUid?: string;
-  readonly stableId: string;
-}
 
 interface PdfProjectedTarget {
   readonly annotation: DocumentAnnotation;
@@ -46,49 +44,6 @@ export interface PdfProjectedHitTarget {
   readonly editorUid?: string;
   readonly stableId: string;
 }
-
-export type PdfAnnotationResolver = (
-  stableId: string,
-  signal: AbortSignal,
-) => Promise<DocumentAnnotation | null>;
-
-export type PdfSelectionAction =
-  | { readonly kind: 'highlight'; readonly color: string }
-  | { readonly kind: 'comment'; readonly color: string; readonly seed: string };
-
-export interface PdfAnnotationInteraction {
-  abortInteraction?(message: string): Promise<void>;
-  suspendInteractions?(): Promise<void>;
-  commitNativeTextEdit?(): void;
-  resumeInteractions?(): void;
-  onColor(listener: (color: string) => void): () => void;
-  onAnnotationFocus(listener: (focus: PdfAnnotationFocus | null) => void): () => void;
-  onSelection(listener: (selection: PdfTextSelection | null) => void): () => void;
-  onMode(listener: (mode: PdfAnnotationLogicalMode) => void): () => void;
-  commitSelection(
-    token: string,
-    action: PdfSelectionAction,
-    signal?: AbortSignal,
-  ): Promise<DocumentAnnotation | 'dismissed'>;
-  deleteAnnotations(annotations: readonly DocumentAnnotation[]): boolean;
-  focusAnnotation(
-    stableId: string,
-    source: PdfAnnotationActivationSource,
-  ): Promise<PdfAnnotationActivationResult>;
-  requestNativeTextEdit?(stableId: string): Promise<boolean> | null;
-  onNativeTextEdit?(listener: () => boolean): () => void;
-  selectAnnotation?(stableId: string): boolean;
-  clearAnnotationSelection?(): void;
-  retainSelection?(token: string): boolean;
-  releaseSelection?(token: string): boolean;
-  resolveAnnotationAnchor?(stableId: string): DOMRect | null;
-  resolveSelectionAnchor?(token: string): DOMRect | null;
-  setPalette?(palette: readonly AnnotationPaletteEntry[]): void;
-  setQuickHighlight(state: { readonly enabled: boolean; readonly color: string }): Promise<void>;
-  updateAnnotations(update: PdfAnnotationUpdate): boolean;
-}
-
-export type PdfAnnotationTool = 'select' | 'highlight' | 'ink' | 'freetext';
 
 export type PdfAnnotationParameter =
   | 'freetext-size'

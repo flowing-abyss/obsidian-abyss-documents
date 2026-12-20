@@ -1,21 +1,8 @@
-interface PdfSelectionRect {
-  readonly left: number;
-  readonly top: number;
-  readonly right: number;
-  readonly bottom: number;
-  readonly width: number;
-  readonly height: number;
-}
-
-export interface PdfTextSelection {
-  readonly token: string;
-  readonly text: string;
-  readonly pageIndex: number;
-  readonly clientRect: PdfSelectionRect;
-  readonly clientRects: readonly PdfSelectionRect[];
-  readonly input: 'pointer' | 'touch' | 'keyboard';
-}
-
+import type {
+  SelectionRect as PdfSelectionRect,
+  TextSelection as PdfTextSelection,
+} from '../../document-core/annotation-interaction.js';
+export type { TextSelection as PdfTextSelection } from '../../document-core/annotation-interaction.js';
 export interface PdfSelectionObserver {
   onSelection(listener: (selection: PdfTextSelection | null) => void): () => void;
   validate(token: string): 'current' | 'stale';

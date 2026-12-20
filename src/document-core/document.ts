@@ -1,9 +1,18 @@
 import type { TFile } from 'obsidian';
+import type { AnnotationEditor, AnnotationInteraction } from './annotation-interaction.js';
 import type { DocumentAnnotation } from './annotations.js';
 import type { ReaderLayout, ReaderScale, ReadingAppearance } from './reading.js';
 
 export type DocumentCapability =
-  'outline' | 'text-search' | 'existing-annotations' | 'annotation-write' | 'ocr';
+  | 'page-navigation'
+  | 'zoom'
+  | 'page-layout'
+  | 'reading-colors'
+  | 'outline'
+  | 'text-search'
+  | 'existing-annotations'
+  | 'annotation-write'
+  | 'ocr';
 
 export interface DocumentDescriptor {
   readonly path: string;
@@ -108,25 +117,30 @@ export type ViewportEvent =
   | { readonly type: 'render-error'; readonly pageIndex: number; readonly cause: unknown };
 
 export interface DocumentViewport {
+  readonly annotationEditor?: AnnotationEditor | null;
+  readonly annotationInteraction?: AnnotationInteraction | null;
   readonly pageCount: number;
   mount(host: HTMLElement): Promise<void>;
   goTo(location: DocumentLocation): Promise<void>;
-  setScale(scale: ReaderScale): void;
-  stepScale(direction: -1 | 1): void;
-  setLayout(layout: ReaderLayout): void;
-  setReadingColors(appearance: ReadingAppearance): void;
-  search(query: string): void;
-  searchAgain(direction: 'next' | 'previous'): void;
-  selectSearchHit(hit: SearchHit, query: string): Promise<void>;
+  setScale?(scale: ReaderScale): void;
+  stepScale?(direction: -1 | 1): void;
+  setLayout?(layout: ReaderLayout): void;
+  setReadingColors?(appearance: ReadingAppearance): void;
+  search?(query: string): void;
+  searchAgain?(direction: 'next' | 'previous'): void;
+  selectSearchHit?(hit: SearchHit, query: string): Promise<void>;
   onEvent(listener: (event: ViewportEvent) => void): () => void;
   focus(): void;
   destroy(): Promise<void>;
 }
 
 export interface DocumentSession {
+  readonly annotationCapabilities?: {
+    readonly readOnlyReason: { readonly message: string } | null;
+  };
   readonly descriptor: DocumentDescriptor;
   readonly capabilities: ReadonlySet<DocumentCapability>;
-  getOutline(): Promise<readonly OutlineItem[]>;
+  getOutline?(): Promise<readonly OutlineItem[]>;
   createViewport(): Promise<DocumentViewport>;
   close(): Promise<void>;
 }

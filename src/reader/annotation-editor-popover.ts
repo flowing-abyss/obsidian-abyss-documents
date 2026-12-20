@@ -1,5 +1,5 @@
 import { setIcon, setTooltip } from 'obsidian';
-import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
+import type { TextSelection } from '../document-core/annotation-interaction.js';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import {
@@ -12,7 +12,7 @@ import { focusableTarget, ownerWindow } from './owner-dom.js';
 import { isolateTextEditing } from './text-editing-guard.js';
 
 export type AnnotationEditorTarget =
-  | { readonly kind: 'selection'; readonly selection: PdfTextSelection }
+  | { readonly kind: 'selection'; readonly selection: TextSelection }
   | { readonly kind: 'annotation'; readonly annotation: DocumentAnnotation }
   | { readonly kind: 'multiple'; readonly annotations: readonly DocumentAnnotation[] }
   | { readonly kind: 'readonly'; readonly annotation: DocumentAnnotation };
@@ -20,7 +20,7 @@ export type AnnotationEditorTarget =
 export interface AnnotationEditorCreation {
   readonly color: string;
   readonly comment: string;
-  readonly selection: PdfTextSelection;
+  readonly selection: TextSelection;
 }
 
 export interface AnnotationEditorUpdate {
@@ -1340,7 +1340,7 @@ function anchorInViewport(rect: DOMRect, viewport: FixedViewportBounds): boolean
   );
 }
 
-function selectionAnchorRect(selection: PdfTextSelection): PdfTextSelection['clientRect'] {
+function selectionAnchorRect(selection: TextSelection): TextSelection['clientRect'] {
   return selection.clientRects[selection.clientRects.length - 1] ?? selection.clientRect;
 }
 

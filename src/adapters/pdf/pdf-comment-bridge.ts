@@ -1,6 +1,18 @@
+import type {
+  AnnotationFocus as PdfAnnotationFocus,
+  AnnotationFocusActivation as PdfAnnotationFocusActivation,
+  AnnotationFocusLease as PdfAnnotationFocusLease,
+  AnnotationUpdate as PdfAnnotationUpdate,
+} from '../../document-core/annotation-interaction.js';
 import { asAnnotationId, type DocumentAnnotation } from '../../document-core/annotations.js';
 import { ownerWindow } from '../../reader/owner-dom.js';
 import { PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE } from './pdf-runtime.js';
+export type {
+  AnnotationFocus as PdfAnnotationFocus,
+  AnnotationFocusActivation as PdfAnnotationFocusActivation,
+  AnnotationFocusLease as PdfAnnotationFocusLease,
+  AnnotationUpdate as PdfAnnotationUpdate,
+} from '../../document-core/annotation-interaction.js';
 
 const COMMENT_DIALOG_RESERVATION_TIMEOUT_MS = 2_000;
 const ANNOTATION_FOCUS_READINESS_TIMEOUT_MS = 2_000;
@@ -86,29 +98,6 @@ export interface PdfCommentDialogReservation {
 
 export type PdfCommentDialogCloseReason =
   'blur' | 'click-away' | 'delete-annotation' | 'escape' | 'external' | 'focus-away';
-
-export interface PdfAnnotationFocusActivation {
-  readonly kind: 'sidebar';
-  readonly rowId: string;
-}
-
-export interface PdfAnnotationFocus {
-  readonly activation?: PdfAnnotationFocusActivation | undefined;
-  readonly annotations: readonly DocumentAnnotation[];
-  readonly editable: boolean;
-  readonly lease?: PdfAnnotationFocusLease | undefined;
-  readonly position?: { readonly x: number; readonly y: number } | undefined;
-}
-
-export interface PdfAnnotationFocusLease {
-  release(): void;
-}
-
-export interface PdfAnnotationUpdate {
-  readonly annotations: readonly DocumentAnnotation[];
-  readonly color?: string | undefined;
-  readonly comment?: string | undefined;
-}
 
 interface PdfAnnotationFocusOptions {
   readonly activation?: PdfAnnotationFocusActivation | undefined;

@@ -25,6 +25,7 @@ export interface ReaderViewController {
   setAnnotationLoadTestFault?(fault: AnnotationLoadTestFault | null): void;
   open(file: TFile, host: HTMLElement): Promise<void>;
   close(): Promise<void>;
+  supportsTab?(tab: 'outline' | 'search'): boolean;
   showOutline(): void;
   searchDocument(): void;
   refreshReadingSettings(): void;
@@ -54,6 +55,7 @@ export class AbyssDocumentView extends FileView {
     this.controller = services.createController();
     this.scope = new Scope(this.app.scope);
     this.scope.register(['Mod'], 'f', () => {
+      if (!this.supportsTab('search')) return true;
       this.controller.searchDocument();
       return false;
     });
@@ -122,6 +124,10 @@ export class AbyssDocumentView extends FileView {
     this.lastOpenFailureNoticeKey = null;
     this.clearOpenFailure();
     await super.onUnloadFile(file);
+  }
+
+  supportsTab(tab: 'outline' | 'search'): boolean {
+    return this.controller.supportsTab?.(tab) ?? true;
   }
 
   showOutline(): void {

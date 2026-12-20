@@ -438,7 +438,16 @@ function session(path: string, createdViewport = viewport()) {
       fingerprint: path,
       pageCount: 3,
     },
-    capabilities: new Set(['outline', 'text-search', 'existing-annotations']),
+    capabilities: new Set([
+      'page-navigation',
+      'zoom',
+      'page-layout',
+      'reading-colors',
+      'outline',
+      'text-search',
+      'existing-annotations',
+      ...(createdViewport.value.annotationEditor != null ? ['annotation-write' as const] : []),
+    ]),
     getOutline: vi.fn(async () => []),
     createViewport,
     close,
@@ -595,7 +604,7 @@ describe('ReaderController', () => {
 
     const openEditor = vi.spyOn(shell.created, 'openAnnotationEditor');
     const secondCard =
-      shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
         '[data-annotation-id="overlap-second"]',
       );
     secondCard?.dispatchEvent(new Event('pointerdown', { bubbles: true }));
@@ -618,7 +627,7 @@ describe('ReaderController', () => {
       shell.created.root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')
         ?.value,
     ).toBe('overlap-second editor');
-    const selected = shell.created.sidebar?.annotationsPanel.root.querySelectorAll(
+    const selected = shell.created.sidebar?.annotationsPanel?.root.querySelectorAll(
       '.abyss-annotation-card[aria-current="true"]',
     );
     expect(selected).toHaveLength(1);
@@ -678,7 +687,7 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
 
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector(
         '[data-annotation-id="selected-before-sidebar"][aria-current="true"]',
       ),
     ).not.toBeNull();
@@ -932,7 +941,7 @@ describe('ReaderController', () => {
       },
     });
     await waitForAnimationFrame();
-    const card = shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '[data-annotation-id="fresh-sidebar-anchor"]',
     );
     if (card === null || card === undefined) throw new Error('Expected an annotation card.');
@@ -1209,7 +1218,7 @@ describe('ReaderController', () => {
       });
       return 'readonly';
     });
-    const cards = shell.created.sidebar?.annotationsPanel.root;
+    const cards = shell.created.sidebar?.annotationsPanel?.root;
     const farFirst = cards?.querySelector<HTMLButtonElement>('[data-annotation-id="far-first"]');
     if (farFirst !== null && farFirst !== undefined) openAnnotationContext(farFirst);
     firstNavigation.resolve();
@@ -1278,7 +1287,7 @@ describe('ReaderController', () => {
     await waitForAnimationFrame();
 
     expect({
-      visibleIds: shell.created.sidebar?.annotationsPanel.visibleIds(),
+      visibleIds: shell.created.sidebar?.annotationsPanel?.visibleIds(),
       viewportMounts: createdViewport.mount.mock.calls.length,
     }).toEqual({ visibleIds: ['native-immediate'], viewportMounts: 1 });
     extraction.resolve();
@@ -1354,10 +1363,10 @@ describe('ReaderController', () => {
     staleGate.resolve();
     await staleReturned.promise;
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['same-native-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['same-native-id']);
     });
     expect(listAnnotations).toHaveBeenCalledOnce();
-    expect(shell.created.sidebar?.annotationsPanel.root.textContent).toContain('New live comment');
+    expect(shell.created.sidebar?.annotationsPanel?.root.textContent).toContain('New live comment');
   });
 
   it('resolves a deep link from one captured-revision extraction during render churn', async () => {
@@ -1438,11 +1447,11 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
 
     expect(listAnnotations).toHaveBeenCalledOnce();
-    expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([
+    expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([
       'verified-target',
       'live-id',
     ]);
-    expect(shell.created.sidebar?.annotationsPanel.root.textContent).toContain(
+    expect(shell.created.sidebar?.annotationsPanel?.root.textContent).toContain(
       'Final live comment',
     );
     expect(createdViewport.goTo).toHaveBeenCalledWith({
@@ -1506,7 +1515,7 @@ describe('ReaderController', () => {
     await controller.open(pdf, createDiv());
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     });
     if (broadcast === undefined) throw new Error('Expected save listener.');
 
@@ -1580,7 +1589,7 @@ describe('ReaderController', () => {
     expect({
       opens: adapter.open.mock.calls.length,
       rowMatrix,
-      visibleIds: shell.created.sidebar?.annotationsPanel.visibleIds(),
+      visibleIds: shell.created.sidebar?.annotationsPanel?.visibleIds(),
     }).toEqual({
       opens: 2,
       rowMatrix: [
@@ -1679,7 +1688,7 @@ describe('ReaderController', () => {
     staleGate.resolve();
 
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     });
     expect(listAnnotations).toHaveBeenCalledOnce();
   });
@@ -1719,7 +1728,7 @@ describe('ReaderController', () => {
       change: { operation: 'upsert', annotation: snapshot },
     });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['deleted-native-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['deleted-native-id']);
     });
     const annotation = annotationRecord('deleted-native-id', 0, {
       kind: 'rectangle',
@@ -1747,11 +1756,11 @@ describe('ReaderController', () => {
     if (remove === null) throw new Error('Expected annotation delete action.');
 
     remove.click();
-    expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+    expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     createdViewport.emit({ type: 'annotation-snapshot', annotations: [snapshot] });
 
     await waitForAnimationFrame();
-    expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+    expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     await controller.close();
   });
 
@@ -2352,10 +2361,10 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
 
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector('[role="status"]')?.textContent,
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]')?.textContent,
     ).toBe("Couldn't load annotations");
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector(
         '[data-action="retry-annotations"]',
       ),
     ).toBeNull();
@@ -2387,13 +2396,13 @@ describe('ReaderController', () => {
     comment.dispatchEvent(new Event('input', { bubbles: true }));
     shell.created.root.querySelector<HTMLButtonElement>('[data-editor-color="#ffd400"]')?.click();
     expect(createdViewport.projectSelectionRects).toHaveBeenCalledWith(pdfSelection());
-    expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['selection-token']);
+    expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['selection-token']);
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector('[data-annotation-comment]')
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[data-annotation-comment]')
         ?.textContent,
     ).toBe('Résumé — #review [[Source]]');
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector(
         '.abyss-annotation-card-tags, .abyss-annotation-card-links',
       ),
     ).toBeNull();
@@ -2472,7 +2481,7 @@ describe('ReaderController', () => {
     createdViewport.emitSelection(pdfSelection('deleted-selection'));
     shell.created.root.querySelector<HTMLButtonElement>('[data-editor-color="#ffd400"]')?.click();
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['created-native']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['created-native']);
     });
     const editor = shell.created.root.querySelector<HTMLElement>(
       '[data-annotation-editor-popover]',
@@ -2483,7 +2492,7 @@ describe('ReaderController', () => {
 
     remove.click();
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     });
     expect(editor?.hidden).toBe(true);
 
@@ -2630,7 +2639,7 @@ describe('ReaderController', () => {
 
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['recovered-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['recovered-id']);
     });
   });
 
@@ -2776,7 +2785,7 @@ describe('ReaderController', () => {
     await controller.open(pdf, createDiv());
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     });
     activeViewport.emit({
       type: 'annotation-change',
@@ -2804,8 +2813,8 @@ describe('ReaderController', () => {
     });
 
     expect({
-      visibleIds: shell.created.sidebar?.annotationsPanel.visibleIds(),
-      loading: shell.created.sidebar?.annotationsPanel.root.textContent.includes('Loading'),
+      visibleIds: shell.created.sidebar?.annotationsPanel?.visibleIds(),
+      loading: shell.created.sidebar?.annotationsPanel?.root.textContent.includes('Loading'),
     }).toEqual({ visibleIds: ['visible-during-failure'], loading: false });
   });
 
@@ -2827,7 +2836,7 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
       expect(
-        shell.created.sidebar?.annotationsPanel.root.querySelector('[role="status"]')?.textContent,
+        shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]')?.textContent,
       ).toBe("Couldn't load annotations");
     });
 
@@ -2851,10 +2860,10 @@ describe('ReaderController', () => {
     });
 
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['live-recovery']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['live-recovery']);
     });
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector('[role="status"]'),
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]'),
     ).toBeNull();
   });
 
@@ -2909,28 +2918,28 @@ describe('ReaderController', () => {
     await controller.open(pdf, createDiv());
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     });
     if (broadcast === undefined) throw new Error('Expected save listener.');
 
     await broadcast({ sha256: 'b'.repeat(64), byteSize: 5, mtime: 2 }, 1, source);
     await vi.waitFor(() => {
       expect(
-        shell.created.sidebar?.annotationsPanel.root.querySelector('[role="status"]')?.textContent,
+        shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]')?.textContent,
       ).toBe("Couldn't load annotations");
     });
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector(
         '[data-action="retry-annotations"]',
       ),
     ).toBeNull();
 
     await broadcast({ sha256: 'c'.repeat(64), byteSize: 6, mtime: 3 }, 2, source);
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['recovered-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['recovered-id']);
     });
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector('[role="status"]'),
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]'),
     ).toBeNull();
     expect(adapter.open).toHaveBeenCalledTimes(3);
   });
@@ -2989,7 +2998,7 @@ describe('ReaderController', () => {
       fingerprint: 'rectangle:0,0,1,1',
     });
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector('[role="alert"]')?.textContent,
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="alert"]')?.textContent,
     ).toContain('could not be found');
   });
   it('navigates point, quadrilateral, ink, and reflowable deep links and diagnoses ambiguity', async () => {
@@ -3094,7 +3103,16 @@ describe('ReaderController', () => {
     const createdSession = session(pdf.path, createdViewport);
     Object.assign(createdSession.value, {
       annotationCapabilities: { readOnlyReason: null },
-      capabilities: new Set(['outline', 'text-search', 'existing-annotations', 'annotation-write']),
+      capabilities: new Set([
+        'page-navigation',
+        'zoom',
+        'page-layout',
+        'reading-colors',
+        'outline',
+        'text-search',
+        'existing-annotations',
+        'annotation-write',
+      ]),
     });
     const state = profileState();
     Object.assign(state.value, {
@@ -3215,7 +3233,7 @@ describe('ReaderController', () => {
 
     await vi.waitFor(() => {
       expect(
-        shell.created.sidebar?.annotationsPanel.root.querySelector('[data-annotation-header]')
+        shell.created.sidebar?.annotationsPanel?.root.querySelector('[data-annotation-header]')
           ?.textContent,
       ).toBe('Page 1 · Highlight');
     });
@@ -3286,12 +3304,12 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
       expect(
-        shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+        shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
           '[data-annotation-id="signed-highlight"]',
         ),
       ).not.toBeNull();
     });
-    const card = shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '[data-annotation-id="signed-highlight"]',
     );
     if (card === null || card === undefined) throw new Error('Expected signed annotation card.');
@@ -3375,12 +3393,12 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
       expect(
-        shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+        shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
           '[data-annotation-id="signed-row-moved"]',
         ),
       ).not.toBeNull();
     });
-    const card = shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '[data-annotation-id="signed-row-moved"]',
     );
     if (card === null || card === undefined)
@@ -3443,12 +3461,12 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
       expect(
-        shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+        shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
           '[data-annotation-id="signed-row-moved"]',
         ),
       ).not.toBeNull();
     });
-    const card = shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '[data-annotation-id="signed-row-moved"]',
     );
     const rowId = card?.dataset['annotationRowId'];
@@ -3477,7 +3495,7 @@ describe('ReaderController', () => {
       },
       comment: 'Moved signed details',
     } satisfies DocumentAnnotation;
-    shell.created.sidebar?.annotationsPanel.setProjectedAnnotations([
+    shell.created.sidebar?.annotationsPanel?.setProjectedAnnotations([
       { annotation: moved, key: rowId, nativeId: 'signed-row-moved', writable: false },
     ]);
     navigation.resolve(undefined);
@@ -3524,12 +3542,12 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
       expect(
-        shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+        shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
           '[data-annotation-id="signed-navigation"]',
         ),
       ).not.toBeNull();
     });
-    shell.created.sidebar?.annotationsPanel.root
+    shell.created.sidebar?.annotationsPanel?.root
       .querySelector<HTMLButtonElement>('[data-annotation-id="signed-navigation"]')
       ?.click();
 
@@ -3573,12 +3591,12 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
       expect(
-        shell.created.sidebar?.annotationsPanel.root.querySelector<HTMLButtonElement>(
+        shell.created.sidebar?.annotationsPanel?.root.querySelector<HTMLButtonElement>(
           '[data-annotation-id="signed-zero-page"]',
         ),
       ).not.toBeNull();
     });
-    shell.created.sidebar?.annotationsPanel.root
+    shell.created.sidebar?.annotationsPanel?.root
       .querySelector<HTMLButtonElement>('[data-annotation-id="signed-zero-page"]')
       ?.click();
 
@@ -4020,7 +4038,7 @@ describe('ReaderController', () => {
       ?.click();
     await vi.waitFor(() => {
       expect(
-        secondShell.created.sidebar?.annotationsPanel.root.querySelector('[role="status"]')
+        secondShell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]')
           ?.textContent,
       ).toBe("Couldn't load annotations");
     });
@@ -4063,10 +4081,12 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
 
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['extracted-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['extracted-id']);
     });
     expect(listAnnotations).toHaveBeenCalledOnce();
-    expect(shell.created.sidebar?.annotationsPanel.root.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="alert"]'),
+    ).toBeNull();
     expect(log).toHaveBeenCalledWith('[abyss-documents] Annotation cache read failed', {
       path: pdf.path,
       cause,
@@ -4105,9 +4125,11 @@ describe('ReaderController', () => {
 
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
 
-    expect(shell.created.sidebar?.annotationsPanel.root.dataset['annotationState']).toBe('loading');
+    expect(shell.created.sidebar?.annotationsPanel?.root.dataset['annotationState']).toBe(
+      'loading',
+    );
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['fault-fallback']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['fault-fallback']);
     });
     expect(cacheRead).not.toHaveBeenCalled();
     expect(listAnnotations).toHaveBeenCalledOnce();
@@ -4164,11 +4186,11 @@ describe('ReaderController', () => {
       loadsSettled: 1,
       loadsStarted: 1,
     });
-    expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([
+    expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([
       'native-visible-during-failure',
     ]);
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector('[role="status"]'),
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]'),
     ).toBeNull();
     createdViewport.emit({
       type: 'annotation-change',
@@ -4189,20 +4211,20 @@ describe('ReaderController', () => {
       },
     });
     expect(listAnnotations).not.toHaveBeenCalled();
-    expect(shell.created.sidebar?.annotationsPanel.root.textContent).not.toContain(
+    expect(shell.created.sidebar?.annotationsPanel?.root.textContent).not.toContain(
       'No annotations',
     );
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector('[data-action*="retry"]'),
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[data-action*="retry"]'),
     ).toBeNull();
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([
         'native-visible-during-failure',
         'native-visible-after-failure',
       ]);
     });
     expect(
-      shell.created.sidebar?.annotationsPanel.root.querySelector('[role="status"]'),
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="status"]'),
     ).toBeNull();
     controller.setAnnotationLoadTestFault(null);
   });
@@ -4239,10 +4261,12 @@ describe('ReaderController', () => {
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
 
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['extracted-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['extracted-id']);
     });
     expect(listAnnotations).toHaveBeenCalledOnce();
-    expect(shell.created.sidebar?.annotationsPanel.root.querySelector('[role="alert"]')).toBeNull();
+    expect(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="alert"]'),
+    ).toBeNull();
     expect(log).toHaveBeenCalledWith('[abyss-documents] Annotation cache write failed', {
       path: pdf.path,
       cause,
@@ -4315,7 +4339,7 @@ describe('ReaderController', () => {
     await vi.waitFor(() => {
       expect(cacheWrite).toHaveBeenCalledOnce();
     });
-    expect(shell.created.sidebar?.annotationsPanel.root.textContent).toContain('No annotations');
+    expect(shell.created.sidebar?.annotationsPanel?.root.textContent).toContain('No annotations');
     expect(log).not.toHaveBeenCalledWith(
       '[abyss-documents] Failed to extract PDF annotations',
       expect.anything(),
@@ -4357,7 +4381,7 @@ describe('ReaderController', () => {
     });
     expect(cacheRead).toHaveBeenCalledWith(pdf.path, pdf.path, 1);
     expect(cacheWrite).toHaveBeenCalledWith(expect.objectContaining({ annotations: [] }), 1);
-    expect(shell.created.sidebar?.annotationsPanel.root.textContent).toContain('No annotations');
+    expect(shell.created.sidebar?.annotationsPanel?.root.textContent).toContain('No annotations');
   });
   it('mounts a session viewport into the shell document region', async () => {
     beginPluginActivation();
@@ -5138,10 +5162,10 @@ describe('ReaderController', () => {
 
     shell.send({ type: 'toggle-sidebar' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.outlinePanel.root.textContent).toContain('Chapter');
+      expect(shell.created.sidebar?.outlinePanel?.root.textContent).toContain('Chapter');
     });
     expect(shell.created.sidebar?.activeTab).toBe('outline');
-    shell.created.sidebar?.outlinePanel.root
+    shell.created.sidebar?.outlinePanel?.root
       .querySelector<HTMLElement>('[data-outline-id="chapter"]')
       ?.click();
     expect(createdViewport.goTo).toHaveBeenLastCalledWith({ pageIndex: 1 });
@@ -5172,7 +5196,7 @@ describe('ReaderController', () => {
     createdViewport.emit({ type: 'page-change', pageIndex: 1 });
     createdViewport.emit({ type: 'reading-position', location: at(600) });
     shell.send({ type: 'toggle-sidebar' });
-    const root = shell.created.sidebar?.outlinePanel.root;
+    const root = shell.created.sidebar?.outlinePanel?.root;
     const active = () =>
       root?.querySelector('[aria-current="location"]')?.getAttribute('aria-label');
     await vi.waitFor(() => {
@@ -5227,7 +5251,9 @@ describe('ReaderController', () => {
       path: pdf.path,
       cause,
     });
-    expect(shell.created.sidebar?.outlinePanel.root.textContent).toContain('No outline available.');
+    expect(shell.created.sidebar?.outlinePanel?.root.textContent).toContain(
+      'No outline available.',
+    );
   });
 
   it('keeps document search query, selected PDF match, and target page synchronized', async () => {
@@ -5258,7 +5284,7 @@ describe('ReaderController', () => {
         key: 'f',
       }),
     );
-    const input = shell.created.sidebar?.searchPanel.input;
+    const input = shell.created.sidebar?.searchPanel?.input;
     if (input === undefined) throw new Error('Expected document search input.');
     input.value = 'needle';
     input.dispatchEvent(new OwnerEvent('input', { bubbles: true }));
@@ -5285,7 +5311,7 @@ describe('ReaderController', () => {
         ],
       },
     });
-    shell.created.sidebar?.searchPanel.root
+    shell.created.sidebar?.searchPanel?.root
       .querySelectorAll<HTMLButtonElement>('[data-search-result]')[1]
       ?.click();
 
@@ -5304,7 +5330,7 @@ describe('ReaderController', () => {
     });
     expect(createdViewport.goTo).not.toHaveBeenCalled();
 
-    shell.created.sidebar?.searchPanel.root
+    shell.created.sidebar?.searchPanel?.root
       .querySelector<HTMLButtonElement>('[data-action="previous-result"]')
       ?.click();
     await vi.waitFor(() => {
@@ -5354,7 +5380,7 @@ describe('ReaderController', () => {
       ?.click();
 
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.outlinePanel.root.textContent).toContain('Late outline');
+      expect(shell.created.sidebar?.outlinePanel?.root.textContent).toContain('Late outline');
     });
     expect(getOutline).toHaveBeenCalledOnce();
     shell.created.sidebar?.root
@@ -5383,7 +5409,7 @@ describe('ReaderController', () => {
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await controller.open(pdf, createDiv());
     controller.searchDocument();
-    const input = shell.created.sidebar?.searchPanel.input;
+    const input = shell.created.sidebar?.searchPanel?.input;
     if (input === undefined) throw new Error('Expected search input.');
     const OwnerEvent = (input.win as Window & { Event: typeof Event }).Event;
     input.value = 'needle';
@@ -5404,7 +5430,7 @@ describe('ReaderController', () => {
         ],
       },
     });
-    shell.created.sidebar?.searchPanel.root
+    shell.created.sidebar?.searchPanel?.root
       .querySelector<HTMLButtonElement>('[data-search-result]')
       ?.click();
 
@@ -5932,7 +5958,7 @@ describe('ReaderController', () => {
       });
       await vi.advanceTimersByTimeAsync(20);
 
-      const activationCard = shell.created.sidebar?.annotationsPanel.root.querySelector(
+      const activationCard = shell.created.sidebar?.annotationsPanel?.root.querySelector(
         '[data-annotation-id="activation-highlight"]',
       );
       if (activationCard !== null && activationCard !== undefined)
@@ -6743,7 +6769,7 @@ describe('ReaderController', () => {
     expect(adapter.open).toHaveBeenCalledOnce();
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['committed-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['committed-id']);
     });
     expect(invalidate).toHaveBeenCalledWith(pdf.path);
     expect(reopened.close).toHaveBeenCalledOnce();
@@ -6815,7 +6841,7 @@ describe('ReaderController', () => {
     extractionGate.resolve();
     await navigation;
     expect(adapter.open).toHaveBeenCalledTimes(2);
-    expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['committed-id']);
+    expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['committed-id']);
     expect(reopened.close).toHaveBeenCalledOnce();
   });
 
@@ -6874,7 +6900,7 @@ describe('ReaderController', () => {
     await controller.open(pdf, createDiv());
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     });
     if (broadcast === undefined) throw new Error('Expected save listener.');
     const first = broadcast({ sha256: 'b'.repeat(64), byteSize: 5, mtime: 2 }, 1, source);
@@ -6886,7 +6912,7 @@ describe('ReaderController', () => {
     invalidateGate.resolve();
     await Promise.all([first, second]);
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['newest-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['newest-id']);
     });
     expect(adapter.open).toHaveBeenCalledTimes(2);
     expect(reopened.close).toHaveBeenCalledOnce();
@@ -6953,7 +6979,7 @@ describe('ReaderController', () => {
     await controller.open(pdf, createDiv());
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     });
     const signal = new AbortController().signal;
     const first = coordinator.save({ path: pdf.path, baseToken, revision: 1, source }, signal);
@@ -6967,7 +6993,7 @@ describe('ReaderController', () => {
       gate.resolve();
     });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['newest-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['newest-id']);
     });
     expect(adapter.open).toHaveBeenCalledTimes(2);
     expect(reopened.close).toHaveBeenCalledOnce();
@@ -7029,7 +7055,7 @@ describe('ReaderController', () => {
     await controller.open(pdf, createDiv());
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['stale-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['stale-id']);
     });
     if (broadcast === undefined) throw new Error('Expected save listener.');
 
@@ -7041,11 +7067,13 @@ describe('ReaderController', () => {
       });
     });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['refreshed-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['refreshed-id']);
     });
     expect(adapter.open).toHaveBeenCalledTimes(2);
-    expect(shell.created.sidebar?.annotationsPanel.root.querySelector('[role="alert"]')).toBeNull();
-    expect(shell.created.sidebar?.annotationsPanel.root.textContent).not.toMatch(
+    expect(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="alert"]'),
+    ).toBeNull();
+    expect(shell.created.sidebar?.annotationsPanel?.root.textContent).not.toMatch(
       /index|cache|reopen/i,
     );
     expect(reopened.close).toHaveBeenCalledOnce();
@@ -7127,7 +7155,7 @@ describe('ReaderController', () => {
     await controller.open(pdf, createDiv());
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual([]);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
     });
     if (broadcast === undefined) throw new Error('Expected listener.');
     const saveOne = broadcast({ sha256: 'b'.repeat(64), byteSize: 5, mtime: 2 }, 1, source);
@@ -7153,7 +7181,7 @@ describe('ReaderController', () => {
     });
     secondGate.resolve();
     await vi.waitFor(() => {
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['newest-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['newest-id']);
     });
     rowMatrix.push({
       event: 'revision-2 extraction accepted',
@@ -7800,7 +7828,7 @@ describe('ReaderController', () => {
       await controller.open(pdf, createDiv());
       shell.send({ type: 'open-sidebar', tab: 'annotations' });
       await vi.waitFor(() => {
-        expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['stable-id']);
+        expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['stable-id']);
       });
       createdViewport.emit({
         type: 'annotation-change',
@@ -7830,8 +7858,8 @@ describe('ReaderController', () => {
         annotationSaveFailures: 1,
         annotationSaves: 0,
       });
-      expect(shell.created.sidebar?.annotationsPanel.visibleIds()).toEqual(['stable-id']);
-      expect(shell.created.sidebar?.annotationsPanel.root.textContent).toContain(
+      expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual(['stable-id']);
+      expect(shell.created.sidebar?.annotationsPanel?.root.textContent).toContain(
         'Pending retry comment',
       );
 
@@ -7846,12 +7874,12 @@ describe('ReaderController', () => {
       if (broadcast === undefined) throw new Error('Expected verified-save listener.');
       await broadcast({ sha256: 'b'.repeat(64), byteSize: 5, mtime: 20 }, 1, source);
       await vi.waitFor(() => {
-        expect(shell.created.sidebar?.annotationsPanel.root.textContent).toContain(
+        expect(shell.created.sidebar?.annotationsPanel?.root.textContent).toContain(
           'Confirmed retry comment',
         );
       });
       expect({
-        ids: shell.created.sidebar?.annotationsPanel.visibleIds(),
+        ids: shell.created.sidebar?.annotationsPanel?.visibleIds(),
         opens: adapter.open.mock.calls.length,
       }).toEqual({ ids: ['stable-id'], opens: 2 });
     } finally {
@@ -8203,5 +8231,73 @@ describe('ReaderController', () => {
     await controller.close();
     expect(createdViewport.destroy).toHaveBeenCalledOnce();
     expect(createdSession.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('reader capabilities', () => {
+  it('does not impose page controls, settings, annotation tools or shortcuts on a minimal session', async () => {
+    const [file] = files('Books/Flow.epub');
+    if (file === undefined) throw new Error('Missing fixture');
+    const vp = viewport();
+    const source = session(file.path, vp);
+    Object.assign(source.value, { capabilities: new Set() });
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
+      shell.createShell,
+    );
+    await controller.open(file, createDiv());
+    controller.refreshReadingSettings();
+    controller.showOutline();
+    controller.searchDocument();
+    shell.send({ type: 'toggle-sidebar' });
+    shell.send({ type: 'next-page' });
+    shell.send({ type: 'zoom-step', direction: 1 });
+    shell.send({ type: 'set-scale', scale: 1 });
+    shell.send({ type: 'set-profile', profile: 'dark' });
+    shell.send({ type: 'set-layout', layout: { pages: 'facing', scrolling: 'continuous' } });
+    const key = new KeyboardEvent('keydown', {
+      ctrlKey: true,
+      key: 'f',
+      bubbles: true,
+      cancelable: true,
+    });
+    shell.created.documentHost.dispatchEvent(key);
+    expect(key.defaultPrevented).toBe(false);
+    expect(vp.setLayout).not.toHaveBeenCalled();
+    expect(vp.setReadingColors).not.toHaveBeenCalled();
+    expect(vp.goTo).not.toHaveBeenCalled();
+    expect(vp.setScale).not.toHaveBeenCalled();
+    expect(vp.stepScale).not.toHaveBeenCalled();
+    expect(shell.created.sidebar).toBeNull();
+    expect(shell.created.annotationToolbar).toBeNull();
+    expect(shell.created.toolbar.root.hidden).toBe(true);
+    await controller.close();
+  });
+
+  it('selects the first supported tab and omits unavailable panels, shortcuts and tools', async () => {
+    const [file] = files('Books/Search.epub');
+    if (file === undefined) throw new Error('Missing fixture');
+    const vp = viewport();
+    const source = session(file.path, vp);
+    Object.assign(source.value, { capabilities: new Set(['text-search']) });
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
+      shell.createShell,
+    );
+    await controller.open(file, createDiv());
+    shell.send({ type: 'toggle-sidebar' });
+    const sidebar = shell.created.sidebar;
+    expect(sidebar?.tabLabels).toEqual(['Search']);
+    expect(sidebar?.activeTab).toBe('search');
+    expect(sidebar?.root.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
+    expect(sidebar?.root.querySelectorAll('[role="tab"]')).toHaveLength(1);
+    expect(shell.created.annotationToolbar).toBeNull();
+    expect(shell.created.root.querySelector<HTMLElement>('[data-control="overflow"]')?.hidden).toBe(
+      true,
+    );
+    expect(sidebar?.outlinePanel).toBeUndefined();
+    await controller.close();
   });
 });

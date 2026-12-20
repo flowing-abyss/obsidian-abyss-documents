@@ -30,7 +30,7 @@ describe('ReaderSidebar', () => {
     expect(handlers.onTabChange).not.toHaveBeenCalled();
     sidebar.root.querySelector<HTMLButtonElement>('[data-sidebar-tab="annotations"]')?.click();
     expect(handlers.onTabChange).toHaveBeenCalledWith('annotations');
-    expect(sidebar.annotationsPanel.root.hidden).toBe(false);
+    expect(sidebar.annotationsPanel?.root.hidden).toBe(false);
   });
   it('passes configured color meanings into annotation cards', () => {
     const handlers = {
@@ -58,10 +58,10 @@ describe('ReaderSidebar', () => {
       tags: [],
       links: [],
     };
-    sidebar.annotationsPanel.setAnnotations([annotation]);
-    expect(sidebar.annotationsPanel.root.textContent).toContain('Important');
+    sidebar.annotationsPanel?.setAnnotations([annotation]);
+    expect(sidebar.annotationsPanel?.root.textContent).toContain('Important');
     expect(
-      sidebar.annotationsPanel.root
+      sidebar.annotationsPanel?.root
         .querySelector('[data-annotation-color]')
         ?.getAttribute('aria-label'),
     ).toBe('Important, 1 annotation');
@@ -89,11 +89,11 @@ describe('ReaderSidebar', () => {
       tags: [],
       links: [],
     };
-    sidebar.annotationsPanel.setProjectedAnnotations([
+    sidebar.annotationsPanel?.setProjectedAnnotations([
       { annotation: item, key: 'stable-row', nativeId: 'native-overlap-second', writable: true },
     ]);
 
-    sidebar.annotationsPanel.root
+    sidebar.annotationsPanel?.root
       .querySelector<HTMLButtonElement>('.abyss-annotation-card')
       ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
 
@@ -127,7 +127,7 @@ describe('ReaderSidebar', () => {
       tags: [],
       links: [],
     };
-    sidebar.annotationsPanel.setAnnotations([item]);
+    sidebar.annotationsPanel?.setAnnotations([item]);
     const row = sidebar.root.querySelector<HTMLElement>('[draggable="true"]');
     if (row === null) throw new Error('Expected draggable card.');
     const transfer = { setData: vi.fn() } as unknown as DataTransfer;
@@ -274,7 +274,7 @@ describe('ReaderSidebar', () => {
 
     expect(shortcut.defaultPrevented).toBe(true);
     expect(shell.sidebar?.activeTab).toBe('search');
-    expect(shell.root.doc.activeElement).toBe(shell.sidebar?.searchPanel.input);
+    expect(shell.root.doc.activeElement).toBe(shell.sidebar?.searchPanel?.input);
     expect(shell.sidebar?.root.textContent).toMatch(/annotations/iu);
   });
 
@@ -321,7 +321,7 @@ describe('ReaderSidebar', () => {
       }
     ).KeyboardEvent;
     sidebar.open('search');
-    sidebar.searchPanel.input.dispatchEvent(
+    sidebar.searchPanel?.input.dispatchEvent(
       new OwnerKeyboardEvent('keydown', { bubbles: true, key: 'Escape' }),
     );
     expect(sidebar.isOpen).toBe(false);

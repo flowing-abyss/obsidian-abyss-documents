@@ -61,7 +61,7 @@ function openAnnotationSidebar(shell: ReaderShell, annotations: readonly Documen
     onSearchQuery: vi.fn(),
     onTabChange: vi.fn(),
   });
-  sidebar.annotationsPanel.setProjectedAnnotations(
+  sidebar.annotationsPanel?.setProjectedAnnotations(
     annotations.map((value, index) => ({
       annotation: value,
       key: `row-${String(index + 1)}`,
@@ -173,7 +173,7 @@ describe('ReaderShell', () => {
       onSearchQuery: vi.fn(),
       onTabChange: vi.fn(),
     });
-    sidebar.annotationsPanel.setAnnotations([annotation]);
+    sidebar.annotationsPanel?.setAnnotations([annotation]);
 
     shell.openAnnotationEditor({
       onClose: vi.fn(),
@@ -185,11 +185,15 @@ describe('ReaderShell', () => {
     });
 
     expect(
-      sidebar.annotationsPanel.root.querySelectorAll('.abyss-annotation-card[aria-current="true"]'),
+      sidebar.annotationsPanel?.root.querySelectorAll(
+        '.abyss-annotation-card[aria-current="true"]',
+      ),
     ).toHaveLength(1);
     shell.closeAnnotationEditor();
     expect(
-      sidebar.annotationsPanel.root.querySelectorAll('.abyss-annotation-card[aria-current="true"]'),
+      sidebar.annotationsPanel?.root.querySelectorAll(
+        '.abyss-annotation-card[aria-current="true"]',
+      ),
     ).toHaveLength(1);
     shell.destroy();
     host.remove();
@@ -224,7 +228,7 @@ describe('ReaderShell', () => {
       onSearchQuery: vi.fn(),
       onTabChange: vi.fn(),
     });
-    sidebar.annotationsPanel.setAnnotations([annotation]);
+    sidebar.annotationsPanel?.setAnnotations([annotation]);
 
     shell.openAnnotationEditor({
       onClose: vi.fn(),
@@ -236,7 +240,9 @@ describe('ReaderShell', () => {
     });
 
     expect(
-      sidebar.annotationsPanel.root.querySelectorAll('.abyss-annotation-card[aria-current="true"]'),
+      sidebar.annotationsPanel?.root.querySelectorAll(
+        '.abyss-annotation-card[aria-current="true"]',
+      ),
     ).toHaveLength(1);
     shell.destroy();
     host.remove();
@@ -282,14 +288,14 @@ describe('ReaderShell', () => {
       onSearchQuery: vi.fn(),
       onTabChange: vi.fn(),
     });
-    sidebar.annotationsPanel.setProjectedAnnotations([
+    sidebar.annotationsPanel?.setProjectedAnnotations([
       { annotation: first, key: 'duplicate-first', nativeId: 'native-first', writable: false },
       { annotation: second, key: 'duplicate-second', nativeId: 'native-second', writable: false },
     ]);
-    const secondCard = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const secondCard = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="duplicate-second"]',
     );
-    if (secondCard === null) throw new Error('Expected the second duplicate card.');
+    if (secondCard == null) throw new Error('Expected the second duplicate card.');
     vi.spyOn(secondCard, 'getBoundingClientRect').mockReturnValue(new DOMRect(40, 60, 180, 72));
 
     const activation = shell.resolveAnnotationActivation('duplicate-second');
@@ -308,7 +314,7 @@ describe('ReaderShell', () => {
     );
 
     expect(
-      sidebar.annotationsPanel.root
+      sidebar.annotationsPanel?.root
         .querySelector('.abyss-annotation-card[aria-current="true"]')
         ?.getAttribute('data-annotation-row-id'),
     ).toBe('duplicate-second');
@@ -348,14 +354,14 @@ describe('ReaderShell', () => {
       onSearchQuery: vi.fn(),
       onTabChange: vi.fn(),
     });
-    sidebar.annotationsPanel.setProjectedAnnotations([
+    sidebar.annotationsPanel?.setProjectedAnnotations([
       { annotation, key: 'sidebar-focus-row', nativeId: 'native-focus', writable: true },
     ]);
-    const card = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="sidebar-focus-row"]',
     );
-    if (card === null) throw new Error('Expected a sidebar annotation row.');
-    expect(sidebar.annotationsPanel.selectAnnotation('native-focus', false)).toBe(true);
+    if (card == null) throw new Error('Expected a sidebar annotation row.');
+    expect(sidebar.annotationsPanel?.selectAnnotation('native-focus', false)).toBe(true);
     card.focus();
     openFromSidebar(shell, annotationEditorRequest(annotation), 'sidebar-focus-row');
 
@@ -371,11 +377,11 @@ describe('ReaderShell', () => {
     const shell = new ReaderShell(host);
     const focused = annotation('pdf-then-sidebar-focus');
     const sidebar = openAnnotationSidebar(shell, [focused]);
-    const card = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="row-1"]',
     );
-    if (card === null) throw new Error('Expected the sidebar invoker.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (card == null) throw new Error('Expected the sidebar invoker.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     card.focus();
     const nativeFocus = shell.documentHost.createDiv({ cls: 'highlightEditor selectedEditor' });
     nativeFocus.tabIndex = -1;
@@ -395,11 +401,11 @@ describe('ReaderShell', () => {
     const first = annotation('sidebar-before-pdf-a');
     const second = annotation('sidebar-before-pdf-b');
     const sidebar = openAnnotationSidebar(shell, [first, second]);
-    const firstCard = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const firstCard = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="row-1"]',
     );
-    if (firstCard === null) throw new Error('Expected the first sidebar invoker.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (firstCard == null) throw new Error('Expected the first sidebar invoker.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     firstCard.focus();
     openFromSidebar(shell, annotationEditorRequest(first), 'row-1');
     shell.openAnnotationEditor(annotationEditorRequest(second));
@@ -417,13 +423,13 @@ describe('ReaderShell', () => {
     const external = shell.root.createEl('button');
     const focused = annotation('pdf-sidebar-click-away');
     const sidebar = openAnnotationSidebar(shell, [focused]);
-    const card = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="row-1"]',
     );
-    if (card === null) throw new Error('Expected the sidebar invoker.');
+    if (card == null) throw new Error('Expected the sidebar invoker.');
     shell.documentHost.focus();
     shell.openAnnotationEditor(annotationEditorRequest(focused));
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     card.focus();
     openFromSidebar(shell, annotationEditorRequest(focused), 'row-1');
     external.focus();
@@ -441,18 +447,17 @@ describe('ReaderShell', () => {
     const first = annotation('sidebar-return-a');
     const second = annotation('sidebar-return-b');
     const sidebar = openAnnotationSidebar(shell, [first, second]);
-    const firstCard = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const firstCard = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="row-1"]',
     );
-    const secondCard = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const secondCard = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="row-2"]',
     );
-    if (firstCard === null || secondCard === null)
-      throw new Error('Expected both sidebar invokers.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (firstCard == null || secondCard == null) throw new Error('Expected both sidebar invokers.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     firstCard.focus();
     openFromSidebar(shell, annotationEditorRequest(first), 'row-1');
-    sidebar.annotationsPanel.selectAnnotation('native-2', false);
+    sidebar.annotationsPanel?.selectAnnotation('native-2', false);
     secondCard.focus();
     openFromSidebar(shell, annotationEditorRequest(second), 'row-2');
 
@@ -469,11 +474,11 @@ describe('ReaderShell', () => {
     const shell = new ReaderShell(host);
     const focused = annotation('escape-newer-focus');
     const sidebar = openAnnotationSidebar(shell, [focused]);
-    const card = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="row-1"]',
     );
-    if (card === null) throw new Error('Expected a sidebar invoker.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (card == null) throw new Error('Expected a sidebar invoker.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     newerFocus.focus();
     openFromSidebar(shell, annotationEditorRequest(focused), 'row-1');
 
@@ -491,10 +496,10 @@ describe('ReaderShell', () => {
     const shell = new ReaderShell(host);
     const focused = annotation('pdf-origin-focus');
     const sidebar = openAnnotationSidebar(shell, [focused]);
-    const card = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="row-1"]',
     );
-    if (card === null) throw new Error('Expected a synchronized sidebar row.');
+    if (card == null) throw new Error('Expected a synchronized sidebar row.');
     shell.documentHost.focus();
 
     shell.openAnnotationEditor(annotationEditorRequest(focused));
@@ -512,11 +517,11 @@ describe('ReaderShell', () => {
     const shell = new ReaderShell(host);
     const focused = annotation('click-away-focus');
     const sidebar = openAnnotationSidebar(shell, [focused]);
-    const card = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '.abyss-annotation-card[data-annotation-row-id="row-1"]',
     );
-    if (card === null) throw new Error('Expected a sidebar invoker.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (card == null) throw new Error('Expected a sidebar invoker.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     openFromSidebar(shell, annotationEditorRequest(focused), 'row-1');
     external.focus();
 
@@ -535,16 +540,16 @@ describe('ReaderShell', () => {
     const first = annotation('changed-row-first');
     const second = annotation('changed-row-second');
     const sidebar = openAnnotationSidebar(shell, [first, second]);
-    const secondCard = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const secondCard = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '[data-annotation-row-id="row-2"]',
     );
-    if (secondCard === null) throw new Error('Expected the newer selected row.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (secondCard == null) throw new Error('Expected the newer selected row.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     shell.documentHost.focus();
     openFromSidebar(shell, annotationEditorRequest(first), 'row-1');
-    sidebar.annotationsPanel.selectAnnotation('native-2', false);
+    sidebar.annotationsPanel?.selectAnnotation('native-2', false);
     expect(
-      sidebar.annotationsPanel.root
+      sidebar.annotationsPanel?.root
         .querySelector('.abyss-annotation-card[aria-current="true"]')
         ?.getAttribute('data-annotation-row-id'),
     ).toBe('row-2');
@@ -553,7 +558,7 @@ describe('ReaderShell', () => {
 
     expect(document.activeElement).not.toBe(secondCard);
     expect(
-      sidebar.annotationsPanel.root
+      sidebar.annotationsPanel?.root
         .querySelector('.abyss-annotation-card[aria-current="true"]')
         ?.getAttribute('data-annotation-row-id'),
     ).toBe('row-2');
@@ -567,16 +572,16 @@ describe('ReaderShell', () => {
     const first = annotation('sidebar-generation-first');
     const second = annotation('sidebar-generation-second');
     const sidebar = openAnnotationSidebar(shell, [first, second]);
-    const secondCard = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const secondCard = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '[data-annotation-row-id="row-2"]',
     );
-    if (secondCard === null) throw new Error('Expected the newer sidebar invoker.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (secondCard == null) throw new Error('Expected the newer sidebar invoker.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     shell.documentHost.focus();
     openFromSidebar(
       shell,
       annotationEditorRequest(first, () => {
-        sidebar.annotationsPanel.selectAnnotation('native-2', false);
+        sidebar.annotationsPanel?.selectAnnotation('native-2', false);
         openFromSidebar(shell, annotationEditorRequest(second), 'row-2');
       }),
       'row-1',
@@ -587,7 +592,7 @@ describe('ReaderShell', () => {
     expect(shell.annotationEditorOpen).toBe(true);
     expect(document.activeElement).not.toBe(secondCard);
     expect(
-      sidebar.annotationsPanel.root
+      sidebar.annotationsPanel?.root
         .querySelector('.abyss-annotation-card[aria-current="true"]')
         ?.getAttribute('data-annotation-row-id'),
     ).toBe('row-2');
@@ -601,11 +606,11 @@ describe('ReaderShell', () => {
     const first = annotation('sidebar-to-pdf-first');
     const second = annotation('sidebar-to-pdf-second');
     const sidebar = openAnnotationSidebar(shell, [first, second]);
-    const secondCard = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const secondCard = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '[data-annotation-row-id="row-2"]',
     );
-    if (secondCard === null) throw new Error('Expected the PDF-synchronized row.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (secondCard == null) throw new Error('Expected the PDF-synchronized row.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     shell.documentHost.focus();
     openFromSidebar(
       shell,
@@ -620,7 +625,7 @@ describe('ReaderShell', () => {
     expect(shell.annotationEditorOpen).toBe(true);
     expect(document.activeElement).not.toBe(secondCard);
     expect(
-      sidebar.annotationsPanel.root
+      sidebar.annotationsPanel?.root
         .querySelector('.abyss-annotation-card[aria-current="true"]')
         ?.getAttribute('data-annotation-row-id'),
     ).toBe('row-2');
@@ -633,14 +638,14 @@ describe('ReaderShell', () => {
     const shell = new ReaderShell(host);
     const removed = annotation('removed-sidebar-row');
     const sidebar = openAnnotationSidebar(shell, [removed]);
-    const card = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+    const card = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
       '[data-annotation-row-id="row-1"]',
     );
-    if (card === null) throw new Error('Expected the removable sidebar invoker.');
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    if (card == null) throw new Error('Expected the removable sidebar invoker.');
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     shell.documentHost.focus();
     openFromSidebar(shell, annotationEditorRequest(removed), 'row-1');
-    sidebar.annotationsPanel.setProjectedAnnotations([]);
+    sidebar.annotationsPanel?.setProjectedAnnotations([]);
 
     document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
 
@@ -665,11 +670,11 @@ describe('ReaderShell', () => {
       ];
       const sidebar = openAnnotationSidebar(shell, annotations);
       const deletedRowId = `row-${String(scenario.deletedIndex + 1)}`;
-      const deletedCard = sidebar.annotationsPanel.root.querySelector<HTMLButtonElement>(
+      const deletedCard = sidebar.annotationsPanel?.root.querySelector<HTMLButtonElement>(
         `.abyss-annotation-card[data-annotation-row-id="${deletedRowId}"]`,
       );
-      if (deletedCard === null) throw new Error('Expected the deleted sidebar invoker.');
-      sidebar.annotationsPanel.selectAnnotation(`native-${String(scenario.deletedIndex + 1)}`);
+      if (deletedCard == null) throw new Error('Expected the deleted sidebar invoker.');
+      sidebar.annotationsPanel?.selectAnnotation(`native-${String(scenario.deletedIndex + 1)}`);
       openFromSidebar(
         shell,
         annotationEditorRequest(annotations[scenario.deletedIndex] as DocumentAnnotation),
@@ -680,7 +685,7 @@ describe('ReaderShell', () => {
       );
       popoverControl?.focus();
 
-      sidebar.annotationsPanel.setProjectedAnnotations(
+      sidebar.annotationsPanel?.setProjectedAnnotations(
         annotations
           .map((value, index) => ({
             annotation: value,
@@ -697,10 +702,10 @@ describe('ReaderShell', () => {
         scenario.expectedRowId,
       );
       expect(
-        sidebar.annotationsPanel.root.querySelectorAll('.abyss-annotation-card[tabindex="0"]'),
+        sidebar.annotationsPanel?.root.querySelectorAll('.abyss-annotation-card[tabindex="0"]'),
       ).toHaveLength(1);
       expect(
-        sidebar.annotationsPanel.root.querySelector('.abyss-annotation-card[aria-current="true"]'),
+        sidebar.annotationsPanel?.root.querySelector('.abyss-annotation-card[aria-current="true"]'),
       ).toBeNull();
       shell.destroy();
       host.remove();
@@ -713,7 +718,7 @@ describe('ReaderShell', () => {
     const shell = new ReaderShell(host);
     const focused = annotation('newer-focus-target');
     const sidebar = openAnnotationSidebar(shell, [focused]);
-    sidebar.annotationsPanel.selectAnnotation('native-1', false);
+    sidebar.annotationsPanel?.selectAnnotation('native-1', false);
     openFromSidebar(shell, annotationEditorRequest(focused), 'row-1');
     newerFocus.focus();
 

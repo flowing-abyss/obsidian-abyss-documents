@@ -1,0 +1,117 @@
+import type { AnnotationPaletteEntry } from '../settings.js';
+import type { DocumentAnnotation } from './annotations.js';
+export interface SelectionRect {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface TextSelection {
+  readonly token: string;
+  readonly text: string;
+  readonly pageIndex: number;
+  readonly clientRect: SelectionRect;
+  readonly clientRects: readonly SelectionRect[];
+  readonly input: 'pointer' | 'touch' | 'keyboard';
+}
+
+export interface AnnotationFocusActivation {
+  readonly kind: 'sidebar';
+  readonly rowId: string;
+}
+
+export interface AnnotationFocus {
+  readonly activation?: AnnotationFocusActivation | undefined;
+  readonly annotations: readonly DocumentAnnotation[];
+  readonly editable: boolean;
+  readonly lease?: AnnotationFocusLease | undefined;
+  readonly position?: { readonly x: number; readonly y: number } | undefined;
+}
+
+export interface AnnotationFocusLease {
+  release(): void;
+}
+
+export interface AnnotationUpdate {
+  readonly annotations: readonly DocumentAnnotation[];
+  readonly color?: string | undefined;
+  readonly comment?: string | undefined;
+}
+
+export type AnnotationLogicalMode =
+  'neutral' | 'one-shot' | 'quick-highlight' | 'ink' | 'freetext' | 'disabled';
+
+export type AnnotationActivationResult = 'editable' | 'readonly' | 'cancelled';
+
+export type AnnotationActivationSource = {
+  readonly clientPosition?: { readonly x: number; readonly y: number } | undefined;
+  readonly kind: 'root-click' | 'root-context' | 'sidebar';
+  readonly preserveNativeSelection?: boolean | undefined;
+  readonly rowId?: string | undefined;
+  readonly signal?: AbortSignal | undefined;
+};
+
+export interface ProjectedAnnotation {
+  readonly aliases?: readonly string[];
+  readonly annotation: DocumentAnnotation;
+  readonly editorUid?: string;
+  readonly stableId: string;
+}
+
+export type AnnotationResolver = (
+  stableId: string,
+  signal: AbortSignal,
+) => Promise<DocumentAnnotation | null>;
+
+export type SelectionAction =
+  | { readonly kind: 'highlight'; readonly color: string }
+  | { readonly kind: 'comment'; readonly color: string; readonly seed: string };
+
+export interface AnnotationInteraction {
+  abortInteraction?(message: string): Promise<void>;
+  suspendInteractions?(): Promise<void>;
+  commitNativeTextEdit?(): void;
+  resumeInteractions?(): void;
+  onColor(listener: (color: string) => void): () => void;
+  onAnnotationFocus(listener: (focus: AnnotationFocus | null) => void): () => void;
+  onSelection(listener: (selection: TextSelection | null) => void): () => void;
+  onMode(listener: (mode: AnnotationLogicalMode) => void): () => void;
+  commitSelection(
+    token: string,
+    action: SelectionAction,
+    signal?: AbortSignal,
+  ): Promise<DocumentAnnotation | 'dismissed'>;
+  deleteAnnotations(annotations: readonly DocumentAnnotation[]): boolean;
+  focusAnnotation(
+    stableId: string,
+    source: AnnotationActivationSource,
+  ): Promise<AnnotationActivationResult>;
+  requestNativeTextEdit?(stableId: string): Promise<boolean> | null;
+  onNativeTextEdit?(listener: () => boolean): () => void;
+  selectAnnotation?(stableId: string): boolean;
+  clearAnnotationSelection?(): void;
+  retainSelection?(token: string): boolean;
+  releaseSelection?(token: string): boolean;
+  resolveAnnotationAnchor?(stableId: string): DOMRect | null;
+  resolveSelectionAnchor?(token: string): DOMRect | null;
+  setPalette?(palette: readonly AnnotationPaletteEntry[]): void;
+  setQuickHighlight(state: { readonly enabled: boolean; readonly color: string }): Promise<void>;
+  updateAnnotations(update: AnnotationUpdate): boolean;
+}
+
+export type AnnotationTool = 'select' | 'highlight' | 'ink' | 'freetext';
+
+export interface AnnotationEditor {
+  setTool(tool: AnnotationTool): Promise<void>;
+  setParameter(
+    parameter: 'highlight-color' | 'ink-color' | 'freetext-color',
+    color: string,
+  ): Promise<void>;
+  setAnnotationProjection(annotations: readonly ProjectedAnnotation[]): void;
+  setAnnotationResolver(resolver: AnnotationResolver | null): void;
+  undo(): Promise<void>;
+  redo(): Promise<void>;
+}

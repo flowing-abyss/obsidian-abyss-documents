@@ -15,13 +15,8 @@ import {
   type SearchPanelCallbacks,
 } from './search-panel.js';
 
-export type ReaderSidebarTab = 'outline' | 'annotations' | 'search';
-
-const SIDEBAR_TABS: ReadonlyArray<{ readonly id: ReaderSidebarTab; readonly label: string }> = [
-  { id: 'outline', label: 'Outline' },
-  { id: 'annotations', label: 'Annotations' },
-  { id: 'search', label: 'Search' },
-];
+import { SIDEBAR_TABS, type ReaderSidebarTab } from './reader-features.js';
+export type { ReaderSidebarTab } from './reader-features.js';
 
 const SIDEBAR_INSTANCE_COUNTS = new WeakMap<Document, number>();
 
@@ -42,17 +37,19 @@ export interface ReaderSidebarCallbacks {
 
 interface ReaderSidebarOptions {
   readonly mobile?: boolean;
+  readonly tabs?: readonly ReaderSidebarTab[];
 }
 
 export class ReaderSidebar {
   readonly root: HTMLElement;
-  readonly outlinePanel: OutlinePanel;
-  readonly searchPanel: SearchPanel;
-  readonly annotationsPanel: AnnotationsPanel;
+  readonly outlinePanel: OutlinePanel | undefined;
+  readonly searchPanel: SearchPanel | undefined;
+  readonly annotationsPanel: AnnotationsPanel | undefined;
 
   activeTab: ReaderSidebarTab = 'outline';
   isOpen = false;
 
+  private readonly tabs: ReadonlyArray<(typeof SIDEBAR_TABS)[number]>;
   private readonly focus: RovingButtons<ReaderSidebarTab>;
   private readonly tabButtons = new Map<ReaderSidebarTab, HTMLButtonElement>();
   private readonly panelHost: HTMLElement;
@@ -73,14 +70,20 @@ export class ReaderSidebar {
     this.root.hidden = true;
     this.root.setAttribute('aria-hidden', 'true');
 
+    this.tabs = SIDEBAR_TABS.filter(({ id }) => options.tabs?.includes(id) ?? true);
     const header = this.createHeader();
     this.panelHost = owner.createDiv();
     this.panelHost.className = 'abyss-reader-sidebar-panels';
     this.root.append(header, this.panelHost);
     host.append(this.root);
 
-    this.outlinePanel = new OutlinePanel(this.panelHost, callbacks.onOutlineNavigate);
-    this.annotationsPanel = new AnnotationsPanel(this.panelHost, annotationPanelOptions(callbacks));
+    if (this.tabButtons.has('outline'))
+      this.outlinePanel = new OutlinePanel(this.panelHost, callbacks.onOutlineNavigate);
+    if (this.tabButtons.has('annotations'))
+      this.annotationsPanel = new AnnotationsPanel(
+        this.panelHost,
+        annotationPanelOptions(callbacks),
+      );
     const searchCallbacks: SearchPanelCallbacks = {
       onClose: () => {
         this.close();
@@ -88,28 +91,41 @@ export class ReaderSidebar {
       onNavigate: callbacks.onSearchNavigate,
       onQuery: callbacks.onSearchQuery,
     };
-    this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks);
+    if (this.tabButtons.has('search'))
+      this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks);
     this.focus = new RovingButtons(this.tabButtons, (tab) => {
       this.selectTab(tab, false);
     });
+    this.bindTabs();
+    this.activateTab(this.tabs[0]?.id ?? 'outline');
+  }
+
+  private bindTabs(): void {
     for (const [tab, button] of this.tabButtons) {
       this.focus.registerDomEvent(button, 'click', () => {
         this.selectTab(tab, true);
       });
     }
-    this.activateTab('outline');
+    for (const { id } of this.tabs) {
+      const panel = this.panel(id);
+      if (panel === undefined) continue;
+      panel.id = this.panelId(id);
+      panel.setAttribute('role', 'tabpanel');
+      panel.setAttribute('aria-labelledby', this.tabId(id));
+    }
   }
 
   get tabLabels(): readonly string[] {
-    return SIDEBAR_TABS.map((tab) => tab.label);
+    return this.tabs.map((tab) => tab.label);
   }
 
   open(tab: ReaderSidebarTab): void {
+    if (!this.tabButtons.has(tab)) return;
     this.isOpen = true;
     this.root.hidden = false;
     this.root.removeAttribute('aria-hidden');
     this.activateTab(tab);
-    if (tab === 'search') this.searchPanel.focus();
+    if (tab === 'search') this.searchPanel?.focus();
   }
 
   close(): void {
@@ -123,7 +139,7 @@ export class ReaderSidebar {
   destroy(): void {
     this.isOpen = false;
     this.focus.unload();
-    this.annotationsPanel.destroy();
+    this.annotationsPanel?.destroy();
     this.root.remove();
   }
 
@@ -149,7 +165,7 @@ export class ReaderSidebar {
     tabs.className = 'abyss-reader-sidebar-tabs';
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', 'Document sidebar');
-    for (const tab of SIDEBAR_TABS) tabs.append(this.tabButton(tab.id, tab.label));
+    for (const tab of this.tabs) tabs.append(this.tabButton(tab.id, tab.label));
     const close = owner.createEl('button');
     close.type = 'button';
     close.className = 'clickable-icon abyss-reader-sidebar-close';
@@ -169,25 +185,21 @@ export class ReaderSidebar {
     for (const [id, button] of this.tabButtons) {
       const active = id === tab;
       button.setAttribute('aria-selected', String(active));
+      const panel = this.panel(id);
+      if (panel !== undefined) panel.hidden = !active;
     }
-    this.outlinePanel.root.hidden = tab !== 'outline';
-    this.annotationsPanel.root.hidden = tab !== 'annotations';
-    this.searchPanel.root.hidden = tab !== 'search';
-    this.outlinePanel.root.id = this.panelId('outline');
-    this.outlinePanel.root.setAttribute('role', 'tabpanel');
-    this.outlinePanel.root.setAttribute('aria-labelledby', this.tabId('outline'));
-    this.annotationsPanel.root.id = this.panelId('annotations');
-    this.annotationsPanel.root.setAttribute('role', 'tabpanel');
-    this.annotationsPanel.root.setAttribute('aria-labelledby', this.tabId('annotations'));
-    this.searchPanel.root.id = this.panelId('search');
-    this.searchPanel.root.setAttribute('role', 'tabpanel');
-    this.searchPanel.root.setAttribute('aria-labelledby', this.tabId('search'));
+  }
+
+  private panel(tab: ReaderSidebarTab): HTMLElement | undefined {
+    if (tab === 'annotations') return this.annotationsPanel?.root;
+    if (tab === 'outline') return this.outlinePanel?.root;
+    return this.searchPanel?.root;
   }
 
   private selectTab(tab: ReaderSidebarTab, focusPanel: boolean): void {
     this.activateTab(tab);
 
-    if (focusPanel && tab === 'search') this.searchPanel.focus();
+    if (focusPanel && tab === 'search') this.searchPanel?.focus();
     this.callbacks.onTabChange(tab);
   }
 

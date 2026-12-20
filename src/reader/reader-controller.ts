@@ -1,15 +1,15 @@
 import { Notice, type TFile } from 'obsidian';
-import type {
-  PdfAnnotationEditor,
-  PdfAnnotationInteraction,
-  PdfAnnotationLogicalMode,
-  PdfAnnotationTool,
-  PdfProjectedAnnotation,
-} from '../adapters/pdf/pdf-annotation-editor.js';
-import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
 import { StaleAnnotationCacheReadError, type AnnotationCache } from '../annotation-cache.js';
 import { decodeAnnotationComment } from '../annotation-tokens.js';
 import { AutosaveScheduler, type SaveReason } from '../autosave-scheduler.js';
+import type {
+  AnnotationEditor,
+  AnnotationInteraction,
+  AnnotationLogicalMode,
+  AnnotationTool,
+  ProjectedAnnotation,
+  TextSelection,
+} from '../document-core/annotation-interaction.js';
 import type {
   AnnotationExportRecord,
   AnnotationSink,
@@ -75,6 +75,7 @@ import {
   type AnnotationTransferService,
 } from './annotation-transfer.js';
 import { annotationLocation, type AnnotationPanelActivation } from './annotations-panel.js';
+import { readerFeatures, type ReaderFeatures } from './reader-features.js';
 import { ReaderShell, type ReaderShellIntent } from './reader-shell.js';
 import { ReadingProfileService, type ObsidianTheme } from './reading-profiles.js';
 import type { SaveConflictAction } from './save-conflict-modal.js';
@@ -190,25 +191,17 @@ interface NativeRevisionWrite {
   readonly session: DocumentSession;
 }
 
-interface AnnotationEditorViewport extends DocumentViewport {
-  readonly annotationEditor: PdfAnnotationEditor | null;
-}
-
-interface AnnotationInteractionViewport extends DocumentViewport {
-  readonly annotationInteraction: PdfAnnotationInteraction | null;
-}
-
 interface AnnotationSelectionProjectionViewport extends DocumentViewport {
-  projectSelectionRects(selection: PdfTextSelection): readonly PdfPageRect[];
+  projectSelectionRects(selection: TextSelection): readonly PdfPageRect[];
 }
 
 interface AnnotationToolRequest {
   readonly color: string | null;
-  readonly editor: PdfAnnotationEditor;
-  readonly previous: PdfAnnotationTool;
+  readonly editor: AnnotationEditor;
+  readonly previous: AnnotationTool;
   readonly revision: number;
   readonly shell: ReaderShell;
-  readonly tool: PdfAnnotationTool;
+  readonly tool: AnnotationTool;
   readonly viewport: DocumentViewport;
 }
 
@@ -249,7 +242,7 @@ type ContextViewportEvent = Extract<
   }
 >;
 
-type WritableAnnotationTool = Exclude<PdfAnnotationTool, 'select'>;
+type WritableAnnotationTool = Exclude<AnnotationTool, 'select'>;
 
 const ANNOTATION_SELECTION_RETRY_LIMIT = 3;
 const ANNOTATION_SELECTION_RETRY_TIMEOUT_MS = 2_000;
@@ -337,7 +330,7 @@ export class ReaderController {
   private readonly annotationProjection = new AnnotationProjection();
   private readonly activationDescriptors = new WeakMap<
     AnnotationProjectionRow,
-    PdfProjectedAnnotation
+    ProjectedAnnotation
   >();
   private annotationProjectionFrame: number | null = null;
   private annotationProjectionFrameWindow: Window | null = null;
@@ -372,7 +365,7 @@ export class ReaderController {
   private annotationActivationAbort: AbortController | null = null;
   private pendingAnnotationSelectionRetry: PendingAnnotationSelectionRetry | null = null;
   private selectedAnnotationNativeId: string | null = null;
-  private currentAnnotationTool: PdfAnnotationTool = 'select';
+  private currentAnnotationTool: AnnotationTool = 'select';
   private annotationToolColors = annotationToolColorDefaults(
     DEFAULT_SETTINGS.annotations.palette[0]?.color ?? '#ffd400',
   );
@@ -442,6 +435,10 @@ export class ReaderController {
     };
   }
 
+  supportsTab(tab: ReaderSidebarTab): boolean {
+    return this.session !== null && this.shell?.features.tabs.includes(tab) === true;
+  }
+
   showOutline(): void {
     this.openSidebar('outline');
   }
@@ -458,17 +455,11 @@ export class ReaderController {
     this.annotationInteractionController?.invalidate('layout');
     this.profileService.setCustom(this.profileState.reading.custom);
     try {
-      viewport.setReadingColors(
-        this.profileService.resolve(this.currentProfile, shell.obsidianTheme),
-      );
-      const layout = this.layoutPolicyChanged()
-        ? this.initialLayout(this.session?.descriptor.fingerprint ?? '')
-        : { ...this.currentLayout };
-      viewport.setLayout(layout);
-      this.currentLayout = layout;
-      shell.setLayout(layout);
+      if (shell.features.appearance) this.applyReadingColors(viewport, shell);
+      if (shell.features.layout)
+        this.refreshLayout(viewport, shell, session.descriptor.fingerprint);
       shell.toolbar.setProfile(this.currentProfile);
-      this.refreshAnnotationToolbar(session, viewport, shell);
+      if (shell.features.annotationTools) this.refreshAnnotationToolbar(session, viewport, shell);
     } catch (cause) {
       console.error('[abyss-documents] Failed to refresh PDF reading settings', {
         profile: this.currentProfile,
@@ -530,7 +521,7 @@ export class ReaderController {
         ? resolution.annotation.identity.id
         : resolution.annotation.identity.fingerprint;
     this.selectedAnnotationNativeId = id;
-    shell.sidebar?.annotationsPanel.selectAnnotation(id);
+    shell.sidebar?.annotationsPanel?.selectAnnotation(id);
     this.navigateToLocation(annotationLocation(resolution.annotation));
     return true;
   }
@@ -541,7 +532,7 @@ export class ReaderController {
     reference: AnnotationHrefReference,
     resolution: Exclude<ReturnType<typeof resolveAnnotationHref>, { readonly status: 'resolved' }>,
   ): void {
-    shell.sidebar?.annotationsPanel.setResolutionError(resolution.status, session.descriptor.path);
+    shell.sidebar?.annotationsPanel?.setResolutionError(resolution.status, session.descriptor.path);
     const candidates =
       resolution.status === 'ambiguous'
         ? resolution.candidates.map(annotationDiagnosticIdentity)
@@ -591,8 +582,7 @@ export class ReaderController {
     let viewport: DocumentViewport | null = null;
     let unsubscribeViewport: (() => void) | null = null;
     try {
-      const adapter = this.registry.requireFor(file);
-      session = await adapter.open(file, signal);
+      session = await this.registry.open(file, signal);
       this.throwIfCancelled(file, signal);
       viewport = await session.createViewport();
       this.throwIfCancelled(file, signal);
@@ -657,17 +647,13 @@ export class ReaderController {
     this.navigationRequestRevision += 1;
     this.currentSearchQuery = '';
     this.resetAnnotationProjectionState();
-    this.currentProfile = this.initialProfile(session.descriptor.fingerprint);
-    this.currentLayout = this.initialLayout(session.descriptor.fingerprint);
-    this.layoutPolicy = captureLayoutPolicy(this.profileState.layout);
-    this.applyInitialReadingState(viewport, shell);
-    viewport.setLayout(this.currentLayout);
-    shell.toolbar.setPageCount(viewport.pageCount);
-    shell.toolbar.setCurrentPage(this.currentPageIndex);
-    shell.toolbar.setProfile(this.currentProfile);
-    shell.setLayout(this.currentLayout);
-    this.configureAnnotationToolbar(session, viewport, shell);
-    shell.root.dataset['readingProfile'] = this.currentProfile;
+    const features = readerFeatures(
+      session,
+      viewport,
+      this.services.annotationExporter !== undefined && hasAnnotationListing(session),
+    );
+    shell.toolbar.setFeatures(features);
+    this.configureReading(session, viewport, shell, features);
     const unsubscribeViewport = viewport.onEvent((event) => {
       this.handleViewportEvent(viewport, shell, event);
     });
@@ -685,9 +671,32 @@ export class ReaderController {
     this.session = session;
     this.viewport = viewport;
     this.unsubscribeViewport = unsubscribeViewport;
-    this.activateAnnotationInteraction(session, viewport, shell);
+    if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
     this.activateNativeSave(session);
     return unsubscribeViewport;
+  }
+
+  private configureReading(
+    session: DocumentSession,
+    viewport: DocumentViewport,
+    shell: ReaderShell,
+    features: ReaderFeatures,
+  ): void {
+    this.currentProfile = features.appearance
+      ? this.initialProfile(session.descriptor.fingerprint)
+      : 'default';
+    this.currentLayout = features.layout
+      ? this.initialLayout(session.descriptor.fingerprint)
+      : DEFAULT_READER_LAYOUT;
+    this.layoutPolicy = captureLayoutPolicy(this.profileState.layout);
+    if (features.appearance) this.applyReadingColors(viewport, shell);
+    if (features.layout) viewport.setLayout?.(this.currentLayout);
+    shell.toolbar.setPageCount(viewport.pageCount);
+    shell.toolbar.setCurrentPage(this.currentPageIndex);
+    shell.toolbar.setProfile(this.currentProfile);
+    shell.setLayout(this.currentLayout);
+    if (features.annotationTools) this.configureAnnotationToolbar(session, viewport, shell);
+    shell.root.dataset['readingProfile'] = this.currentProfile;
   }
 
   private resetAnnotationProjectionState(): void {
@@ -1049,9 +1058,18 @@ export class ReaderController {
     throw cause;
   }
 
-  private applyInitialReadingState(viewport: DocumentViewport, shell: ReaderShell): void {
+  private refreshLayout(viewport: DocumentViewport, shell: ReaderShell, fingerprint: string): void {
+    const layout = this.layoutPolicyChanged()
+      ? this.initialLayout(fingerprint)
+      : { ...this.currentLayout };
+    viewport.setLayout?.(layout);
+    this.currentLayout = layout;
+    shell.setLayout(layout);
+  }
+
+  private applyReadingColors(viewport: DocumentViewport, shell: ReaderShell): void {
     this.profileService.setCustom(this.profileState.reading.custom);
-    viewport.setReadingColors(
+    viewport.setReadingColors?.(
       this.profileService.resolve(this.currentProfile, shell.obsidianTheme),
     );
   }
@@ -1158,7 +1176,7 @@ export class ReaderController {
     this.annotationsLoadedFor = null;
     this.annotationsLoadingFor = null;
     if (this.hasAnnotationIntent(session) && this.currentAnnotations.length === 0)
-      shell.sidebar?.annotationsPanel.setLoading();
+      shell.sidebar?.annotationsPanel?.setLoading();
     this.startVerifiedAnnotationInvalidation(marker);
   }
 
@@ -1270,7 +1288,7 @@ export class ReaderController {
     refresh: VerifiedAnnotationRefresh,
   ): Promise<readonly DocumentAnnotation[]> {
     const { abort, marker } = refresh;
-    const reopened = await this.registry.requireFor(marker.file).open(marker.file, abort.signal);
+    const reopened = await this.registry.open(marker.file, abort.signal);
     try {
       if (!hasAnnotationListing(reopened)) return [];
       return await this.loadAnnotationData(reopened, abort.signal);
@@ -1313,7 +1331,7 @@ export class ReaderController {
     cause: unknown,
   ): void {
     if (isAbortFailure(cause)) return;
-    marker.shell.sidebar?.annotationsPanel.setUnavailable();
+    marker.shell.sidebar?.annotationsPanel?.setUnavailable();
     console.error('[abyss-documents] Failed to refresh verified PDF annotations', {
       path: marker.session.descriptor.path,
       revision: marker.revision,
@@ -1612,7 +1630,7 @@ export class ReaderController {
   }
 
   private async prepareInteractionForRelease(
-    interaction: PdfAnnotationInteraction | null,
+    interaction: AnnotationInteraction | null,
     host: HTMLElement | null,
   ): Promise<void> {
     const shell = this.shell;
@@ -1686,14 +1704,29 @@ export class ReaderController {
   }
 
   private handleToolbarIntent(intent: ReaderShellIntent): void {
+    const features = this.shell?.features;
+    if (features === undefined || this.session === null) return;
     if (intent.type === 'export-annotations') {
+      if (!features.exportAnnotations) return;
       this.exportAnnotations();
       return;
     }
     if (isAnnotationToolbarIntent(intent)) {
-      this.handleAnnotationToolbarIntent(intent);
+      if (features.writable) this.handleAnnotationToolbarIntent(intent);
       return;
     }
+    const allowed = {
+      'toggle-sidebar': true,
+      'open-sidebar': true,
+      'go-to-page': features.pages,
+      'previous-page': features.pages,
+      'next-page': features.pages,
+      'zoom-step': features.zoom,
+      'set-scale': features.zoom,
+      'set-profile': features.appearance,
+      'set-layout': features.layout,
+    };
+    if (!allowed[intent.type]) return;
     this.handleReaderToolbarIntent(intent);
   }
 
@@ -1745,7 +1778,7 @@ export class ReaderController {
         if (isAbortFailure(cause)) return;
         if (Object.is(this.session, session) && Object.is(this.shell, shell)) {
           this.annotationsLoadingFor = null;
-          shell.sidebar?.annotationsPanel.setUnavailable();
+          shell.sidebar?.annotationsPanel?.setUnavailable();
         }
         this.reportAnnotationExportPreparationFailure(file, cause);
       },
@@ -1861,7 +1894,7 @@ export class ReaderController {
     }
   }
 
-  private setAnnotationTool(tool: PdfAnnotationTool, requestedColor?: string): void {
+  private setAnnotationTool(tool: AnnotationTool, requestedColor?: string): void {
     const color = this.annotationToolRequestColor(tool, requestedColor);
     if (this.annotationInteractionController?.requestTool(tool, color ?? undefined) === true) {
       this.currentAnnotationTool = tool;
@@ -1882,10 +1915,7 @@ export class ReaderController {
     );
   }
 
-  private annotationToolRequestColor(
-    tool: PdfAnnotationTool,
-    requestedColor?: string,
-  ): string | null {
+  private annotationToolRequestColor(tool: AnnotationTool, requestedColor?: string): string | null {
     if (tool === 'select') return null;
     const color = requestedColor ?? this.annotationToolColors[tool];
     this.annotationToolColors[tool] = color;
@@ -1960,8 +1990,8 @@ export class ReaderController {
   }
 
   private async rollbackAnnotationTool(
-    editor: PdfAnnotationEditor,
-    previous: PdfAnnotationTool,
+    editor: AnnotationEditor,
+    previous: AnnotationTool,
   ): Promise<void> {
     try {
       await editor.setTool(previous);
@@ -2016,7 +2046,10 @@ export class ReaderController {
     const shell = this.shell;
     if (shell === null) return;
     if (shell.sidebar?.isOpen === true) shell.closeSidebar();
-    else this.openSidebar(shell.sidebar?.activeTab ?? 'outline');
+    else {
+      const tab = shell.sidebar?.activeTab ?? shell.features.tabs[0];
+      if (tab !== undefined) this.openSidebar(tab);
+    }
   }
 
   private openSidebar(tab: ReaderSidebarTab): void {
@@ -2024,6 +2057,7 @@ export class ReaderController {
     const session = this.session;
     const viewport = this.viewport;
     if (shell === null || session === null || viewport === null) return;
+    if (!shell.features.tabs.includes(tab)) return;
     const transfer = this.services.annotationTransfer;
     const file = this.currentFile;
     const transferCallbacks: Partial<ReaderSidebarCallbacks> =
@@ -2077,11 +2111,15 @@ export class ReaderController {
       onSearchQuery: (query) => {
         if (this.viewport !== viewport) return;
         this.currentSearchQuery = query.trim();
-        viewport.search(this.currentSearchQuery);
+        viewport.search?.(this.currentSearchQuery);
       },
     };
-    const sidebar = shell.openSidebar(tab, callbacks);
-    sidebar.outlinePanel.setCurrentLocation(this.readingPosition);
+    shell.openSidebar(tab, callbacks);
+    this.syncSidebar(shell, session, tab);
+  }
+
+  private syncSidebar(shell: ReaderShell, session: DocumentSession, tab: ReaderSidebarTab): void {
+    shell.sidebar?.outlinePanel?.setCurrentLocation(this.readingPosition);
     if (tab === 'outline') this.loadOutline(session, shell);
     if (tab === 'annotations') {
       this.loadAnnotations(session, shell);
@@ -2090,8 +2128,9 @@ export class ReaderController {
   }
 
   private loadAnnotations(session: DocumentSession, shell: ReaderShell): void {
+    const panel = shell.sidebar?.annotationsPanel;
     if (!hasAnnotationListing(session)) {
-      shell.sidebar?.annotationsPanel.setUnavailable();
+      panel?.setUnavailable();
       return;
     }
     this.annotationIntentFor = session;
@@ -2099,12 +2138,19 @@ export class ReaderController {
     if (this.requestPendingVerifiedAnnotations(session, shell)) return;
     if (this.hydrateLoadedAnnotations(session, shell)) return;
     if (Object.is(this.annotationsLoadingFor, session)) return;
+    this.startAnnotationLoad(session, shell);
+  }
+
+  private startAnnotationLoad(
+    session: DocumentSession & AnnotationListingSession,
+    shell: ReaderShell,
+  ): void {
     this.annotationAbort?.abort();
     const abort = new AbortController();
     this.annotationAbort = abort;
     this.annotationsLoadingFor = session;
     if (this.annotationProjection.snapshot().length === 0)
-      shell.sidebar?.annotationsPanel.setLoading();
+      shell.sidebar?.annotationsPanel?.setLoading();
     const confirmedRevision = this.confirmedAnnotationRevision();
     void this.loadAnnotationData(session, abort.signal)
       .then((annotations) => {
@@ -2122,7 +2168,7 @@ export class ReaderController {
         )
           return;
         this.annotationsLoadingFor = null;
-        shell.sidebar?.annotationsPanel.setUnavailable();
+        shell.sidebar?.annotationsPanel?.setUnavailable();
         console.error('[abyss-documents] Failed to extract PDF annotations', {
           path: session.descriptor.path,
           page: annotationFailurePage(cause) ?? this.currentPageIndex + 1,
@@ -2151,7 +2197,7 @@ export class ReaderController {
     this.annotationAbort = abort;
     this.annotationsLoadingFor = session;
     if (this.annotationProjection.snapshot().length === 0)
-      shell.sidebar?.annotationsPanel.setLoading();
+      shell.sidebar?.annotationsPanel?.setLoading();
     const confirmedRevision = this.confirmedAnnotationRevision();
     const annotations = await this.loadAnnotationData(session, abort.signal);
     if (this.session !== session || this.shell !== shell || abort.signal.aborted)
@@ -2166,7 +2212,7 @@ export class ReaderController {
     this.verifiedAnnotationFailureCause = null;
     this.verifiedAnnotationFailedMarker = null;
     if (this.annotationProjection.snapshot().length === 0)
-      shell.sidebar?.annotationsPanel.setLoading();
+      shell.sidebar?.annotationsPanel?.setLoading();
     void this.awaitVerifiedAnnotationRefresh(session).catch((cause: unknown) => {
       const marker = this.verifiedAnnotationMarker;
       if (marker !== null) this.reportVerifiedAnnotationRefreshFailure(marker, cause);
@@ -2176,8 +2222,8 @@ export class ReaderController {
 
   private hydrateLoadedAnnotations(session: DocumentSession, shell: ReaderShell): boolean {
     if (!Object.is(this.annotationsLoadedFor, session)) return false;
-    shell.sidebar?.annotationsPanel.setProjectedAnnotations(this.annotationProjection.snapshot());
-    shell.sidebar?.annotationsPanel.setCurrentPage(this.currentPageIndex);
+    shell.sidebar?.annotationsPanel?.setProjectedAnnotations(this.annotationProjection.snapshot());
+    shell.sidebar?.annotationsPanel?.setCurrentPage(this.currentPageIndex);
     this.applyAnnotationSelection(shell);
     return true;
   }
@@ -2190,7 +2236,7 @@ export class ReaderController {
     this.verifiedAnnotationFailureCause = null;
     this.verifiedAnnotationFailedMarker = null;
     if (this.annotationProjection.snapshot().length === 0)
-      shell.sidebar?.annotationsPanel.setLoading();
+      shell.sidebar?.annotationsPanel?.setLoading();
     await this.awaitVerifiedAnnotationRefresh(session);
     if (!Object.is(this.session, session) || !Object.is(this.shell, shell))
       throw new DOMException('Annotation link resolution was superseded.', 'AbortError');
@@ -2284,6 +2330,7 @@ export class ReaderController {
   }
 
   private loadOutline(session: DocumentSession, shell: ReaderShell): void {
+    if (session.getOutline === undefined) return;
     if (this.outlineLoadedFor === session || this.outlineLoadingFor === session) return;
     this.outlineLoadingFor = session;
     void session
@@ -2292,13 +2339,13 @@ export class ReaderController {
         if (this.session !== session || this.shell !== shell) return;
         this.outlineLoadingFor = null;
         this.outlineLoadedFor = session;
-        shell.sidebar?.outlinePanel.render(items);
-        shell.sidebar?.outlinePanel.setCurrentLocation(this.readingPosition);
+        shell.sidebar?.outlinePanel?.render(items);
+        shell.sidebar?.outlinePanel?.setCurrentLocation(this.readingPosition);
       })
       .catch((cause: unknown) => {
         if (this.session !== session || this.shell !== shell) return;
         this.outlineLoadingFor = null;
-        shell.sidebar?.outlinePanel.render([]);
+        shell.sidebar?.outlinePanel?.render([]);
         new Notice(`Could not load document outline. ${this.reason(cause)}`);
         console.error('[abyss-documents] Failed to load PDF outline', {
           path: session.descriptor.path,
@@ -2317,7 +2364,7 @@ export class ReaderController {
 
   private async selectSearchResult(viewport: DocumentViewport, hit: SearchHit): Promise<void> {
     try {
-      await viewport.selectSearchHit(hit, this.currentSearchQuery);
+      await viewport.selectSearchHit?.(hit, this.currentSearchQuery);
     } catch (cause) {
       if (this.viewport !== viewport || (cause instanceof Error && cause.name === 'AbortError'))
         return;
@@ -2592,7 +2639,7 @@ export class ReaderController {
     if (viewport === null || shell === null) return;
     this.annotationInteractionController?.invalidate('zoom');
     try {
-      viewport.setScale(scale);
+      viewport.setScale?.(scale);
       shell.toolbar.setScale(scale);
     } catch (cause) {
       new Notice(`Could not change zoom. ${this.reason(cause)}`);
@@ -2605,7 +2652,7 @@ export class ReaderController {
     if (viewport === null) return;
     this.annotationInteractionController?.invalidate('zoom');
     try {
-      viewport.stepScale(direction);
+      viewport.stepScale?.(direction);
     } catch (cause) {
       new Notice(`Could not change zoom. ${this.reason(cause)}`);
       console.error('[abyss-documents] Failed to step PDF scale', { direction, cause });
@@ -2619,7 +2666,7 @@ export class ReaderController {
     if (viewport === null || session === null || shell === null) return;
     this.annotationInteractionController?.invalidate('layout');
     try {
-      viewport.setLayout(layout);
+      viewport.setLayout?.(layout);
       this.currentLayout = { ...layout };
       shell.setLayout(layout);
     } catch (cause) {
@@ -2648,7 +2695,7 @@ export class ReaderController {
     if (viewport === null || session === null || shell === null) return;
     this.profileService.setCustom(this.profileState.reading.custom);
     try {
-      viewport.setReadingColors(this.profileService.resolve(profile, shell.obsidianTheme));
+      viewport.setReadingColors?.(this.profileService.resolve(profile, shell.obsidianTheme));
       this.currentProfile = profile;
       shell.toolbar.setProfile(profile);
       shell.root.dataset['readingProfile'] = profile;
@@ -2793,7 +2840,7 @@ export class ReaderController {
 
   private updateReadingPosition(shell: ReaderShell, location: DocumentLocation): void {
     this.readingPosition = location;
-    shell.sidebar?.outlinePanel.setCurrentLocation(location);
+    shell.sidebar?.outlinePanel?.setCurrentLocation(location);
   }
 
   private handlePageChange(
@@ -2815,7 +2862,7 @@ export class ReaderController {
     shell.toolbar.setCurrentPage(this.currentPageIndex);
     if (this.readingPosition.pageIndex !== this.currentPageIndex)
       this.updateReadingPosition(shell, { pageIndex: this.currentPageIndex });
-    shell.sidebar?.annotationsPanel.setCurrentPage(this.currentPageIndex);
+    shell.sidebar?.annotationsPanel?.setCurrentPage(this.currentPageIndex);
     shell.announce(`Page ${this.currentPageIndex + 1} of ${viewport.pageCount}`);
   }
 
@@ -2824,15 +2871,15 @@ export class ReaderController {
     annotationEditorOf(this.viewport)?.setAnnotationProjection(
       this.annotationProjection.snapshot().map((row) => this.activationDescriptorForRow(row)),
     );
-    shell.sidebar?.annotationsPanel.setProjectedAnnotations(this.annotationProjection.snapshot());
-    shell.sidebar?.annotationsPanel.setCurrentPage(this.currentPageIndex);
+    shell.sidebar?.annotationsPanel?.setProjectedAnnotations(this.annotationProjection.snapshot());
+    shell.sidebar?.annotationsPanel?.setCurrentPage(this.currentPageIndex);
     this.applyAnnotationSelection(shell);
   }
 
-  private activationDescriptorForRow(row: AnnotationProjectionRow): PdfProjectedAnnotation {
+  private activationDescriptorForRow(row: AnnotationProjectionRow): ProjectedAnnotation {
     const cached = this.activationDescriptors.get(row);
     if (cached !== undefined) return cached;
-    const descriptor: PdfProjectedAnnotation = {
+    const descriptor: ProjectedAnnotation = {
       aliases: [row.provisionalId, ...(row.aliases ?? [])].filter(
         (alias): alias is string => alias !== undefined,
       ),
@@ -2884,7 +2931,7 @@ export class ReaderController {
     shell: ReaderShell,
     results: Extract<ViewportEvent, { readonly type: 'search-results' }>['results'],
   ): void {
-    shell.sidebar?.searchPanel.setResults(results);
+    shell.sidebar?.searchPanel?.setResults(results);
   }
 
   private handleThemeChange(
@@ -2900,7 +2947,7 @@ export class ReaderController {
       return;
     this.profileService.setCustom(this.profileState.reading.custom);
     try {
-      viewport.setReadingColors(this.profileService.resolve('follow-obsidian', theme));
+      viewport.setReadingColors?.(this.profileService.resolve('follow-obsidian', theme));
     } catch (cause) {
       console.error('[abyss-documents] Failed to update automatic PDF reading profile', {
         theme,
@@ -3107,9 +3154,8 @@ function captureLayoutPolicy(layout: PluginSettings['layout']): LayoutPolicySnap
   };
 }
 
-function annotationEditorOf(viewport: DocumentViewport | null): PdfAnnotationEditor | null {
-  if (viewport === null || !('annotationEditor' in viewport)) return null;
-  return (viewport as AnnotationEditorViewport).annotationEditor;
+function annotationEditorOf(viewport: DocumentViewport | null): AnnotationEditor | null {
+  return viewport?.annotationEditor ?? null;
 }
 
 function isFullyVisible(rect: DOMRect | null | undefined, host: HTMLElement | undefined): boolean {
@@ -3125,11 +3171,8 @@ function isFullyVisible(rect: DOMRect | null | undefined, host: HTMLElement | un
   );
 }
 
-function annotationInteractionOf(
-  viewport: DocumentViewport | null,
-): PdfAnnotationInteraction | null {
-  if (viewport === null || !('annotationInteraction' in viewport)) return null;
-  return (viewport as AnnotationInteractionViewport).annotationInteraction;
+function annotationInteractionOf(viewport: DocumentViewport | null): AnnotationInteraction | null {
+  return viewport?.annotationInteraction ?? null;
 }
 
 function isAutomaticSaveReason(reason: SaveReason): boolean {
@@ -3195,7 +3238,7 @@ function annotationForActivation(
   };
 }
 
-function annotationToolForMode(mode: PdfAnnotationLogicalMode): PdfAnnotationTool {
+function annotationToolForMode(mode: AnnotationLogicalMode): AnnotationTool {
   if (mode === 'quick-highlight') return 'highlight';
   if (mode === 'ink') return 'ink';
   if (mode === 'freetext') return 'freetext';
@@ -3218,20 +3261,17 @@ function projectedAnnotationIdentity(row: AnnotationProjectionRow): string {
 
 function annotationReadOnlyReason(
   session: DocumentSession,
-  editor: PdfAnnotationEditor | null,
+  editor: AnnotationEditor | null,
 ): string | null {
-  if ('annotationCapabilities' in session) {
-    const capabilities = session.annotationCapabilities as {
-      readonly readOnlyReason?: { readonly message?: unknown } | null;
-    };
-    const message = capabilities.readOnlyReason?.message;
-    if (typeof message === 'string' && message.length > 0) return message;
-  }
-  return editor === null ? 'PDF annotation editing is not available for this document.' : null;
+  const message = session.annotationCapabilities?.readOnlyReason?.message;
+  if (message !== undefined && message.length > 0) return message;
+  return editor === null || !session.capabilities.has('annotation-write')
+    ? 'Annotation editing is not available for this document.'
+    : null;
 }
 
 function annotationColorParameter(
-  tool: Exclude<PdfAnnotationTool, 'select'>,
+  tool: Exclude<AnnotationTool, 'select'>,
 ): 'freetext-color' | 'highlight-color' | 'ink-color' {
   if (tool === 'highlight') return 'highlight-color';
   if (tool === 'ink') return 'ink-color';

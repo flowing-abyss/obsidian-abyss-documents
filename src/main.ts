@@ -390,6 +390,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
   private registerReaderCommands(): void {
     const commands = [
       {
+        tab: 'outline',
         id: 'show-outline',
         name: 'Show document outline',
         run: (view: AbyssDocumentView) => {
@@ -397,6 +398,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
         },
       },
       {
+        tab: 'search',
         id: 'search-document',
         name: 'Search document',
         run: (view: AbyssDocumentView) => {
@@ -410,7 +412,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
         name: command.name,
         checkCallback: (checking) => {
           const view = this.app.workspace.getActiveViewOfType(AbyssDocumentView);
-          if (view === null) return false;
+          if (view?.supportsTab(command.tab) !== true) return false;
           if (!checking) command.run(view);
           return true;
         },

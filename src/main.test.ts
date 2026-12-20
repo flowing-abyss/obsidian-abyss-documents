@@ -103,7 +103,14 @@ function documentSession(fingerprint: string) {
       fingerprint,
       pageCount: 3,
     },
-    capabilities: new Set(['outline', 'text-search']),
+    capabilities: new Set([
+      'page-navigation',
+      'zoom',
+      'page-layout',
+      'reading-colors',
+      'outline',
+      'text-search',
+    ]),
     getOutline: vi.fn(async () => []),
     createViewport: vi.fn(async () => viewport),
     close: vi.fn(async () => undefined),
@@ -1107,7 +1114,8 @@ describe('AbyssDocumentsPlugin', () => {
     const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
     const showOutline = vi.fn();
     const searchDocument = vi.fn();
-    const activeView = { searchDocument, showOutline } as unknown as AbyssDocumentView;
+    const supportsTab = vi.fn(() => true);
+    const activeView = { searchDocument, showOutline, supportsTab } as unknown as AbyssDocumentView;
     const active = vi.spyOn(app.workspace, 'getActiveViewOfType').mockReturnValue(activeView);
     await plugin.onload();
     const commands = registeredCommands(plugin);
@@ -1124,6 +1132,10 @@ describe('AbyssDocumentsPlugin', () => {
     expect(showOutline).toHaveBeenCalledOnce();
     expect(searchDocument).toHaveBeenCalledOnce();
 
+    supportsTab.mockReturnValue(false);
+    expect(outline(true)).toBe(false);
+    expect(search(false)).toBe(false);
+    expect(searchDocument).toHaveBeenCalledOnce();
     active.mockReturnValue(null);
     expect(outline(false)).toBe(false);
     expect(search(false)).toBe(false);
