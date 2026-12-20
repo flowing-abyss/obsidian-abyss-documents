@@ -181,6 +181,8 @@ export class ReaderSidebar {
   destroy(): void {
     this.isOpen = false;
     this.focus.unload();
+    this.outlinePanel?.destroy();
+    this.searchPanel?.destroy();
     this.annotationsPanel?.destroy();
     this.root.remove();
   }

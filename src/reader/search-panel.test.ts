@@ -408,7 +408,7 @@ it('keeps focus in the search field and visits the first hit on Enter, ignoring 
   host.remove();
 });
 
-it('queries once after the IME commits and retains focus across search result pages', () => {
+it('queries once after the IME commits and retains focus across search result pages', async () => {
   const host = document.body.createDiv();
   try {
     const handlers = callbacks();
@@ -418,6 +418,7 @@ it('queries once after the IME commits and retains focus across search result pa
     expect(handlers.onQuery).not.toHaveBeenCalled();
     panel.input.value = '日本';
     panel.input.dispatchEvent(new Event('compositionend'));
+    await Promise.resolve();
     panel.input.dispatchEvent(new InputEvent('input'));
     expect(handlers.onQuery).toHaveBeenCalledExactlyOnceWith('日本');
     panel.input.dispatchEvent(new Event('compositionstart'));
@@ -446,4 +447,18 @@ it('reports failure and lets Enter retry the current query', () => {
   panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
   expect(handlers.onQuery).toHaveBeenCalledTimes(2);
   expect(panel.root.textContent).not.toContain('failed');
+});
+
+it('accepts in-flight results for the committed query when a composition is cancelled', () => {
+  const handlers = callbacks();
+  const panel = new SearchPanel(createDiv(), handlers);
+  enterQuery(panel, 'chapter');
+  panel.input.dispatchEvent(new Event('compositionstart'));
+  panel.input.value = 'chapterに';
+  panel.input.dispatchEvent(new InputEvent('input', { isComposing: true }));
+  panel.setResults(results('chapter', 2, true));
+  panel.input.value = 'chapter';
+  panel.input.dispatchEvent(new Event('compositionend'));
+  expect(handlers.onQuery).toHaveBeenCalledTimes(1);
+  expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(2);
 });

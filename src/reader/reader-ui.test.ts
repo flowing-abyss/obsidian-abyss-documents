@@ -39,6 +39,28 @@ describe('reader UI SDK contracts', () => {
     expect(root.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
   });
 
+  it('keeps native caret arrows while a page number is being edited', () => {
+    shell.toolbar.setPageCount(300);
+    shell.toolbar.setCurrentPage(2);
+    const field = shell.toolbar.root.querySelector<HTMLInputElement>('[data-control="page-field"]');
+    if (field === null) throw new Error('Missing page field');
+    field.focus();
+    field.value = '123';
+    field.dispatchEvent(new Event('input'));
+    const arrow = new KeyboardEvent('keydown', {
+      key: 'ArrowLeft',
+      bubbles: true,
+      cancelable: true,
+    });
+    field.dispatchEvent(arrow);
+    expect(document.activeElement).toBe(field);
+    expect(arrow.defaultPrevented).toBe(false);
+    expect(field.value).toBe('123');
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+    expect(document.activeElement?.getAttribute('data-control')).toBe('previous-page');
+  });
+
   it('moves the tab stop when a compact annotation tool becomes hidden', () => {
     const root = shell.toolbar.root;
     const quick = root.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');

@@ -2980,3 +2980,34 @@ it('keeps the active suggestion in view and suppresses suggestions until composi
     host.remove();
   }
 });
+
+it('preserves a live IME draft while an earlier selection creation settles', async () => {
+  const host = document.body.createDiv();
+  const editor = new AnnotationEditorPopover(host);
+  const creation = deferred<DocumentAnnotation>();
+  const request = {
+    ...editorRequest({ kind: 'selection', selection: selection() }),
+    onCreate: () => creation.promise,
+  };
+  try {
+    editor.open(request);
+    editComment(editor, 'before');
+    const field = editor.element.querySelector('textarea');
+    if (field === null) throw new Error('Missing comment');
+    field.dispatchEvent(new Event('compositionstart'));
+    field.value = 'beforeにh';
+    field.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    creation.resolve(editableAnnotation({ comment: 'before' }));
+    await creation.promise;
+    expect(field.value).toBe('beforeにh');
+    field.value = 'before日本';
+    field.dispatchEvent(new Event('compositionend'));
+    await editor.flushPendingChanges();
+    expect(request.onUpdate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ comment: 'before日本' }),
+    );
+  } finally {
+    editor.destroy();
+    host.remove();
+  }
+});

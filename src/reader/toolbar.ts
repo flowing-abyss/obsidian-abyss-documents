@@ -320,6 +320,7 @@ export class ReaderToolbar {
 
   private restorePageField(): void {
     this.pageInput.value = this.pageCount === 0 ? '' : String(this.currentPageIndex + 1);
+    this.pageInput.defaultValue = this.pageInput.value;
   }
 
   private refreshPageState(): void {

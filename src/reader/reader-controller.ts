@@ -475,7 +475,7 @@ export class ReaderController {
     return (
       this.session !== null &&
       this.session.annotationCapabilities?.readOnlyReason == null &&
-      (this.nativeSaveSession !== null || this.shell?.features.writable === true)
+      this.nativeSaveSession !== null
     );
   }
 

@@ -8327,6 +8327,27 @@ describe('reader capabilities', () => {
     await controller.close();
   });
 
+  it('leaves Save to the host when a writable adapter has no active save session', async () => {
+    const [file] = files('Books/Alternate.epub');
+    if (file === undefined) throw new Error('Missing fixture');
+    const vp = interactiveViewport();
+    const source = session(file.path, vp);
+    const createNativeEditableSession = vi.fn(() => null);
+    Object.assign(source.value, { createNativeEditableSession });
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
+      shell.createShell,
+      undefined,
+      { saveCoordinator: { save: vi.fn() } },
+    );
+    await controller.open(file, createDiv());
+    expect(createNativeEditableSession).toHaveBeenCalledTimes(1);
+    expect(shell.created.features.writable).toBe(true);
+    expect(controller.canSaveDocument()).toBe(false);
+    await controller.close();
+  });
+
   it('keeps a restricted session read-only even when its adapter supplies editing operations', async () => {
     const [file] = files('Books/Signed.pdf');
     if (file === undefined) throw new Error('Missing fixture');

@@ -72,9 +72,7 @@ export function onCommittedInput(
     const changed = started !== ended;
     started = undefined;
     if (changed) commit();
-    queueMicrotask(() => {
-      ended = undefined;
-    });
+    // A final input can arrive in a later task. The next input or composition consumes the marker.
   };
   field.addEventListener('input', input);
   field.addEventListener('compositionstart', start);

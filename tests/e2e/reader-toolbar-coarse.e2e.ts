@@ -217,11 +217,18 @@ describe('reader toolbar under a 390px coarse pointer', () => {
       const root = document.documentElement;
       const fontSize = root.style.fontSize;
       const initialWidth = reader.style.width;
+      const total = toolbar.querySelector<HTMLElement>('[data-control="page-total"]');
+      const field = toolbar.querySelector<HTMLElement>('[data-control="page-field"]');
+      if (total === null || field === null) throw new Error('Missing page counter');
+      const initialTotal = total.textContent;
+      const digits = field.style.getPropertyValue('--abyss-page-digits');
       const issues: string[] = [];
       try {
+        total.textContent = '/ 1234';
+        field.style.setProperty('--abyss-page-digits', '4');
         for (const size of [16, 18, 20]) {
           root.style.fontSize = `${size}px`;
-          for (const width of [320, 368, 375, 376, 390]) {
+          for (const width of [265, 320, 368, 375, 376, 390, 420, 423, 470, 512, 580]) {
             reader.style.width = `${width}px`;
             const area = toolbar.getBoundingClientRect();
             const boxes = Array.from(toolbar.querySelectorAll('button,input'), (el) =>
@@ -243,13 +250,20 @@ describe('reader toolbar under a 390px coarse pointer', () => {
                       other.bottom <= box.top,
                   ),
             );
-            if (!fits || boxes.length < 7 || toolbar.scrollWidth > toolbar.clientWidth)
+            if (
+              Math.abs(area.width - width) > 1 ||
+              !fits ||
+              boxes.length < 7 ||
+              toolbar.scrollWidth > toolbar.clientWidth
+            )
               issues.push(
                 [width, size, boxes.length, toolbar.scrollWidth, toolbar.clientWidth].join('/'),
               );
           }
         }
       } finally {
+        total.textContent = initialTotal;
+        field.style.setProperty('--abyss-page-digits', digits);
         reader.style.width = initialWidth;
         root.style.fontSize = fontSize;
       }

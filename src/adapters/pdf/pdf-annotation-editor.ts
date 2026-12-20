@@ -1804,6 +1804,11 @@ export class PdfAnnotationEditor {
     });
   }
 
+  private get editorWindow(): Window {
+    const root = this.dependencies.annotationRoot;
+    return root.ownerDocument.defaultView ?? root.win;
+  }
+
   private reserveSelectionHighlight(
     manager: PdfAnnotationUiManager,
   ): SelectionHighlightReservation {
@@ -1836,7 +1841,7 @@ export class PdfAnnotationEditor {
         throw normalizationFailure;
       }
     };
-    const owner = this.dependencies.annotationRoot.win;
+    const owner = this.editorWindow;
     const stopRetries = (): void => {
       stopped = true;
       if (frame === null) return;
@@ -1921,7 +1926,7 @@ export class PdfAnnotationEditor {
     reservation: SelectionHighlightReservation,
     nativeIds: ReadonlySet<string>,
   ): Promise<void> {
-    const owner = this.dependencies.annotationRoot.win;
+    const owner = this.editorWindow;
     if (nativeIds.size === 0) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
       let frame: number | null = null;

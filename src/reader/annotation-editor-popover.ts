@@ -106,7 +106,6 @@ interface FixedViewportBounds {
 interface AnnotationCreationDraft {
   readonly color: string;
   readonly comment: string;
-  readonly commentField: string;
 }
 
 interface AnnotationCreationJob {
@@ -451,6 +450,7 @@ export class AnnotationEditorPopover {
     this.commentDirty = false;
     this.selectionCreation = null;
     this.selectionCreationState = request.target.kind === 'selection' ? 'draft' : 'materialized';
+    this.populateMetadata(singleAnnotation(request.target));
     this.render(request);
     this.element.hidden = false;
     const anchor = initialAnchor(request);
@@ -505,6 +505,7 @@ export class AnnotationEditorPopover {
     this.selectionCreation = null;
     this.selectionCreationState = target.kind === 'selection' ? 'draft' : 'materialized';
     this.commentDirty = false;
+    this.populateMetadata(singleAnnotation(target));
     this.render(next);
     this.applyViewportConstraints();
     this.resizeComment();
@@ -535,7 +536,6 @@ export class AnnotationEditorPopover {
     const color = targetColor(request, annotation);
     this.activeColor = color;
     this.renderPalette(request.palette, color, request.target.kind === 'multiple');
-    this.populateMetadata(annotation);
     this.renderTargetState(request.target);
     this.hideSuggestions();
     this.renderActions(request.target);
@@ -684,7 +684,6 @@ export class AnnotationEditorPopover {
     return {
       color: this.activeColor,
       comment,
-      commentField: this.metadataComment(),
     };
   }
 
@@ -704,8 +703,8 @@ export class AnnotationEditorPopover {
     if (this.placement !== null) this.placement = { ...this.placement, target: next.target };
     this.selectionCreation = null;
     this.selectionCreationState = 'materialized';
+    // The selection and its annotation share the live field, including an unfinished IME draft.
     this.render(next);
-    this.commentInput.value = draft.commentField;
     this.resizeComment();
     this.commentSource = draft.comment;
     this.activeColor = draft.color;

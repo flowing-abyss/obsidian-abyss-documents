@@ -417,6 +417,8 @@ it('dismisses only an overlay after an explicit result choice and keeps the quer
   const panel = sidebar.searchPanel;
   if (panel === undefined) throw new Error('Missing search');
   panel.input.value = 'a';
+  panel.input.dispatchEvent(new Event('input'));
+  expect(handlers.onSearchQuery).toHaveBeenCalledWith('a');
   panel.setResults({
     complete: true,
     query: 'a',
@@ -430,4 +432,17 @@ it('dismisses only an overlay after an explicit result choice and keeps the quer
   sidebar.open('search');
   expect(panel.input.value).toBe('a');
   sidebar.destroy();
+});
+
+it('releases pending search input when a sidebar is destroyed', () => {
+  const handlers = callbacks();
+  const sidebar = new ReaderSidebar(createDiv(), handlers);
+  const input = sidebar.searchPanel?.input;
+  if (input === undefined) throw new Error('Search missing');
+  input.dispatchEvent(new Event('compositionstart'));
+  sidebar.destroy();
+  input.value = 'late';
+  input.dispatchEvent(new Event('compositionend'));
+  input.dispatchEvent(new Event('input'));
+  expect(handlers.onSearchQuery).not.toHaveBeenCalled();
 });

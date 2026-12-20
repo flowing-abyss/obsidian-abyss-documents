@@ -72,6 +72,7 @@ export class OutlinePanel {
 
   private readonly typeahead = createTypeahead();
   private readonly searchInput: HTMLInputElement;
+  private readonly releaseFilter: () => void;
   private readonly status: HTMLElement;
   private readonly tree: HTMLUListElement;
   private readonly rows: OutlineRow[] = [];
@@ -95,6 +96,10 @@ export class OutlinePanel {
 
     const controls = this.createSearchControls();
     this.searchInput = controls.input;
+    this.releaseFilter = bindPanelFilter(this.searchInput, () => {
+      this.query = this.foldText(this.searchInput.value.trim());
+      this.renderTree();
+    });
 
     this.tree = owner.createEl('ul');
     this.tree.className = 'abyss-reader-outline-tree';
@@ -136,6 +141,10 @@ export class OutlinePanel {
     }
   }
 
+  destroy(): void {
+    this.releaseFilter();
+  }
+
   private createSearchControls(): {
     readonly input: HTMLInputElement;
     readonly root: HTMLElement;
@@ -148,10 +157,7 @@ export class OutlinePanel {
     );
     input.className = 'abyss-reader-outline-search';
     input.dataset['outlineSearch'] = '';
-    bindPanelFilter(input, () => {
-      this.query = this.foldText(input.value.trim());
-      this.renderTree();
-    });
+
     return { input, root };
   }
 

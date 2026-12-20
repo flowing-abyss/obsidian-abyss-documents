@@ -416,7 +416,7 @@ describe('PDF.js style build', () => {
       (node) =>
         node.type === 'atrule' &&
         node.name === 'container' &&
-        node.params === 'abyss-reader (inline-size <= 420px)',
+        node.params === 'abyss-reader (inline-size <= 420px) or (inline-size < 29rem)',
     );
     const coarsePointer = root.nodes.find(
       (node) =>
@@ -495,6 +495,22 @@ describe('PDF.js style build', () => {
     ).toMatchObject({
       '--abyss-reader-split-control-size': 'var(--abyss-touch)',
       '--abyss-reader-split-menu-width': 'var(--abyss-touch)',
+    });
+    expect(
+      mobileDeclarations(coarsePointer, '.abyss-documents .abyss-annotation-card'),
+    ).toMatchObject({
+      'min-height': 'var(--abyss-touch)',
+    });
+    const splitLeaf = root.nodes.find(
+      (node) =>
+        node.type === 'atrule' &&
+        node.name === 'container' &&
+        node.params === 'abyss-reader (inline-size < 290px) or (inline-size < 18rem)',
+    );
+    expect(
+      mobileDeclarations(splitLeaf, ".abyss-documents [data-toolbar-zone='right']"),
+    ).toMatchObject({
+      'grid-column': '1 / -1',
     });
     const stacked = coarsePointer.nodes.find(
       (node) =>

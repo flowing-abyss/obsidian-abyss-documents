@@ -1177,7 +1177,7 @@
   }
 }
 
-@container abyss-reader (inline-size <= 420px) {
+@container abyss-reader (inline-size <= 420px) or (inline-size < 29rem) {
   .abyss-documents .abyss-reader-toolbar-page-field {
     text-align: center;
   }
@@ -1233,6 +1233,22 @@
   }
 }
 
+@container abyss-reader (inline-size < 290px) or (inline-size < 18rem) {
+  .abyss-documents [data-toolbar-zone='right'] {
+    grid-column: 1 / -1;
+    justify-content: center;
+  }
+
+  .abyss-documents [data-toolbar-zone='left']::after {
+    content: none;
+  }
+
+  .abyss-documents .abyss-annotation-toolbar > [data-annotation-tool='select'] {
+    position: static;
+    transform: none;
+  }
+}
+
 @media (pointer: coarse) {
   .abyss-documents .abyss-reader-toolbar {
     --abyss-reader-toolbar-control-size: var(--abyss-touch);
@@ -1266,6 +1282,7 @@
   }
 
   .abyss-documents .abyss-annotation-card {
+    min-height: var(--abyss-touch);
     padding-inline-end: 52px;
   }
 

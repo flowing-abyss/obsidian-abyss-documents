@@ -1,4 +1,5 @@
 import { isComposing } from '@ui-sdk/core';
+import { Component } from 'obsidian';
 import type { SearchHit, SearchResultSet } from '../document-core/document.js';
 import { createTextButton } from '../ui/text-button.js';
 import { createIconButton } from './icon-button.js';
@@ -19,6 +20,7 @@ export class SearchPanel {
   readonly root: HTMLElement;
   readonly input: HTMLInputElement;
 
+  private readonly listeners = new Component();
   private readonly count: HTMLElement;
   private readonly list: HTMLElement;
   private readonly previous: HTMLButtonElement;
@@ -65,11 +67,18 @@ export class SearchPanel {
     this.callbacks.onQuery(this.input.value);
   }
 
+  destroy(): void {
+    this.listeners.unload();
+  }
+
   private bindEvents(): void {
-    onCommittedInput(this.input, () => {
-      this.startSearch();
-    });
-    this.input.addEventListener('keydown', (event) => {
+    this.listeners.load();
+    this.listeners.register(
+      onCommittedInput(this.input, () => {
+        this.startSearch();
+      }),
+    );
+    this.listeners.registerDomEvent(this.input, 'keydown', (event) => {
       if (isComposing(event)) return;
       if (event.key === 'Enter' && this.results.failed === true) {
         event.preventDefault();
@@ -84,13 +93,13 @@ export class SearchPanel {
       this.handleEscape(event);
     });
     isolateTextEditing(this.input);
-    this.root.addEventListener('keydown', (event) => {
+    this.listeners.registerDomEvent(this.root, 'keydown', (event) => {
       this.handleEscape(event);
     });
-    this.previous.addEventListener('click', () => {
+    this.listeners.registerDomEvent(this.previous, 'click', () => {
       this.moveSelection('previous');
     });
-    this.next.addEventListener('click', () => {
+    this.listeners.registerDomEvent(this.next, 'click', () => {
       this.moveSelection('next');
     });
   }
@@ -117,7 +126,7 @@ export class SearchPanel {
   }
 
   setResults(results: SearchResultSet): void {
-    if (results.query !== this.input.value.trim()) return;
+    if (results.query !== this.results.query) return;
     const selectedId = this.results.hits[this.selectedIndex]?.id;
     this.results = results;
     this.selectedIndex = this.nextSelectedIndex(results, selectedId);
@@ -138,7 +147,7 @@ export class SearchPanel {
 
   private render(): void {
     const hitCount = this.results.hits.length;
-    if (this.input.value.length === 0) this.count.textContent = '';
+    if (this.results.query.length === 0) this.count.textContent = '';
     else if (this.results.failed === true)
       this.count.textContent = 'Search failed. Press Enter to retry.';
     else if (this.results.complete)

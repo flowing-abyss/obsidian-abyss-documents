@@ -105,7 +105,11 @@ export class RovingButtons<Key extends string> extends Component {
       this.register(roving.bind(button, part));
       this.registerDomEvent(button, 'keydown', (event) => {
         if (skipKey(event)) return;
-        if (button.tagName === 'INPUT' && event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')
+        if (
+          'defaultValue' in button &&
+          (button.value !== button.defaultValue ||
+            (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight'))
+        )
           return;
         const moved = roving.keydown(event, button);
         if (moved === undefined) return;

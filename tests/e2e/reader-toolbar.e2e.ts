@@ -1358,6 +1358,33 @@ describe('reader compact toolbar', () => {
     expect(menuText).toContain('Fit height');
   });
 
+  it('wraps the desktop tools before clipping the overflow menu in a narrow split', async () => {
+    const fits = await browser.execute(() => {
+      const reader = document.querySelector<HTMLElement>('[data-abyss-document]');
+      const menu = reader?.querySelector<HTMLElement>('[data-control="overflow"]');
+      if (reader === null || menu == null) throw new Error('Missing toolbar');
+      const root = document.documentElement;
+      const originalSize = root.style.fontSize;
+      const originalWidth = reader.style.width;
+      try {
+        root.style.fontSize = '20px';
+        reader.style.width = '265px';
+        const leaf = reader.getBoundingClientRect();
+        const bounds = menu.getBoundingClientRect();
+        return (
+          Math.abs(leaf.width - 265) < 1 &&
+          bounds.width > 0 &&
+          bounds.right <= leaf.right &&
+          bounds.left >= leaf.left
+        );
+      } finally {
+        reader.style.width = originalWidth;
+        root.style.fontSize = originalSize;
+      }
+    });
+    expect(fits).toBe(true);
+  });
+
   it('keeps the toolbar single-row and contained across its responsive boundary', async () => {
     await closeReaders();
     await openPdf('Documents/text-700-pages.pdf');
