@@ -150,3 +150,33 @@ for (const [what, place] of [
     assert.equal(describePath(root, linkPath), before);
   });
 }
+
+test(
+  'setup reconciles a fresh pnpm skill directory without removing local instructions',
+  posixLinksOnly,
+  (t) => {
+    const root = makeCheckout(t);
+    const target = 'node_modules/@ui-sdk/core/skills/ui-sdk';
+    mkdirSync(path.join(root, target), { recursive: true });
+    writeFileSync(path.join(root, target, 'SKILL.md'), 'installed skill');
+    for (const dir of ['.ai', '.agents', '.claude', '.pi']) {
+      placeLink(root, dir + '/skills/ui-sdk', '../../' + target);
+      writeFileSync(path.join(root, dir, 'skills/.gitignore'), '# pnpm\n/ui-sdk\n# pnpm end\n');
+    }
+    const userSkill = path.join(root, '.claude/skills/private.md');
+    writeFileSync(userSkill, 'mine');
+    const customIgnore = path.join(root, '.pi/skills/.gitignore');
+    writeFileSync(customIgnore, '# pnpm\n/ui-sdk\n# pnpm end\n/local\n');
+    const result = runSetup(root);
+    assert.equal(result.status, 1);
+    assert.equal(describePath(root, '.agents/skills'), 'a link to ../.ai/skills');
+    assert.equal(
+      readFileSync(path.join(root, '.agents/skills/ui-sdk/SKILL.md'), 'utf8'),
+      'installed skill',
+    );
+    assert.equal(readFileSync(userSkill, 'utf8'), 'mine');
+    assert.equal(readFileSync(customIgnore, 'utf8'), '# pnpm\n/ui-sdk\n# pnpm end\n/local\n');
+    assert.equal(describePath(root, '.claude/skills/ui-sdk'), 'a link to ../../' + target);
+    assert.match(result.stdout, /2 conflicts/);
+  },
+);

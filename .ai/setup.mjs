@@ -34,8 +34,10 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  readFileSync,
   readlinkSync,
   realpathSync,
+  rmdirSync,
   statSync,
   symlinkSync,
   unlinkSync,
@@ -117,6 +119,41 @@ function listFiles(dir) {
   });
 }
 
+// When launched by an agent, pnpm may create its skills directory before
+// prepare runs. Consolidate only an exact duplicate of the approved SDK link.
+// An extra entry, custom ignore rule or different target remains a conflict.
+function consolidateSdkLink(dir) {
+  if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return;
+  const entries = readdirSync(dir);
+  if (
+    !entries.includes('ui-sdk') ||
+    entries.some((name) => name !== 'ui-sdk' && name !== '.gitignore')
+  )
+    return;
+  const installed = 'node_modules/@ui-sdk/core/skills/ui-sdk';
+  const skill = path.join(dir, 'ui-sdk');
+  if (!existsSync(installed) || !existsSync(skill) || !lstatSync(skill).isSymbolicLink()) return;
+  const canonical = '.ai/skills/ui-sdk';
+  const source = realpathSync(installed);
+  if (
+    !existsSync(canonical) ||
+    realpathSync(canonical) !== source ||
+    realpathSync(skill) !== source
+  )
+    return;
+  if (entries.includes('.gitignore')) {
+    const ignore = path.join(dir, '.gitignore');
+    if (
+      !lstatSync(ignore).isFile() ||
+      readFileSync(ignore, 'utf8').replaceAll('\r\n', '\n') !== '# pnpm\n/ui-sdk\n# pnpm end\n'
+    )
+      return;
+    unlinkSync(ignore);
+  }
+  unlinkSync(skill);
+  rmdirSync(dir);
+}
+
 function ensureLink(linkPath, targetPath) {
   let isDirTarget;
   try {
@@ -130,6 +167,7 @@ function ensureLink(linkPath, targetPath) {
   const relativeTarget = path.relative(path.dirname(linkPath), targetPath);
 
   mkdirSync(path.dirname(linkPath), { recursive: true });
+  if (targetPath === '.ai/skills') consolidateSdkLink(linkPath);
 
   let staleTarget;
   if (existsSync(linkPath) || isBrokenSymlink(linkPath)) {
