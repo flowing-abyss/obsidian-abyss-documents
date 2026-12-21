@@ -78,8 +78,7 @@ export function hasAnnotationListing(
 ): session is DocumentSession & AnnotationListingSession {
   return (
     typeof session.listAnnotations === 'function' &&
-    (session.capabilities.has('existing-annotations') ||
-      session.capabilities.has('annotation-write'))
+    session.capabilities.has('existing-annotations')
   );
 }
 

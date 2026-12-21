@@ -125,6 +125,36 @@ describe('incremental PDF markup', () => {
       .map((ref) => saved.context.lookup(ref));
   });
 
+  it('keeps protected Ink on the page when erasing editable strokes', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([200, 200]);
+    const changes = [644, 68, 4].map((flags, i) => {
+      const x = 10 + i * 20;
+      const ref = pdf.context.register(
+        pdf.context.obj({
+          Type: 'Annot',
+          Subtype: 'Ink',
+          F: flags,
+          Rect: [x, 10, x + 12, 30],
+          C: [1, 0, 0],
+          InkList: [[x, 10, x + 10, 25]],
+        }),
+      );
+      page.node.addAnnot(ref);
+      return { id: `${ref.objectNumber}R`, deleted: true, pageIndex: 0, annotationType: 15 };
+    });
+    const input = await pdf.save();
+    const opened = saveAndReopen(input, []);
+    expect(opened.annotations.map((a) => a.isEditable)).toEqual([false, false, true]);
+    const editable = changes.filter((_, i) => opened.annotations[i].isEditable);
+    const erased = saveAndReopen(input, editable);
+    expect(erased.display).toEqual(changes.slice(0, 2).map((c) => c.id));
+    expect(erased.annotations.map((a) => a.inkLists)).toEqual(
+      opened.annotations.slice(0, 2).map((a) => a.inkLists),
+    );
+    expect(() => saveAndReopen(input, [changes[0]])).toThrow(/protected annotation/iu);
+  });
+
   it('appends changes and leaves only unmanaged artwork to the display canvas', () => {
     expect(reopened.bytes.subarray(0, input.length)).toEqual(Buffer.from(input));
     const [external] = reopened.annotations;

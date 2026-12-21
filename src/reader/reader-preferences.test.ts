@@ -6,12 +6,18 @@ import { ReaderPreferencesModal } from './reader-preferences.js';
 function setup(
   section: 'palette' | 'custom' | 'tools' = 'palette',
   tools: readonly WritableAnnotationTool[] = ['arrow', 'ink'],
+  available?: readonly WritableAnnotationTool[],
 ) {
   const save = vi.fn(async (_change: unknown) => {});
   const modal = new ReaderPreferencesModal(
     App.createConfigured__().asOriginalType__(),
     section,
-    { tools, custom: { background: '#cccccc', foreground: '#222222' }, palette: DEFAULT_PALETTE },
+    {
+      tools,
+      available,
+      custom: { background: '#cccccc', foreground: '#222222' },
+      palette: DEFAULT_PALETTE,
+    },
     save,
   );
   document.body.append(modal.containerEl);
@@ -38,6 +44,21 @@ describe('reader preferences', () => {
     click('save');
     await expect(modal.waitForChoice()).resolves.toBe(true);
     expect(save).toHaveBeenCalledExactlyOnceWith({ tools: [] });
+  });
+
+  it('resets only supported tools and keeps other formats’ pins', async () => {
+    const { modal, save, click, field } = setup(
+      'tools',
+      ['text-note', 'arrow'],
+      ['ink', 'ellipse'],
+    );
+    expect(modal.contentEl.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+    click('reset');
+    expect(field('Ink').checked).toBe(true);
+    field('Shapes').click();
+    click('save');
+    await expect(modal.waitForChoice()).resolves.toBe(true);
+    expect(save).toHaveBeenCalledWith({ tools: ['ink', 'ellipse', 'text-note', 'arrow'] });
   });
 
   it('pins the three drawing variants together without enabling Area', async () => {

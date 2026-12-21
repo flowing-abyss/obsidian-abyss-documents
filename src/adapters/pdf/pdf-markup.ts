@@ -54,6 +54,7 @@ export class PdfMarkup {
   private readonly touched = new Set<string>();
   private readonly abort: AbortController;
   private drag: Drag | null = null;
+  private readonly idleListeners = new Set<() => void>();
   private selected: string | null = null;
   private suppressClick = false;
 
@@ -84,6 +85,12 @@ export class PdfMarkup {
   private get drawing(): boolean {
     return this.tool !== null && this.tool !== 'underline' && this.tool !== 'strikeout';
   }
+  whenIdle(): Promise<void> {
+    return this.pending
+      ? new Promise<void>((resolve) => this.idleListeners.add(resolve))
+      : Promise.resolve();
+  }
+
   get pending(): boolean {
     return this.drag !== null;
   }
@@ -270,6 +277,8 @@ export class PdfMarkup {
     }
     this.drag?.preview?.remove();
     this.drag = null;
+    for (const notify of this.idleListeners) notify();
+    this.idleListeners.clear();
   };
   private readonly down = (event: PointerEvent): void => {
     this.suppressClick = false;

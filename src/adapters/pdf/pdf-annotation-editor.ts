@@ -2599,6 +2599,32 @@ export class PdfAnnotationEditor {
     );
   }
 
+  async waitForInteraction(signal: AbortSignal): Promise<void> {
+    const pending = [
+      this.dependencies.markup?.whenIdle(),
+      this.pendingInk,
+      this.pendingSelectionTransaction?.settled.promise,
+      this.activeActivation?.promise.catch(() => 'cancelled'),
+      this.saveBarrier?.promise,
+    ];
+    const field = this.dependencies.annotationRoot.querySelector(
+      '[contenteditable=true]:focus-within',
+    );
+    const blur = deferred<void>();
+    const onBlur = (): void => {
+      blur.resolve();
+    };
+    if (field !== null) {
+      field.addEventListener('focusout', onBlur, { once: true });
+      pending.push(blur.promise);
+    }
+    try {
+      await waitWithSignal(Promise.all(pending.filter((task) => task != null)), signal);
+    } finally {
+      field?.removeEventListener('focusout', onBlur);
+    }
+  }
+
   get hasUncommittedInteraction(): boolean {
     return (
       this.dependencies.markup?.pending === true ||

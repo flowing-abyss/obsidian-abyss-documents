@@ -91,10 +91,7 @@ export function createMarkupClass() {
   }
 
   return class extends MarkupAnnotation {
-    static owns(dict, subtype) {
-      const kind = dict.get('AbyssKind')?.name;
-      if (!kind) return false;
-      const flags = dict.get('F') ?? 0;
+    static restricted(flags) {
       const restricted =
         AnnotationFlag.HIDDEN |
         AnnotationFlag.INVISIBLE |
@@ -102,7 +99,12 @@ export function createMarkupClass() {
         AnnotationFlag.LOCKED |
         AnnotationFlag.LOCKEDCONTENTS |
         AnnotationFlag.READONLY;
-      if ((flags & restricted) !== 0) return false;
+      return (flags & restricted) !== 0;
+    }
+
+    static owns(dict, subtype) {
+      const kind = dict.get('AbyssKind')?.name;
+      if (!kind || this.restricted(dict.get('F'))) return false;
       return (
         subtypes.has(kind) &&
         subtypes.get(kind) === subtype &&

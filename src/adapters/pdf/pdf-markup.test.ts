@@ -193,13 +193,19 @@ describe('PDF markup tools', () => {
     expect(s.view.pdfPage.getAnnotations).not.toHaveBeenCalled();
     s.layer.destroy();
   });
-  it('cancels a gesture on a tool change or pointer cancellation and ignores tiny or secondary gestures', () => {
+  it('cancels a gesture on a tool change or pointer cancellation and ignores tiny or secondary gestures', async () => {
     const s = setup();
     s.layer.setTool('area');
     s.pointer('pointerdown');
     s.pointer('pointerup');
     s.pointer('pointerdown');
+    const done = vi.fn();
+    const idle = s.layer.whenIdle().then(done);
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
     s.pointer('pointercancel');
+    await idle;
+    expect(done).toHaveBeenCalledOnce();
     s.pointer('pointerup', 100, 120);
     s.pointer('pointerdown');
     s.pointer('pointermove', 50, 50);

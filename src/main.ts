@@ -35,7 +35,7 @@ import { DEFAULT_CUSTOM_PROFILE } from './reader/reading-profiles.js';
 import { SaveConflictModal } from './reader/save-conflict-modal.js';
 import { SaveFailureNoticeBoundary } from './reader/save-failure-boundary.js';
 import { SaveRecoveryModal } from './reader/save-recovery-modal.js';
-import { DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE } from './settings.js';
+import { DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE, type WritableAnnotationTool } from './settings.js';
 
 export const PLUGIN_ID = 'abyss-documents';
 
@@ -470,12 +470,15 @@ export default class AbyssDocumentsPlugin extends Plugin {
   private preferenceEditor(store: PluginDataStore) {
     let current: ReaderPreferencesModal | null = null;
     this.register(() => current?.close());
-    return async (section: 'palette' | 'custom' | 'tools'): Promise<boolean> => {
+    return async (
+      section: 'palette' | 'custom' | 'tools',
+      available: readonly WritableAnnotationTool[],
+    ): Promise<boolean> => {
       current?.close();
       const modal = new ReaderPreferencesModal(
         this.app,
         section,
-        store.snapshot,
+        { ...store.snapshot, available },
         async (change) => {
           await store.update((data) => ({ ...data, ...change }));
           this.data = store.snapshot;

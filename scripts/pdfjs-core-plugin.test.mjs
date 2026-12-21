@@ -69,6 +69,48 @@ describe('PDF.js rendering with the main window hidden', () => {
       expect(editor.div.focus).toHaveBeenCalledTimes(managed ? 0 : 1);
     }
   });
+  it('selects separate pen options for each manager before drawing', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const options = source.slice(
+      source.indexOf('class DrawingOptions {'),
+      source.indexOf('class DrawingEditor extends'),
+    );
+    const ink = source.slice(
+      source.indexOf('class InkDrawingOptions extends'),
+      source.indexOf(
+        '  static get supportMultipleDrawings()',
+        source.indexOf('class InkEditor extends'),
+      ),
+    );
+    const Ink = loadPinnedFixture(`${options}${ink}}; InkEditor`, {
+      AnnotationEditor: { _defaultLineColor: '#000000' },
+      DrawingEditor: class {},
+      AnnotationEditorType: { INK: 15 },
+    });
+    const a = { viewParameters: { realScale: 2 } };
+    const b = { viewParameters: { realScale: 1 } };
+    Ink.usePen(a);
+    Ink._defaultDrawingOptions.updateProperties({
+      stroke: '#55dd33',
+      'stroke-opacity': 0.25,
+      'stroke-width': 8,
+    });
+    Ink.usePen(b);
+    expect(Ink.getDefaultDrawingOptions().toSVGProperties().root).toMatchObject({
+      stroke: '#000000',
+      'stroke-opacity': 1,
+      'stroke-width': 1,
+    });
+    Ink.usePen(a);
+    expect(Ink.getDefaultDrawingOptions().toSVGProperties().root).toMatchObject({
+      stroke: '#55dd33',
+      'stroke-opacity': 0.25,
+      'stroke-width': 16,
+    });
+    expect(source).toContain('if (this === InkEditor) InkEditor.usePen(uiManager);');
+    expect(source).toContain('if (editorType === InkEditor) InkEditor.usePen(this);');
+  });
+
   it('guards ink hooks and scopes drawing listeners to the layer owner', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     expect(source).toContain('parent.div.ownerDocument.defaultView.addEventListener("pointerup"');

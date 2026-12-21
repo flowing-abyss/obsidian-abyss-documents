@@ -467,6 +467,7 @@ export class ReaderShell implements AnnotationInteractionHost {
       },
       {
         tabs: this.features.tabs,
+        pages: this.features.pages,
         hasOpenOverlay: () => this.annotationEditor.isOpen || hasOpenReaderMenu(this.root),
       },
     );

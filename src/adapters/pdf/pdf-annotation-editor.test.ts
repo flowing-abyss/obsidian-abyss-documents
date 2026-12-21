@@ -5801,6 +5801,27 @@ describe('PdfAnnotationEditor lifecycle', () => {
     expect(commentBridge.updateAnnotations).not.toHaveBeenCalled();
   });
 
+  it('defers a file refresh until the native text field loses focus or the session closes', async () => {
+    const { editor, annotationRoot } = fixture();
+    document.body.append(annotationRoot);
+    const input = annotationRoot.createDiv({ attr: { contenteditable: 'true', tabindex: '0' } });
+    input.focus();
+    expect(editor.hasUncommittedInteraction).toBe(true);
+    const done = vi.fn();
+    const signal = new AbortController();
+    const complete = editor.waitForInteraction(signal.signal).then(done);
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
+    input.blur();
+    await complete;
+    expect(done).toHaveBeenCalledOnce();
+    input.focus();
+    const exit = editor.waitForInteraction(signal.signal);
+    signal.abort();
+    await expect(exit).rejects.toMatchObject({ name: 'AbortError' });
+    annotationRoot.remove();
+  });
+
   it('consumes only selections accepted by the active text markup tool', async () => {
     const markup = {
       setTool: vi.fn(),

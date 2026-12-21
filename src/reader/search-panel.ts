@@ -39,6 +39,7 @@ export class SearchPanel {
   constructor(
     host: HTMLElement,
     private readonly callbacks: SearchPanelCallbacks,
+    private readonly pages = true,
   ) {
     const owner = ownerWindow(host);
     this.root = owner.createEl('section');
@@ -227,7 +228,10 @@ export class SearchPanel {
     button.type = 'button';
     button.className = 'abyss-reader-search-result';
     button.dataset['searchResult'] = hit.id;
-    button.setAttribute('aria-label', `Page ${hit.pageIndex + 1}, ${hit.preview}`);
+    button.setAttribute(
+      'aria-label',
+      this.pages ? `Page ${hit.pageIndex + 1}, ${hit.preview}` : hit.preview,
+    );
     if (index === this.selectedIndex) button.setAttribute('aria-current', 'true');
     const page = ownerWindow(this.root).createSpan();
     page.className = 'abyss-reader-search-page';
@@ -235,7 +239,8 @@ export class SearchPanel {
     const preview = ownerWindow(this.root).createSpan();
     preview.className = 'abyss-reader-search-preview';
     this.renderPreview(preview, hit);
-    button.append(page, preview);
+    if (this.pages) button.append(page);
+    button.append(preview);
     button.addEventListener('click', () => {
       this.select(index, 'direct');
     });

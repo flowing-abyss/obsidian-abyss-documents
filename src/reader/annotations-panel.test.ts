@@ -2075,6 +2075,27 @@ describe('AnnotationsPanel', () => {
     expect(root.querySelector('[role="status"]')?.textContent).toBe("Couldn't load annotations");
   });
 
+  it('keeps focus in the owning list and preserves the active card action on refresh', () => {
+    const host = document.body.createDiv();
+    const first = new AnnotationsPanel(host, { onNavigate: vi.fn() });
+    const second = new AnnotationsPanel(host, { onNavigate: vi.fn() });
+    const row = { key: 'same', annotation: annotation(0), nativeId: 'id', writable: false };
+    first.setProjectedAnnotations([row]);
+    second.setProjectedAnnotations([row]);
+    const button = first.root.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit');
+    if (button === null) throw new Error('Missing action');
+    button.focus();
+    const changed = { ...row, annotation: annotation(0, { comment: 'Changed' }) };
+    first.setProjectedAnnotations([changed]);
+    expect.soft(document.activeElement).toBe(button);
+    button.focus();
+    second.setProjectedAnnotations([changed]);
+    expect(document.activeElement).toBe(button);
+    first.destroy();
+    second.destroy();
+    host.remove();
+  });
+
   it('sets drag payloads without exposing a separate card action surface', () => {
     const root = createDiv();
     const onTransfer = vi.fn();
@@ -2090,6 +2111,38 @@ describe('AnnotationsPanel', () => {
     expect(onTransfer).toHaveBeenCalledWith(item, transfer);
     expect(root.querySelector('.abyss-annotation-card-actions')).toBeNull();
   });
+
+  it.each(['runtimeId', 'provisionalId'])(
+    'prevents drag with only a %s until the row is persisted',
+    (field) => {
+      const root = createDiv();
+      const onTransfer = vi.fn();
+      const panel = new AnnotationsPanel(root, { onNavigate: vi.fn(), onTransfer });
+      const item = {
+        key: 'row',
+        nativeId: 'local',
+        [field]: 'local',
+        annotation: annotation(0),
+        writable: true,
+      };
+      panel.setProjectedAnnotations([item]);
+      const card = root.querySelector<HTMLButtonElement>('.abyss-annotation-card');
+      const drag = () =>
+        card?.dispatchEvent(
+          Object.assign(new Event('dragstart', { bubbles: true }), {
+            dataTransfer: { setData: vi.fn() },
+          }),
+        );
+      expect.soft(card?.draggable).toBe(false);
+      drag();
+      expect(onTransfer).not.toHaveBeenCalled();
+      panel.setProjectedAnnotations([{ ...item, nativeId: 'saved' }]);
+      expect(card?.draggable).toBe(true);
+      drag();
+      expect(onTransfer).toHaveBeenCalledOnce();
+      panel.destroy();
+    },
+  );
 
   it('keeps uncommitted annotations silent with no transfer surface', () => {
     const root = createDiv();
@@ -2109,8 +2162,9 @@ describe('AnnotationsPanel', () => {
 
   it('does not expose PDF transfer controls for stable reflowable annotations', () => {
     const root = createDiv();
+    const onNavigate = vi.fn();
     const panel = new AnnotationsPanel(root, {
-      onNavigate: vi.fn(),
+      onNavigate,
       onTransfer: vi.fn(),
     });
     panel.setAnnotations([
@@ -2123,6 +2177,11 @@ describe('AnnotationsPanel', () => {
         },
       },
     ]);
+    root.querySelector<HTMLButtonElement>('.abyss-annotation-card')?.click();
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(root.querySelector('[data-annotation-page]')).toBeNull();
+    expect(root.querySelector('[data-action="annotation-actions"]')).toBeNull();
+    expect(root.querySelector('[data-comment-editable]')).toBeNull();
     expect(root.querySelector('[draggable="true"]')).toBeNull();
     expect(root.querySelector('[data-action="copy-annotation-link"]')).toBeNull();
     expect(root.querySelector('[data-action="insert-annotation"]')).toBeNull();

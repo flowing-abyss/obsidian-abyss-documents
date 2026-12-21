@@ -140,6 +140,25 @@ describe('annotation transfer and deep links', () => {
     expect(transfer.markdown).not.toContain('[Open annotation](');
   });
 
+  it('uses the focused reader window for quote and link writes', async () => {
+    const main = vi.fn(async () => {
+      throw new Error('Window is not focused');
+    });
+    const writeText = vi.fn(async () => undefined);
+    const doc = { defaultView: { navigator: { clipboard: { writeText } } } } as unknown as Document;
+    const service = new AnnotationTransferService({
+      fileManager: { generateMarkdownLink: vi.fn() },
+      workspace: { activeEditor: null, getMostRecentLeaf: () => null },
+      clipboard: { writeText: main },
+      template: () => '',
+      onFailure: vi.fn(),
+    });
+    await service.copyAnnotationQuote(annotation('12R'), file(), doc);
+    await service.copyAnnotationLink(annotation('12R'), file(), doc);
+    expect(main).not.toHaveBeenCalled();
+    expect(writeText).toHaveBeenCalledTimes(2);
+  });
+
   it('copies and inserts through public clipboard/workspace editor APIs with one failure boundary', async () => {
     const replaceRange = vi.fn();
     const focus = vi.fn();

@@ -21,6 +21,23 @@ function bindMarkup(source) {
     'const ref = Ref.fromString(annotation.id);',
     'if (annotation.abyssKind) await AbyssMarkup.checkTarget(this, annotation);',
   );
+  // Native editors ignore per-object locks. Keep protected marks in the page
+  // canvas and reject stale edit records before PDF.js can free their objects.
+  // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/core/annotation.js
+  const editable = 'this.data.isEditable = !this.data.noHTML;';
+  if (source.split(editable).length !== 5) throw new Error('PDF.js editability binding changed.');
+  source = source.replaceAll(
+    editable,
+    'this.data.isEditable = !this.data.noHTML && !AbyssMarkup.restricted(this.flags);',
+  );
+  insertBefore(
+    'if (annotation.deleted) {\n        deletedAnnotations.put(ref);',
+    `if (!annotation.abyssKind) {
+        const original = await this.xref.fetchAsync(ref);
+        if (original instanceof Dict && AbyssMarkup.restricted(original.get("F")))
+          throw new Error("Cannot change a protected annotation.");
+      }`,
+  );
   const dispatch =
     'switch (annotation.annotationType) {\n        case AnnotationEditorType.FREETEXT:\n          ';
   insertBefore(

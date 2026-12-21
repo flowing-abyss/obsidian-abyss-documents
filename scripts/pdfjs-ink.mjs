@@ -7,6 +7,30 @@ export function adaptInk(source) {
     if (count !== expected) throw new Error(`PDF.js ink binding changed: ${before} (${count})`);
     source = source.replaceAll(before, after);
   }
+  // PDF.js shares InkEditor defaults between leaves. Bind each stroke to its
+  // own manager's color, pen and viewport scale before creating the outliner.
+  // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/display/editor/ink.js
+  replace(
+    'class InkEditor extends DrawingEditor {',
+    `$&
+  static #pens = new WeakMap();
+  static usePen(manager) {
+    let pen = this.#pens.get(manager);
+    if (!pen) {
+      pen = new InkDrawingOptions(manager.viewParameters);
+      this.#pens.set(manager, pen);
+    }
+    this._defaultDrawingOptions = pen;
+  }`,
+  );
+  replace(
+    'editorType.updateDefaultParams(type, value);',
+    'if (editorType === InkEditor) InkEditor.usePen(this);\n        $&',
+  );
+  replace(
+    'static startDrawing(parent, uiManager, isLTR, event) {',
+    '$&\n    if (this === InkEditor) InkEditor.usePen(uiManager);',
+  );
   const start = source.indexOf('class DrawingEditor extends AnnotationEditor {');
   const end = source.indexOf('static _drawMove(event)', start);
   const draw = source.slice(start, end);

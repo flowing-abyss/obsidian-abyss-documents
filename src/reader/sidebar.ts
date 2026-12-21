@@ -43,6 +43,7 @@ export interface ReaderSidebarCallbacks {
 }
 
 interface ReaderSidebarOptions {
+  readonly pages?: boolean;
   readonly mobile?: boolean;
   readonly hasOpenOverlay?: () => boolean;
   readonly tabs?: readonly ReaderSidebarTab[];
@@ -95,6 +96,7 @@ export class ReaderSidebar {
     if (this.tabButtons.has('annotations'))
       this.annotationsPanel = new AnnotationsPanel(this.panelHost, {
         ...annotationPanelOptions(callbacks),
+        pages: options.pages ?? true,
         afterNavigate: () => {
           this.dismissOverlay();
         },
@@ -110,7 +112,7 @@ export class ReaderSidebar {
       onQuery: callbacks.onSearchQuery,
     };
     if (this.tabButtons.has('search'))
-      this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks);
+      this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks, options.pages);
     this.focus = new RovingButtons(this.tabList, this.tabButtons, 'tabs', (tab) => {
       this.selectTab(tab, false);
     });
@@ -151,10 +153,12 @@ export class ReaderSidebar {
 
   open(tab: ReaderSidebarTab, focus = true): void {
     if (!this.tabButtons.has(tab)) return;
+    const changed = this.isOpen && tab !== this.activeTab;
     this.isOpen = true;
     this.root.hidden = false;
     this.root.removeAttribute('aria-hidden');
-    this.activateTab(tab);
+    if (changed) this.selectTab(tab, false);
+    else this.activateTab(tab);
     if (!focus) return;
     if (tab === 'search') this.searchPanel?.focus();
     else this.tabButtons.get(tab)?.focus({ preventScroll: true });

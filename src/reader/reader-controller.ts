@@ -58,7 +58,6 @@ import {
   ANNOTATION_TOOLS,
   DEFAULT_PALETTE,
   DEFAULT_TOOLS,
-  SHAPES,
   isShape,
   type AnnotationPaletteEntry,
 } from '../settings.js';
@@ -180,7 +179,10 @@ const DEFAULT_PROFILE_STATE: ReaderProfileState = {
 };
 
 interface ReaderControllerServices {
-  readonly editPreferences?: (section: 'tools' | 'palette' | 'custom') => Promise<boolean>;
+  readonly editPreferences?: (
+    section: 'tools' | 'palette' | 'custom',
+    available: readonly WritableAnnotationTool[],
+  ) => Promise<boolean>;
   readonly annotationCache?: AnnotationCache;
   readonly profileService?: ReadingProfileService;
   readonly saveCoordinator?: Pick<DocumentSaveCoordinator, 'save'> &
@@ -347,6 +349,8 @@ export class ReaderController {
   private navigationPageIndex = 0;
   private pendingNavigationPageIndex: number | null = null;
   private navigationRequestRevision = 0;
+  private activeNavigation: number | null = null;
+  private linkRequest = 0;
   private currentProfile: ReadingProfileId = 'default';
   private currentLayout: ReaderLayout = DEFAULT_READER_LAYOUT;
   private outlineLoadedFor: DocumentSession | null = null;
@@ -400,6 +404,7 @@ export class ReaderController {
   private readonly saveFailureOwner = {};
   private currentFile: TFile | null = null;
   private refreshAfterEditor = false;
+  private refreshWait: AbortController | null = null;
   private currentHost: HTMLElement | null = null;
   private lifecycleFlushActive = false;
   private manualSaveOverrideDepth = 0;
@@ -552,8 +557,18 @@ export class ReaderController {
       !hasAnnotationListing(session)
     )
       return false;
+    const link = ++this.linkRequest;
     const annotations = await this.ensureAnnotationsLoaded(session, shell);
-    if (this.session !== session || this.shell !== shell) return false;
+    if (this.session !== session || this.shell !== shell || this.linkRequest !== link) return false;
+    return this.followAnnotationLink(reference, annotations, session, shell);
+  }
+
+  private followAnnotationLink(
+    reference: AnnotationHrefReference,
+    annotations: readonly DocumentAnnotation[],
+    session: DocumentSession,
+    shell: ReaderShell,
+  ): boolean {
     this.openSidebar('annotations');
     const resolution = resolveAnnotationHref(reference, annotations);
     if (resolution.status !== 'resolved') {
@@ -563,7 +578,9 @@ export class ReaderController {
     const id = annotationIdentity(resolution.annotation);
     this.selectedAnnotationNativeId = id;
     shell.sidebar?.annotationsPanel?.selectAnnotation(id);
-    this.navigateToLocation(annotationLocation(resolution.annotation));
+    const location = annotationLocation(resolution.annotation);
+    if (location === null) return false;
+    this.navigateToLocation(location);
     return true;
   }
 
@@ -691,6 +708,7 @@ export class ReaderController {
     this.navigationPageIndex = 0;
     this.pendingNavigationPageIndex = null;
     this.navigationRequestRevision += 1;
+    this.activeNavigation = null;
     this.currentSearchQuery = '';
     this.resetAnnotationProjectionState();
     const features = readerFeatures(
@@ -720,6 +738,7 @@ export class ReaderController {
     this.unsubscribeViewport = unsubscribeViewport;
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
     if (canWriteAnnotations(session)) this.activateNativeSave(session);
+    this.observeEditorClose(session, shell);
     return unsubscribeViewport;
   }
 
@@ -796,22 +815,27 @@ export class ReaderController {
     );
     this.nativeSaveSession = native;
     this.autosave = scheduler;
-    this.unregisterAnnotationEditorClose?.();
-    const interaction = this.annotationInteractionController;
-    this.unregisterAnnotationEditorClose =
-      this.shell?.onAnnotationEditorClose(() => {
-        const resume = async (): Promise<void> => {
-          await interaction?.waitForNativeEditorNeutralization();
-          if (this.autosave !== scheduler) return;
-          if (this.refreshAfterEditor && this.currentFile !== null) {
-            this.refreshAfterEditor = false;
-            await this.refreshChangedFile(this.currentFile);
-          }
-          if (this.autosave === scheduler) await scheduler.resumeAutomaticSave();
-        };
-        resume().catch(() => undefined);
-      }) ?? null;
     this.registerNativeSaveBroadcast(session, native, scheduler);
+  }
+
+  private observeEditorClose(session: DocumentSession, shell: ReaderShell): void {
+    this.unregisterAnnotationEditorClose?.();
+    this.unregisterAnnotationEditorClose = shell.onAnnotationEditorClose(() => {
+      this.resumeAfterEditor(session).catch((cause: unknown) => {
+        if (this.session === session)
+          this.reportAnnotationFailure('resume after closing annotation', cause, {});
+      });
+    });
+  }
+
+  private async resumeAfterEditor(session: DocumentSession): Promise<void> {
+    await this.annotationInteractionController?.waitForNativeEditorNeutralization();
+    if (this.session !== session) return;
+    if (this.refreshAfterEditor && this.currentFile !== null) {
+      this.refreshAfterEditor = false;
+      await this.refreshChangedFile(this.currentFile);
+    }
+    if (this.session === session) await this.autosave?.resumeAutomaticSave();
   }
 
   private activateAnnotationInteraction(
@@ -1448,7 +1472,28 @@ export class ReaderController {
       this.refreshAfterEditor = true;
       return false;
     }
+    const interaction = annotationInteractionOf(this.viewport);
+    if (interaction?.hasUncommittedInteraction === true) this.deferRefresh(file, interaction);
     return !this.hasLocalWork();
+  }
+
+  private deferRefresh(file: TFile, interaction: AnnotationInteraction): void {
+    if (this.refreshWait !== null || interaction.waitForInteraction === undefined) return;
+    const abort = new AbortController();
+    this.refreshWait = abort;
+    interaction
+      .waitForInteraction(abort.signal)
+      .then(async () => {
+        if (abort.signal.aborted) return;
+        this.refreshWait = null;
+        await this.refreshChangedFile(file);
+      })
+      .catch((cause: unknown) => {
+        if (abort.signal.aborted) return;
+        if (this.refreshWait === abort) this.refreshWait = null;
+        if (this.currentHost !== null && this.currentFile === file)
+          this.reportExternalReloadFailure(file, this.currentHost, cause);
+      });
   }
 
   private hasLocalWork(): boolean {
@@ -1505,9 +1550,14 @@ export class ReaderController {
   private restoreReader(state: ReaderResumeState): void {
     if (state.tab !== undefined) this.openSidebar(state.tab, state.focused);
     if (state.query.length > 0) this.shell?.sidebar?.searchPanel?.restoreQuery(state.query);
-    if (state.scale !== 'page-width') this.setScale(state.scale);
-    this.navigateToLocation(state.location);
     if (state.focused && state.tab === undefined) this.viewport?.focus();
+    this.restorePosition(state);
+  }
+
+  private restorePosition(state: ReaderResumeState): void {
+    const features = this.shell?.features;
+    if (features?.zoom === true && state.scale !== 'page-width') this.setScale(state.scale);
+    if (features?.pages === true) this.navigateToLocation(state.location);
   }
 
   private async reloadCleanPeerAfterVerifiedSave(
@@ -1807,6 +1857,7 @@ export class ReaderController {
     this.navigationPageIndex = 0;
     this.pendingNavigationPageIndex = null;
     this.navigationRequestRevision += 1;
+    this.activeNavigation = null;
     this.annotationToolRequestRevision += 1;
     this.annotationProjectionRevision += 1;
     this.currentAnnotationTool = 'select';
@@ -1816,6 +1867,8 @@ export class ReaderController {
   }
 
   private releaseSaveLifecycle(): void {
+    this.refreshWait?.abort();
+    this.refreshWait = null;
     this.unregisterAnnotationEditorClose?.();
     this.unregisterAnnotationEditorClose = null;
     this.autosave?.destroy();
@@ -1935,7 +1988,7 @@ export class ReaderController {
     if (!(section === 'custom' ? features.appearance : features.writable)) return;
     const session = this.session;
     this.services
-      .editPreferences?.(section)
+      .editPreferences?.(section, availableTools(annotationEditorOf(this.viewport)))
       .then((saved) => {
         if (this.session !== session) return;
         this.shell?.toolbar.restoreOptionsFocus();
@@ -1990,7 +2043,7 @@ export class ReaderController {
     const records: AnnotationExportRecord[] = annotations.map((annotation) => ({
       documentPath: file.path,
       documentFingerprint: session.descriptor.fingerprint,
-      annotation,
+      annotation: transferableAnnotation(session, annotation),
     }));
     this.lastAnnotationExportPreparationFailureKey = null;
     await exporter.run(file, records);
@@ -2014,7 +2067,12 @@ export class ReaderController {
     });
   }
 
+  private hasTool(tool: AnnotationTool): boolean {
+    return this.shell?.annotationToolbar?.hasTool(tool) === true;
+  }
+
   private handleAnnotationToolbarIntent(intent: AnnotationToolbarIntent): void {
+    if ('tool' in intent && !this.hasTool(intent.tool)) return;
     switch (intent.type) {
       case 'set-pen-style':
         this.applyPenStyle(intent.thickness, intent.opacity);
@@ -2054,11 +2112,11 @@ export class ReaderController {
   }
 
   private visibleTools(editor: AnnotationEditor | null): readonly WritableAnnotationTool[] {
-    const tools = this.profileState.annotations?.tools ?? DEFAULT_TOOLS;
-    if (editor?.setMarkupColor === undefined) return tools.filter((tool) => !isMarkupTool(tool));
-    return tools.some(isShape)
-      ? [...tools.filter((tool) => !isShape(tool)), ...SHAPES.map((shape) => shape.tool)]
-      : tools;
+    const pinned = this.profileState.annotations?.tools ?? DEFAULT_TOOLS;
+    if (editor === null) return pinned.filter((tool) => !isMarkupTool(tool));
+    const available = availableTools(editor);
+    const shapes = available.some((tool) => isShape(tool) && pinned.includes(tool));
+    return available.filter((tool) => (isShape(tool) ? shapes : pinned.includes(tool)));
   }
 
   private configureAnnotationToolbar(
@@ -2223,12 +2281,19 @@ export class ReaderController {
     }
   }
 
+  private toolRequestAvailable({ viewport, revision, tool }: AnnotationToolRequest): boolean {
+    if (!this.isCurrentAnnotationRequest(viewport, revision)) return false;
+    if (tool === 'select' || this.hasTool(tool)) return true;
+    this.setAnnotationTool('select');
+    return false;
+  }
+
   private async finishAnnotationTool(request: AnnotationToolRequest): Promise<void> {
-    const { color, editor, revision, shell, tool, viewport } = request;
-    if (!this.isCurrentAnnotationRequest(viewport, revision)) return;
+    const { color, editor, shell, tool } = request;
+    if (!this.toolRequestAvailable(request)) return;
     if (!request.erase && tool !== 'select' && color !== null)
       await setToolColor(editor, tool, color);
-    if (!this.isCurrentAnnotationRequest(viewport, revision)) return;
+    if (!this.toolRequestAvailable(request)) return;
     this.currentAnnotationTool = tool;
     editor.setInkEraser?.(request.erase);
     shell.annotationToolbar?.setTool(tool, request.erase);
@@ -2372,8 +2437,8 @@ export class ReaderController {
           return;
         const copy =
           kind === 'quote'
-            ? transfer.copyAnnotationQuote(annotation, file)
-            : transfer.copyAnnotationLink(annotation, file);
+            ? transfer.copyAnnotationQuote(annotation, file, this.shell?.root.ownerDocument)
+            : transfer.copyAnnotationLink(annotation, file, this.shell?.root.ownerDocument);
         copy.catch((cause: unknown) => {
           this.reportAnnotationFailure('copy annotation', cause, {
             annotation: annotationIdentity(annotation),
@@ -2381,7 +2446,11 @@ export class ReaderController {
         });
       },
       onAnnotationTransfer: (annotation, dataTransfer) => {
-        applyAnnotationTransfer(dataTransfer, transfer.build(annotation, file));
+        if (this.session !== session) return;
+        applyAnnotationTransfer(
+          dataTransfer,
+          transfer.build(transferableAnnotation(session, annotation), file),
+        );
       },
       onAnnotationTransferFailure: (annotation, cause) => {
         this.reportAnnotationFailure('drag PDF annotation', cause, {
@@ -2398,7 +2467,7 @@ export class ReaderController {
     if (shell === null || session === null || viewport === null) return;
     if (!shell.features.tabs.includes(tab)) return;
     const callbacks: ReaderSidebarCallbacks = {
-      annotationReadOnly: !shell.features.writable,
+      annotationReadOnly: this.annotationInteractionController === null,
       ...annotationColorLabels(this.annotationPalette()),
       onClose: () => {
         this.cancelAnnotationActivation();
@@ -2725,6 +2794,8 @@ export class ReaderController {
         hitId: hit.id,
         cause,
       });
+    } finally {
+      this.finishNavigation(revision);
     }
   }
 
@@ -2855,7 +2926,12 @@ export class ReaderController {
     const rect = annotationInteractionOf(this.viewport)?.resolveAnnotationAnchor?.(
       activation.nativeId,
     );
-    if (this.pendingNavigationPageIndex === null && isFullyVisible(rect, host)) {
+    if (
+      this.activeNavigation === null &&
+      this.pendingNavigationPageIndex === null &&
+      isFullyVisible(rect, host)
+    ) {
+      this.linkRequest++;
       this.cancelPendingAnnotationSelectionRetry();
       options.onArrive?.();
       return;
@@ -2863,8 +2939,14 @@ export class ReaderController {
     this.navigateToLocation(activation.location, options);
   }
 
+  private finishNavigation(revision: number): void {
+    if (this.activeNavigation === revision) this.activeNavigation = null;
+  }
+
   private beginNavigation(options: NavigationOptions = {}): number {
     const revision = ++this.navigationRequestRevision;
+    this.linkRequest++;
+    this.activeNavigation = revision;
     this.cancelPendingAnnotationSelectionRetry();
     if (options.retainAnnotationActivation !== true) {
       this.cancelAnnotationActivation();
@@ -2879,6 +2961,7 @@ export class ReaderController {
     const viewport = this.viewport;
     const shell = this.shell;
     if (viewport === null || shell === null || viewport.pageCount === 0) {
+      this.activeNavigation = null;
       onFailure?.();
       return;
     }
@@ -2897,6 +2980,7 @@ export class ReaderController {
     void viewport
       .goTo(destination)
       .then(() => {
+        this.finishNavigation(revision);
         if (this.viewport === viewport && revision === this.navigationRequestRevision) onArrive?.();
       })
       .catch((cause: unknown) => {
@@ -2913,6 +2997,7 @@ export class ReaderController {
 
   private handleNavigationFailure(context: NavigationFailureContext): void {
     const { cause, onFailure, revision, shell, target, viewport } = context;
+    this.finishNavigation(revision);
     const isCurrentRequest =
       this.viewport === viewport && revision === this.navigationRequestRevision;
     if (!isCurrentRequest || isAbortFailure(cause)) {
@@ -3479,6 +3564,21 @@ function isContextViewportEvent(event: ViewportEvent): event is ContextViewportE
   );
 }
 
+function transferableAnnotation(
+  session: DocumentSession,
+  annotation: DocumentAnnotation,
+): DocumentAnnotation {
+  if (session.annotationCapabilities?.canCopyText === true) return annotation;
+  const { anchor } = annotation;
+  if (anchor.kind === 'reflowable-text')
+    return {
+      ...annotation,
+      selectedText: null,
+      anchor: { ...anchor, selector: { exact: '', prefix: '', suffix: '' } },
+    };
+  return annotation.selectedText === null ? annotation : { ...annotation, selectedText: null };
+}
+
 function annotationEditorOf(viewport: DocumentViewport | null): AnnotationEditor | null {
   return viewport?.annotationEditor ?? null;
 }
@@ -3616,6 +3716,15 @@ function annotationToolColorDefaults(color: string): Record<WritableAnnotationTo
     WritableAnnotationTool,
     string
   >;
+}
+
+function availableTools(editor: AnnotationEditor | null): readonly WritableAnnotationTool[] {
+  if (editor === null) return [];
+  return writableAnnotationTools().filter(
+    (tool) =>
+      (editor.supportedTools?.includes(tool) ?? true) &&
+      (!isMarkupTool(tool) || editor.setMarkupColor !== undefined),
+  );
 }
 
 function writableAnnotationTools(): readonly WritableAnnotationTool[] {

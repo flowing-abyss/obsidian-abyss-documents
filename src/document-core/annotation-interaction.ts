@@ -72,6 +72,7 @@ export type SelectionAction =
 export interface AnnotationInteraction {
   /** An unfinished gesture or native edit that hasn't reached the mutation ledger. */
   readonly hasUncommittedInteraction?: boolean;
+  waitForInteraction?(signal: AbortSignal): Promise<void>;
   abortInteraction?(message: string): Promise<void>;
   suspendInteractions?(): Promise<void>;
   commitNativeTextEdit?(): void;
@@ -105,6 +106,7 @@ export interface AnnotationInteraction {
 export type AnnotationTool = MarkupTool | 'select' | 'highlight' | 'ink' | 'freetext';
 
 export interface AnnotationEditor {
+  readonly supportedTools?: ReadonlyArray<Exclude<AnnotationTool, 'select'>>;
   setMarkupColor?(color: string): void;
   setPenStyle?(thickness: number, opacity: number): Promise<void>;
   setInkEraser?(active: boolean): void;

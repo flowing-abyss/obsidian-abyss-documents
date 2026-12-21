@@ -158,7 +158,12 @@ function paletteDraft(
   return () => paletteChange(rows);
 }
 
-function toolsDraft(host: HTMLElement, tools: readonly WritableAnnotationTool[]): Draft {
+function toolsDraft(
+  host: HTMLElement,
+  tools: readonly WritableAnnotationTool[],
+  available: readonly WritableAnnotationTool[],
+  initial: readonly WritableAnnotationTool[],
+): Draft {
   host.createDiv({
     cls: 'abyss-tool-hint',
     text: 'Choose which tools to show. In a narrow pane, open More options to switch tools.',
@@ -168,8 +173,11 @@ function toolsDraft(host: HTMLElement, tools: readonly WritableAnnotationTool[])
     ...ANNOTATION_TOOLS.filter(({ tool }) => !isShape(tool)),
     { label: 'Shapes', icon: 'shapes', tool: 'shapes' } as const,
   ];
-  const controls = pins.map(({ icon, label, tool }) => {
-    const variants = tool === 'shapes' ? SHAPES.map((shape) => shape.tool) : [tool];
+  const controls = pins.flatMap(({ icon, label, tool }) => {
+    const variants = (tool === 'shapes' ? SHAPES.map((shape) => shape.tool) : [tool]).filter(
+      (variant) => available.includes(variant),
+    );
+    if (variants.length === 0) return [];
     const row = grid.createEl('label', { cls: 'abyss-tool-option' });
     const input = row.createEl('input', {
       type: 'checkbox',
@@ -179,10 +187,13 @@ function toolsDraft(host: HTMLElement, tools: readonly WritableAnnotationTool[])
     const mark = row.createSpan({ cls: 'abyss-tool-icon', attr: { 'aria-hidden': 'true' } });
     setIcon(mark, icon);
     row.createSpan({ text: label });
-    return { variants, input };
+    return [{ variants, input }];
   });
   return () => ({
-    tools: controls.filter(({ input }) => input.checked).flatMap(({ variants }) => variants),
+    tools: [
+      ...controls.filter(({ input }) => input.checked).flatMap(({ variants }) => variants),
+      ...initial.filter((tool) => !available.includes(tool)),
+    ],
   });
 }
 
@@ -218,7 +229,9 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
   constructor(
     app: App,
     private readonly section: keyof Preferences,
-    private readonly initial: Preferences,
+    private readonly initial: Preferences & {
+      readonly available?: readonly WritableAnnotationTool[] | undefined;
+    },
     private readonly persist: (change: Change) => Promise<void>,
   ) {
     super(app, false);
@@ -269,7 +282,13 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
         this.order?.unload();
         this.order = order;
       });
-    } else if (this.section === 'tools') draft = toolsDraft(host, data.tools);
+    } else if (this.section === 'tools')
+      draft = toolsDraft(
+        host,
+        data.tools,
+        this.initial.available ?? ANNOTATION_TOOLS.map(({ tool }) => tool),
+        this.initial.tools,
+      );
     else draft = customDraft(host, data.custom);
     const error = host.createDiv({ cls: 'abyss-preference-error', attr: { role: 'alert' } });
     const reset = this.button('Reset', 'reset', () => {

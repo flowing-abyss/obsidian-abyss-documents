@@ -79,6 +79,7 @@ interface AreaThumbnail {
 }
 
 export interface AnnotationsPanelOptions {
+  readonly pages?: boolean;
   readonly canCopyText?: boolean;
   readonly readOnly?: boolean;
   readonly colorMeanings?: Readonly<Record<string, string>>;
@@ -351,7 +352,10 @@ export class AnnotationsPanel {
     for (const row of rows) {
       annotations[index] = row.annotation;
       index += 1;
-      if (row.provisionalId !== undefined && row.nativeId === row.provisionalId)
+      if (
+        row.nativeId === row.runtimeId ||
+        (row.provisionalId !== undefined && row.nativeId === row.provisionalId)
+      )
         this.provisionalRowIds.add(row.key);
       this.rowIds.set(row.annotation, row.key);
       this.nativeIds.set(row.annotation, row.nativeId);
@@ -465,10 +469,12 @@ export class AnnotationsPanel {
     if (card === undefined || !this.list.contains(card)) return null;
     const position = cardPosition(card);
     if (position === undefined) return null;
+    const location = annotationLocation(annotation);
+    if (location === null) return null;
     return {
       annotation,
       clientPosition: position,
-      location: annotationLocation(annotation),
+      location,
       nativeId: this.nativeIds.get(annotation) ?? annotationId(annotation),
       rowId,
     };
@@ -763,7 +769,9 @@ export class AnnotationsPanel {
     this.updateCardRow(row, annotation, index, rowId);
     if (button.parentElement !== row) row.prepend(button);
     this.syncCommentAction(button);
-    this.updateCardEditButton(row, annotation, rowId);
+    if (annotation.anchor.kind === 'fixed-page' || this.canCopyQuote(annotation))
+      this.updateCardEditButton(row, annotation, rowId);
+    else this.cardEditButtons.get(rowId)?.remove();
     return row;
   }
 
@@ -806,7 +814,11 @@ export class AnnotationsPanel {
     index: number,
     rowId: string,
   ): void {
-    setAttributeIfChanged(button, 'draggable', String(isTransferableAnnotation(annotation)));
+    setAttributeIfChanged(
+      button,
+      'draggable',
+      String(this.options.onTransfer !== undefined && this.canCopyLink(annotation, rowId)),
+    );
     const editable = this.allowed(annotation, rowId, 'comment');
     const contentChanged =
       button.hasAttribute('data-comment-editable') !== editable ||
@@ -884,13 +896,15 @@ export class AnnotationsPanel {
     const header = owner.createSpan();
     header.className = 'abyss-annotation-card-header';
     header.dataset['annotationHeader'] = '';
-    const page = owner.createSpan();
-    page.dataset['annotationPage'] = '';
-    page.textContent = `Page ${String(annotationPage(annotation) + 1)}`;
-    const separator = owner.createSpan();
-    separator.className = 'abyss-annotation-card-header-separator';
-    separator.setAttribute('aria-hidden', 'true');
-    separator.textContent = ' · ';
+    if (this.options.pages !== false && annotation.anchor.kind === 'fixed-page') {
+      const page = header.createSpan();
+      page.dataset['annotationPage'] = '';
+      page.textContent = `Page ${String(annotation.anchor.pageIndex + 1)}`;
+      const separator = header.createSpan();
+      separator.className = 'abyss-annotation-card-header-separator';
+      separator.setAttribute('aria-hidden', 'true');
+      separator.textContent = ' · ';
+    }
     const meaning = owner.createSpan();
     meaning.className = 'abyss-annotation-card-meaning';
     meaning.dataset['annotationMeaning'] = '';
@@ -898,7 +912,7 @@ export class AnnotationsPanel {
     if (isMarkupTool(annotation.type)) this.markupIcon(header, annotation);
     const ink = inkPreview(header, annotation);
     if (ink !== null) {
-      header.append(page, separator, meaning, ink);
+      header.append(meaning, ink);
       return header;
     }
     const color = nonEmpty(annotation.color);
@@ -907,10 +921,9 @@ export class AnnotationsPanel {
       color === null ||
       nonEmpty(annotation.selectedText) !== null
     ) {
-      header.append(page, separator, meaning);
+      header.append(meaning);
       return header;
     }
-    header.append(page, separator);
     const swatch = header.createSpan({
       cls: 'abyss-annotation-card-swatch',
       attr: { 'data-annotation-color-swatch': '', 'aria-hidden': 'true' },
@@ -1034,7 +1047,7 @@ export class AnnotationsPanel {
       if (
         annotation === null ||
         event.dataTransfer === null ||
-        !isTransferableAnnotation(annotation)
+        !this.canCopyLink(annotation, row.dataset['annotationRowId'] ?? '')
       )
         return;
       try {
@@ -1109,7 +1122,12 @@ export class AnnotationsPanel {
     const id = trigger.dataset['annotationRowId'];
     if (id === undefined) return;
     const card = this.cardButtons.get(id);
-    if (card === undefined || !this.list.contains(card)) return;
+    if (
+      card === undefined ||
+      !this.list.contains(card) ||
+      this.cardEditButtons.get(id)?.parentElement == null
+    )
+      return;
     this.setRovingRow(id);
     trigger.focus({ preventScroll: true });
     this.menus.show(
@@ -1146,6 +1164,10 @@ export class AnnotationsPanel {
           }),
       );
     };
+    if (item.anchor.kind !== 'fixed-page') {
+      this.addCopyActions(item, id, add);
+      return;
+    }
     add('Go to annotation', 'locate', (annotation) => {
       this.navigate(annotation);
     });
@@ -1172,13 +1194,21 @@ export class AnnotationsPanel {
     edit('Delete annotation', 'trash-2', 'delete');
   }
 
+  private canCopyQuote(item: DocumentAnnotation): boolean {
+    return (
+      this.options.onCopy !== undefined &&
+      this.options.canCopyText === true &&
+      nonEmpty(item.selectedText) !== null
+    );
+  }
+
   private addCopyActions(
     item: DocumentAnnotation,
     id: string,
     add: (title: string, icon: string, run: (annotation: DocumentAnnotation) => void) => void,
   ): void {
     if (this.options.onCopy !== undefined) {
-      if (this.options.canCopyText === true && nonEmpty(item.selectedText) !== null)
+      if (this.canCopyQuote(item))
         add('Copy quote', 'copy', (annotation) => this.options.onCopy?.(annotation, 'quote'));
       if (this.canCopyLink(item, id))
         add('Copy link', 'link', (annotation) => {
@@ -1218,13 +1248,12 @@ export class AnnotationsPanel {
   }
 
   private canCopyLink(annotation: DocumentAnnotation, id: string): boolean {
-    if (!isTransferableAnnotation(annotation) || this.provisionalRowIds.has(id)) return false;
-    const row = this.projectionRows?.find((candidate) => candidate.key === id);
-    return row === undefined || row.nativeId !== row.runtimeId;
+    return isTransferableAnnotation(annotation) && !this.provisionalRowIds.has(id);
   }
 
   private allowed(item: DocumentAnnotation, id: string, action: AnnotationCardAction): boolean {
     return (
+      item.anchor.kind === 'fixed-page' &&
       this.writableRows.get(id) === true &&
       item.capabilities[action === 'delete' ? 'deletion' : action].available
     );
@@ -1316,6 +1345,7 @@ export class AnnotationsPanel {
     if (this.options.beforeSelect?.() === false) return;
     this.selectAnnotationState(annotation);
     const target = this.activationFor(annotation);
+    if (target === null) return;
     if (this.options.onSelect !== undefined) this.options.onSelect(target);
     else this.options.onNavigate(target.location);
     this.options.afterNavigate?.();
@@ -1329,6 +1359,7 @@ export class AnnotationsPanel {
     if (this.options.beforeSelect?.() === false) return;
     this.selectAnnotationState(annotation);
     const target = this.activationFor(annotation, clientPosition);
+    if (target === null) return;
     if (this.options.onActivate !== undefined)
       this.options.onActivate(action === undefined ? target : { ...target, action });
     else this.options.onNavigate(target.location);
@@ -1337,12 +1368,14 @@ export class AnnotationsPanel {
   private activationFor(
     annotation: DocumentAnnotation,
     clientPosition?: { readonly x: number; readonly y: number },
-  ): AnnotationPanelActivation {
+  ): AnnotationPanelActivation | null {
+    const location = annotationLocation(annotation);
+    if (location === null) return null;
     const rowId = this.rowId(annotation);
     return {
       annotation,
       ...(clientPosition === undefined ? {} : { clientPosition }),
-      location: annotationLocation(annotation),
+      location,
       nativeId: this.nativeIds.get(annotation) ?? annotationId(annotation),
       rowId,
     };
@@ -1377,7 +1410,7 @@ export class AnnotationsPanel {
         : this.filtered.findIndex((annotation) => this.rowId(annotation) === rowId);
     const activeElement = ownerWindow(this.root).document.activeElement;
     const focusedRowId =
-      activeElement instanceof ownerWindow(this.root).Element
+      activeElement instanceof ownerWindow(this.root).Element && this.list.contains(activeElement)
         ? (activeElement.closest<HTMLElement>('.abyss-annotation-card')?.dataset[
             'annotationRowId'
           ] ?? null)
@@ -1555,7 +1588,7 @@ export class AnnotationsPanel {
     const row = Array.from(
       this.list.querySelectorAll<HTMLElement>('.abyss-annotation-card-row[data-annotation-row-id]'),
     ).find((candidate) => candidate.dataset['annotationRowId'] === focus.rowId);
-    if (row === undefined) return;
+    if (row === undefined || row.contains(this.root.doc.activeElement)) return;
     const target = row.querySelector<HTMLElement>('.abyss-annotation-card');
     if (target === null) return;
     this.focusCard(target, focus.rowId, true);
@@ -1581,6 +1614,7 @@ export class AnnotationsPanel {
     const activeElement = ownerWindow(this.root).document.activeElement;
     if (activeElement instanceof ownerWindow(this.root).Element) {
       if (activeElement.closest('[data-docked]') !== null) return null;
+      if (!this.list.contains(activeElement) && activeElement !== this.root.doc.body) return null;
       const row = activeElement.closest<HTMLElement>('.abyss-annotation-card-row');
       const rowId = row?.dataset['annotationRowId'];
       if (rowId !== undefined) {
@@ -2010,8 +2044,8 @@ function nonEmpty(value: string | null | undefined): string | null {
   return trimmed.length === 0 ? null : trimmed;
 }
 
-export function annotationLocation(annotation: DocumentAnnotation): DocumentLocation {
-  if (annotation.anchor.kind !== 'fixed-page') return { pageIndex: 0 };
+export function annotationLocation(annotation: DocumentAnnotation): DocumentLocation | null {
+  if (annotation.anchor.kind !== 'fixed-page') return null;
   const { geometry } = annotation.anchor;
   if (geometry.kind === 'point')
     return {

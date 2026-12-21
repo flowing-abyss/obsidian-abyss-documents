@@ -74,17 +74,27 @@ export class AnnotationTransferService {
     return buildTargetIndependentTransfer(annotation, file, this.options.template());
   }
 
-  async copyAnnotationQuote(annotation: DocumentAnnotation, file: TFile): Promise<void> {
+  async copyAnnotationQuote(
+    annotation: DocumentAnnotation,
+    file: TFile,
+    doc?: Document,
+  ): Promise<void> {
     if (annotation.selectedText === null) return;
     try {
-      await this.options.clipboard.writeText(annotation.selectedText);
+      await (doc?.defaultView?.navigator.clipboard ?? this.options.clipboard).writeText(
+        annotation.selectedText,
+      );
       this.lastFailureKey = null;
     } catch (cause) {
       this.reportFailure('copy', annotation, file, cause);
     }
   }
 
-  async copyAnnotationLink(annotation: DocumentAnnotation, file: TFile): Promise<void> {
+  async copyAnnotationLink(
+    annotation: DocumentAnnotation,
+    file: TFile,
+    doc?: Document,
+  ): Promise<void> {
     try {
       const href = annotationHref(annotation, true);
       const page = annotation.anchor.kind === 'fixed-page' ? annotation.anchor.pageIndex + 1 : 0;
@@ -94,7 +104,7 @@ export class AnnotationTransferService {
         `${href}|${title} · p. ${String(page)}`,
         false,
       );
-      await this.options.clipboard.writeText(link);
+      await (doc?.defaultView?.navigator.clipboard ?? this.options.clipboard).writeText(link);
       this.lastFailureKey = null;
     } catch (cause) {
       this.reportFailure('copy', annotation, file, cause);

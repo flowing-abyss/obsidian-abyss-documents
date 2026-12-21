@@ -899,6 +899,7 @@ describe('ReaderController', () => {
     card.click();
     expect(shell.created.annotationEditorOpen).toBe(false);
     expect(indicateLocation).not.toHaveBeenCalled();
+    await Promise.resolve();
     openAnnotationContext(card);
     await vi.waitFor(() => {
       expect(created.focusAnnotation).toHaveBeenCalledOnce();
@@ -911,6 +912,25 @@ describe('ReaderController', () => {
     expect(created.goTo).toHaveBeenCalledTimes(3);
     await waitForAnimationFrame();
     expect(indicateLocation).not.toHaveBeenCalled();
+    const search = deferred<undefined>();
+    created.selectSearchHit.mockImplementationOnce(() => search.promise);
+    controller.searchDocument();
+    const input = shell.created.sidebar?.searchPanel?.input;
+    if (input === undefined) throw new Error('Expected search');
+    input.value = 'text';
+    input.dispatchEvent(new Event('input'));
+    const hit = { id: 'hit', pageIndex: 2, matchIndex: 0, preview: 'text', previewMatches: [] };
+    created.emit({
+      type: 'search-results',
+      results: { query: 'text', hits: [hit], complete: true },
+    });
+    shell.created.root.querySelector<HTMLButtonElement>('[data-search-result]')?.click();
+    expect(created.selectSearchHit).toHaveBeenCalledOnce();
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    resolveAnnotationAnchor.mockReturnValue(new DOMRect(100, 200, 120, 10));
+    openAnnotationContext(card);
+    search.resolve(undefined);
+    expect(created.goTo).toHaveBeenCalledTimes(4);
     await controller.close();
   });
 
@@ -1015,6 +1035,9 @@ describe('ReaderController', () => {
     await vi.waitFor(() => {
       expect(createdViewport.focusAnnotation).toHaveBeenCalledTimes(5);
     });
+    const signal = createdViewport.focusAnnotation.mock.lastCall?.[1].signal;
+    controller.searchDocument();
+    expect(signal?.aborted).toBe(true);
     extraction.resolve();
     await controller.close();
   });
@@ -2375,6 +2398,37 @@ describe('ReaderController', () => {
     await controller.close();
   });
 
+  it('ignores a delayed annotation link superseded by a page turn', async () => {
+    const [pdf] = files('Books/LateLink.pdf');
+    if (pdf === undefined) throw new Error('Missing fixture');
+    const vp = viewport();
+    const source = session(pdf.path, vp);
+    const gate = deferred<void>();
+    Object.assign(source.value, {
+      listAnnotations: async (_signal: AbortSignal, sink: AnnotationSink) => {
+        await gate.promise;
+        sink([annotationRecord('slow', 0, { kind: 'point', point: { x: 1, y: 2 } })]);
+      },
+    });
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, source).value]),
+      shell.createShell,
+    );
+    await controller.open(pdf, createDiv());
+    const link = controller.resolveAnnotationLink({
+      id: 'slow',
+      page: 1,
+      fingerprint: 'highlight:point:1,2',
+    });
+    shell.send({ type: 'next-page' });
+    gate.resolve();
+    await expect(link).resolves.toBe(false);
+    expect(vp.goTo).toHaveBeenCalledOnce();
+    expect(shell.created.sidebar).toBeNull();
+    await controller.close();
+  });
+
   it('can retry loading annotations after a failed link lookup', async () => {
     const [file] = files('Books/Retry.pdf');
     if (file === undefined) throw new Error('Missing fixture');
@@ -2581,6 +2635,83 @@ describe('ReaderController', () => {
     });
     await controller.close();
   });
+  it.each([true, false, undefined])(
+    'respects copy permission %s on drag and export',
+    async (canCopyText) => {
+      const [file] = files('Books/Transfer.pdf');
+      if (file === undefined) throw new Error('Missing fixture');
+      const source = session(file.path);
+      const record = {
+        ...annotationRecord('highlight-id', 0, { kind: 'point', point: { x: 1, y: 2 } }),
+        selectedText: 'Original quote',
+        comment: 'My comment',
+      };
+      const flow: DocumentAnnotation = {
+        ...record,
+        identity: { kind: 'stable', id: asAnnotationId('flow') },
+        selectedText: null,
+        anchor: {
+          kind: 'reflowable-text',
+          progression: 0.25,
+          selector: { exact: 'quote', prefix: 'before', suffix: 'after' },
+        },
+      };
+      Object.assign(source.value, {
+        annotationCapabilities: { canCopyText, readOnlyReason: null },
+        listAnnotations: async (_signal: AbortSignal, sink: AnnotationSink) => {
+          sink([record, flow]);
+        },
+      });
+      const run = vi.fn(async () => null);
+      const build = vi.fn(() => ({ plain: 'plain', markdown: 'markdown', href: 'href' }));
+      const shell = capturingShellFactory();
+      const controller = new ReaderController(
+        new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
+        shell.createShell,
+        undefined,
+        {
+          annotationExporter: { run },
+          annotationTransfer: {
+            build,
+            copyAnnotationQuote: vi.fn(),
+            copyAnnotationLink: vi.fn(),
+            insertAnnotationIntoActiveMarkdown: vi.fn(),
+          },
+        },
+      );
+      await controller.open(file, createDiv());
+      shell.send({ type: 'open-sidebar', tab: 'annotations' });
+      const card = () => shell.created.root.querySelector('[data-annotation-id="highlight-id"]');
+      await vi.waitFor(() => {
+        expect(card()).not.toBeNull();
+      });
+      card()?.dispatchEvent(
+        Object.assign(new Event('dragstart', { bubbles: true }), {
+          dataTransfer: { setData: vi.fn() },
+        }),
+      );
+      shell.send({ type: 'export-annotations' });
+      await vi.waitFor(() => {
+        expect(run).toHaveBeenCalledOnce();
+      });
+      const outgoing = { ...record, selectedText: canCopyText === true ? 'Original quote' : null };
+      expect.soft(build).toHaveBeenCalledWith(outgoing, file);
+      const exportedFlow =
+        canCopyText === true
+          ? flow
+          : {
+              ...flow,
+              anchor: { ...flow.anchor, selector: { exact: '', prefix: '', suffix: '' } },
+            };
+      expect(run).toHaveBeenCalledWith(file, [
+        expect.objectContaining({ annotation: outgoing }),
+        expect.objectContaining({ annotation: exportedFlow }),
+      ]);
+      expect(record.selectedText).toBe('Original quote');
+      await controller.close();
+    },
+  );
+
   it('exports lazily loaded canonical annotations only after explicit toolbar intent', async () => {
     const [pdf] = files('Books/Export.pdf');
     if (pdf === undefined) throw new Error('Expected PDF.');
@@ -2592,7 +2723,10 @@ describe('ReaderController', () => {
     const listAnnotations = vi.fn(async (_signal: AbortSignal, sink: AnnotationSink) => {
       sink([record]);
     });
-    Object.assign(createdSession.value, { listAnnotations });
+    Object.assign(createdSession.value, {
+      listAnnotations,
+      annotationCapabilities: { canCopyText: true },
+    });
     const exporter = { run: vi.fn(async () => null) };
     const shell = capturingShellFactory();
     const controller = new ReaderController(
@@ -3028,7 +3162,7 @@ describe('ReaderController', () => {
       shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="alert"]')?.textContent,
     ).toContain('could not be found');
   });
-  it('navigates point, quadrilateral, ink, and reflowable deep links and diagnoses ambiguity', async () => {
+  it('navigates fixed-page links and diagnoses unsupported or ambiguous targets', async () => {
     const [pdf] = files('Books/Geometry.pdf');
     if (pdf === undefined) throw new Error('Expected PDF.');
     const createdViewport = viewport(8);
@@ -3112,7 +3246,7 @@ describe('ReaderController', () => {
       x: 7,
       y: 8,
     });
-    expect(createdViewport.goTo).toHaveBeenNthCalledWith(4, { pageIndex: 0 });
+    expect(createdViewport.goTo).toHaveBeenCalledTimes(3);
     await controller.resolveAnnotationLink({
       id: 'old',
       page: 5,
@@ -3181,6 +3315,19 @@ describe('ReaderController', () => {
     shell.created.closeAnnotationEditor();
     shell.send({ type: 'set-pen-style', thickness: 4, opacity: 50 });
     expect(setPenStyle).toHaveBeenCalledWith(4, 50);
+    const pending = deferred<void>();
+    created.setTool.mockImplementationOnce(async () => pending.promise);
+    shell.send({ type: 'set-annotation-tool', tool: 'area', color: '#ffd400' });
+    Object.assign(state.value, { annotations: { tools: ['ink'] } });
+    controller.refreshReadingSettings();
+    pending.resolve();
+    await waitForAnimationFrame();
+    expect.soft(setMarkupColor).not.toHaveBeenCalled();
+    expect
+      .soft(created.setQuickHighlight)
+      .toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
+    Object.assign(state.value, { annotations: { tools: ['ink', 'area'] } });
+    controller.refreshReadingSettings();
     shell.send({ type: 'set-annotation-tool', tool: 'area', color: '#ffd400' });
     await vi.waitFor(() => {
       expect(setMarkupColor).toHaveBeenCalledWith('#ffd400');
@@ -3206,6 +3353,9 @@ describe('ReaderController', () => {
     expect(shell.created.annotationToolbar?.hasTool('rectangle')).toBe(true);
     expect(shell.created.annotationToolbar?.hasTool('ellipse')).toBe(true);
     expect(shell.created.root.querySelectorAll('[data-annotation-group="shapes"]')).toHaveLength(1);
+    Object.assign(created.editor, { supportedTools: ['ink', 'ellipse'] });
+    controller.refreshReadingSettings();
+    expect(shell.created.annotationToolbar?.hasTool('ellipse')).toBe(false);
     await controller.close();
   });
 
@@ -3426,8 +3576,9 @@ describe('ReaderController', () => {
       },
     });
     const shell = capturingShellFactory();
+    const adapter = adapterFor(pdf.path, createdSession);
     const controller = new ReaderController(
-      new DocumentAdapterRegistry([adapterFor(pdf.path, createdSession).value]),
+      new DocumentAdapterRegistry([adapter.value]),
       shell.createShell,
     );
 
@@ -3489,6 +3640,14 @@ describe('ReaderController', () => {
       ),
     ).toHaveLength(0);
 
+    adapter.open.mockResolvedValueOnce(session(pdf.path).value);
+    pdf.stat.mtime += 20;
+    await controller.refreshChangedFile(pdf);
+    expect(adapter.open).toHaveBeenCalledOnce();
+    shell.created.closeAnnotationEditor();
+    await vi.waitFor(() => {
+      expect(adapter.open).toHaveBeenCalledTimes(2);
+    });
     await controller.close();
     expect(shell.created.root.isConnected).toBe(false);
   });
@@ -7474,6 +7633,41 @@ describe('ReaderController', () => {
     expect(adapter.open).toHaveBeenCalledTimes(2);
   });
 
+  it('coalesces revisions during a gesture and rechecks the owner when it settles', async () => {
+    const [pdf] = files('Books/Gesture.pdf');
+    if (pdf === undefined) throw new Error('Missing fixture');
+    const vp = interactiveViewport();
+    const gate = deferred<void>();
+    const waitForInteraction = vi.fn(async () => gate.promise);
+    Object.assign(vp.interaction, { hasUncommittedInteraction: true, waitForInteraction });
+    const first = session(pdf.path, vp);
+    const adapter = adapterFor(pdf.path, first);
+    const next = interactiveViewport();
+    const second = session(pdf.path, next);
+    const controller = new ReaderController(new DocumentAdapterRegistry([adapter.value]));
+    await controller.open(pdf, createDiv());
+    adapter.open.mockResolvedValueOnce(second.value);
+    await controller.refreshChangedFile(pdf);
+    await controller.refreshChangedFile(pdf);
+    expect(waitForInteraction).toHaveBeenCalledOnce();
+    expect(adapter.open).toHaveBeenCalledOnce();
+    Object.assign(vp.interaction, { hasUncommittedInteraction: false });
+    gate.resolve();
+    await vi.waitFor(() => {
+      expect(first.close).toHaveBeenCalledOnce();
+    });
+    expect(adapter.open).toHaveBeenCalledTimes(2);
+    const pending = deferred<void>();
+    const wait = vi.fn(async (_signal: AbortSignal) => pending.promise);
+    Object.assign(next.interaction, { hasUncommittedInteraction: true, waitForInteraction: wait });
+    await controller.refreshChangedFile(pdf);
+    await controller.close();
+    expect(wait.mock.lastCall?.[0].aborted).toBe(true);
+    pending.resolve();
+    await waitForAnimationFrame();
+    expect(adapter.open).toHaveBeenCalledTimes(2);
+  });
+
   it('does not discard the current document on partial sync or edits made while opening a new revision', async () => {
     const [pdf] = files('Books/Editing.pdf');
     if (pdf === undefined) throw new Error('Expected file');
@@ -8633,6 +8827,77 @@ describe('reader capabilities', () => {
     await controller.close();
   });
 
+  it('uses editor tools only and never exports partial snapshots or edits cards without interactions', async () => {
+    const [file] = files('Books/Partial.epub');
+    if (file === undefined) throw new Error('Missing fixture');
+    const vp = editableViewport();
+    Object.assign(vp.editor, { supportedTools: ['ink'] });
+    const source = session(file.path, vp);
+    const listAnnotations = vi.fn(async () => undefined);
+    Object.assign(source.value, {
+      capabilities: new Set(['annotation-write', 'annotation-snapshots']),
+      listAnnotations,
+    });
+    const shell = capturingShellFactory();
+    const editPreferences = vi.fn(async () => false);
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
+      shell.createShell,
+      undefined,
+      { editPreferences, annotationExporter: { run: vi.fn() } },
+    );
+    await controller.open(file, createDiv());
+    expect.soft(shell.created.features.exportAnnotations).toBe(false);
+    expect.soft(shell.created.annotationToolbar?.hasTool('highlight')).toBe(false);
+    expect(shell.created.annotationToolbar?.hasTool('ink')).toBe(true);
+    shell.send({ type: 'edit-preferences', section: 'tools' });
+    expect.soft(editPreferences).toHaveBeenCalledWith('tools', ['ink']);
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    vp.emit({
+      type: 'annotation-change',
+      change: {
+        operation: 'upsert',
+        annotation: {
+          nativeId: 'native',
+          type: 'ink',
+          pageIndex: 0,
+          rects: [{ x: 1, y: 1, width: 20, height: 30 }],
+          tags: [],
+          links: [],
+          writable: true,
+          canComment: true,
+        },
+      },
+    });
+    await waitForAnimationFrame();
+    const card = shell.created.root.querySelector('[data-annotation-id="native"]');
+    expect(card).not.toBeNull();
+    expect.soft(card?.hasAttribute('data-comment-editable')).toBe(false);
+    expect(listAnnotations).not.toHaveBeenCalled();
+    await controller.close();
+  });
+
+  it('preserves only supported reading controls after a file changes format capabilities', async () => {
+    const [file] = files('Books/Reload.epub');
+    if (file === undefined) throw new Error('Missing fixture');
+    const adapter = adapterFor(file.path, session(file.path));
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapter.value]),
+      shell.createShell,
+    );
+    await controller.open(file, createDiv());
+    shell.send({ type: 'set-scale', scale: 1.75 });
+    const vp = viewport();
+    const next = session(file.path, vp);
+    Object.assign(next.value, { capabilities: new Set() });
+    adapter.open.mockResolvedValueOnce(next.value);
+    await controller.refreshChangedFile(file);
+    expect.soft(vp.setScale).not.toHaveBeenCalled();
+    expect(vp.goTo).not.toHaveBeenCalled();
+    await controller.close();
+  });
+
   it('selects the first supported tab and omits unavailable panels, shortcuts and tools', async () => {
     const [file] = files('Books/Search.epub');
     if (file === undefined) throw new Error('Missing fixture');
@@ -8656,6 +8921,21 @@ describe('reader capabilities', () => {
       true,
     );
     expect(sidebar?.outlinePanel).toBeUndefined();
+    const input = sidebar?.searchPanel?.input;
+    if (input === undefined) throw new Error('Missing search field');
+    input.value = 'term';
+    input.dispatchEvent(new Event('input'));
+    vp.emit({
+      type: 'search-results',
+      results: {
+        query: 'term',
+        complete: true,
+        hits: [{ id: 'term', pageIndex: 0, matchIndex: 0, preview: 'term', previewMatches: [] }],
+      },
+    });
+    const result = shell.created.root.querySelector('[data-search-result]');
+    expect(result?.getAttribute('aria-label')).toBe('term');
+    expect(result?.textContent).toBe('term');
     await controller.close();
   });
 });
