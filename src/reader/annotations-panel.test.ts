@@ -1584,6 +1584,7 @@ describe('AnnotationsPanel', () => {
       { key: 'a', nativeId: '389R', writable: true, annotation: item },
     ]);
     root.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit')?.click();
+    expect(root.querySelector('[data-add-comment]')?.textContent).toBe('Add comment…');
     expect([...choices.keys()]).toEqual([
       'Go to annotation',
       'Add comment',
@@ -1652,7 +1653,10 @@ describe('AnnotationsPanel', () => {
     const onActivate = vi.fn<(activation: AnnotationPanelActivation) => void>();
     const onSelect = vi.fn<(activation: AnnotationPanelActivation) => void>();
     const panel = new AnnotationsPanel(root, { onActivate, onNavigate: vi.fn(), onSelect });
-    const item = annotation(0, { comment: 'A visible editable comment' });
+    const item = annotation(0, {
+      comment: 'A visible editable comment',
+      capabilities: { ...annotation(0).capabilities, comment: { available: true } },
+    });
     panel.setProjectedAnnotations([
       {
         annotation: item,
@@ -1702,6 +1706,7 @@ describe('AnnotationsPanel', () => {
           y: 0,
         },
         nativeId: 'native-writable',
+        action: 'comment',
         rowId: 'writable-row',
       });
     }

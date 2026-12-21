@@ -144,7 +144,7 @@ describe('ReaderToolbar', () => {
     toolbar.destroy();
   });
 
-  it('aligns More to its right edge and offers direct settings for Fit and active Ink', () => {
+  it('aligns More to its right edge without forwarding to other menus', () => {
     const entries = captureMenuItems();
     const position = vi.spyOn(Menu.prototype, 'showAtPosition').mockReturnThis();
     const { host, toolbar } = fixture();
@@ -165,12 +165,8 @@ describe('ReaderToolbar', () => {
       { x: 800, y: 42, width: 32, overlap: true, left: true },
       more.doc,
     );
-    entries.find((entry) => entry.title === 'Fit options…')?.click();
-    expect(host.querySelector('[data-control="fit"]')?.getAttribute('aria-expanded')).toBe('true');
-    entries.find((entry) => entry.title === 'Ink colors…')?.click();
-    expect(host.querySelector('[data-annotation-tool="ink"]')?.getAttribute('aria-expanded')).toBe(
-      'true',
-    );
+    expect(entries.map((item) => item.title)).not.toContain('Fit options…');
+    expect(entries.map((item) => item.title)).not.toContain('Ink colors…');
     annotations.destroy();
     toolbar.destroy();
   });

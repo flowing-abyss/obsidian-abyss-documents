@@ -105,6 +105,8 @@ export interface AnnotationInteraction {
 export type AnnotationTool = 'select' | 'highlight' | 'ink' | 'freetext';
 
 export interface AnnotationEditor {
+  setInkEraser?(active: boolean): void;
+  readonly erasingInk?: boolean;
   setTool(tool: AnnotationTool): Promise<void>;
   setParameter(
     parameter: 'highlight-color' | 'ink-color' | 'freetext-color',

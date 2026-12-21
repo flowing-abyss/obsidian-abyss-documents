@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { adaptInk } from './pdfjs-ink.mjs';
 import { adaptCoreOwner } from './pdfjs-owner-window.mjs';
 
 // PDF.js requires CSS round(), introduced in Chromium 125. Obsidian can run
@@ -48,7 +49,7 @@ export function adaptPdfjsCoreSource(source) {
         await cancellation?.catch(() => {});
       }`,
     );
-  return adaptCoreOwner(adaptPdfjsLayerDimensions(source).replace(body, wrapped));
+  return adaptInk(adaptCoreOwner(adaptPdfjsLayerDimensions(source).replace(body, wrapped)));
 }
 
 export function createPdfjsCorePlugin() {

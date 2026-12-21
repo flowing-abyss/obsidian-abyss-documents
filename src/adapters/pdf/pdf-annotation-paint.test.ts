@@ -77,6 +77,20 @@ describe('PDF.js annotation paint during a mode change', () => {
     expect(Array.from(wrapper.querySelectorAll('svg'))).toEqual([ink]);
   });
 
+  it('keeps detached highlights visible across rapid exit and re-entry', async () => {
+    const { root, wrapper, paint } = fixture();
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('highlight');
+    wrapper.append(svg);
+    paint.begin(root, false);
+    svg.remove();
+    await Promise.resolve();
+    paint.begin(root, true);
+    expect(svg.isConnected).toBe(true);
+    paint.editorsReady();
+    expect(svg.isConnected).toBe(false);
+  });
+
   it('releases retained drawings and observers even if rendering stalls', async () => {
     vi.useFakeTimers();
     const { root, wrapper, paint } = fixture();

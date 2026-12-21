@@ -185,13 +185,13 @@ describe('PDF.js style build', () => {
       ".abyss-documents .abyss-reader-search-result[aria-current='true'] [data-search-match]";
     for (const selector of [pdf, `${pdf}.selected`, preview]) {
       expect(mobileDeclarations(normalColors, selector)).toMatchObject({
-        'background-color': 'var(--highlight-background, rgb(255 255 0 / 40%))',
+        'background-color': 'var(--text-highlight-bg, var(--text-selection))',
         'border-radius': '2px',
       });
     }
     for (const selector of [`${pdf}.selected`, activePreview]) {
       expect(mobileDeclarations(normalColors, selector)).toMatchObject({
-        'box-shadow': '0 0 0 3px var(--text-accent)',
+        'box-shadow': 'inset 0 -2px 0 var(--text-accent)',
       });
     }
     for (const selector of [pdf, preview]) {
@@ -309,13 +309,13 @@ describe('PDF.js style build', () => {
       'min-width': 'var(--abyss-touch)',
       'min-height': 'var(--abyss-touch)',
     });
-    expect(mobileDeclarations(touch, '.abyss-documents .abyss-reader-sidebar-close')).toMatchObject(
-      {
-        width: 'var(--abyss-touch)',
-        'min-width': 'var(--abyss-touch)',
-        'min-height': 'var(--abyss-touch)',
-      },
-    );
+    expect(root.toString()).not.toContain('abyss-reader-sidebar-close');
+    expect(
+      topLevelDeclarations(root, '.abyss-documents .abyss-reader-sidebar-header'),
+    ).toMatchObject({ flex: '0 0 auto' });
+    expect(
+      topLevelDeclarations(root, '.abyss-documents .abyss-reader-sidebar-panels'),
+    ).toMatchObject({ flex: '1 1 0' });
     expect(
       mobileDeclarations(
         touch,

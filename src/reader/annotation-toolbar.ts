@@ -1,4 +1,4 @@
-import type { IconName, Menu } from 'obsidian';
+import { setIcon, type IconName, type Menu } from 'obsidian';
 import type { AnnotationTool } from '../document-core/annotation-interaction.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
@@ -9,6 +9,7 @@ export type AnnotationToolbarIntent =
   | { readonly type: 'set-annotation-tool'; readonly tool: 'select' }
   | {
       readonly type: 'set-annotation-tool';
+      readonly erase?: true;
       readonly tool: WritableAnnotationTool;
       readonly color: string;
     }
@@ -44,6 +45,8 @@ export class AnnotationToolbar {
   private readonly toolColors: Record<WritableAnnotationTool, string>;
 
   private currentTool: AnnotationTool = 'select';
+  supportsEraser = false;
+  private erasing = false;
   private destroyed = false;
 
   constructor(
@@ -102,25 +105,6 @@ export class AnnotationToolbar {
     }
   }
 
-  addColorChoice(menu: Menu): void {
-    if (this.destroyed || this.readOnlyReason !== null) return;
-    const tool = this.currentTool === 'select' ? 'highlight' : this.currentTool;
-    const button = this.root.querySelector<HTMLButtonElement>(`[data-annotation-tool="${tool}"]`);
-    if (button === null) return;
-    const label = { highlight: 'Highlight', ink: 'Ink', freetext: 'Text' }[tool];
-    menu.addItem((item) =>
-      item
-        .setTitle(`${label} colors…`)
-        .setIcon('palette')
-        .onClick(() => {
-          if (!this.destroyed)
-            this.menus.show(button, (choices) => {
-              this.populatePalette(choices, tool);
-            });
-        }),
-    );
-  }
-
   addCompactChoices(menu: Menu): void {
     if (this.destroyed || this.readOnlyReason !== null) return;
     const visible = this.currentTool === 'select' ? 'highlight' : this.currentTool;
@@ -154,7 +138,8 @@ export class AnnotationToolbar {
     return this.toolColors[tool];
   }
 
-  setTool(tool: AnnotationTool): void {
+  setTool(tool: AnnotationTool, erase = false): void {
+    this.erasing = tool === 'ink' && erase;
     this.currentTool = tool;
     this.root.dataset['annotationMode'] = tool === 'highlight' ? 'sticky-highlight' : tool;
     for (const button of Array.from(
@@ -205,6 +190,23 @@ export class AnnotationToolbar {
   private refreshToolPresentation(tool: WritableAnnotationTool): void {
     const button = this.root.querySelector<HTMLButtonElement>(`[data-annotation-tool="${tool}"]`);
     if (button === null) return;
+    if (tool === 'ink') this.updateInkIcon(button);
+    if (tool === 'ink' && this.erasing) {
+      updateIconButtonLabel(button, 'Eraser');
+      return;
+    }
+    this.updateColorLabel(button, tool);
+  }
+  private updateInkIcon(button: HTMLButtonElement): void {
+    if (button.hasAttribute('data-erasing') !== this.erasing) {
+      button.toggleAttribute('data-erasing', this.erasing);
+      button.replaceChildren();
+      setIcon(button, this.erasing ? 'eraser' : 'pen-tool');
+      if (!this.erasing) this.addToolColorMarker(button);
+    }
+  }
+
+  private updateColorLabel(button: HTMLButtonElement, tool: WritableAnnotationTool): void {
     const currentColor = this.toolColors[tool];
     const entry = this.palette.find(
       ({ color }) => color.toLocaleLowerCase() === currentColor.toLocaleLowerCase(),
@@ -223,11 +225,29 @@ export class AnnotationToolbar {
   }
 
   private populatePalette(menu: Menu, tool: WritableAnnotationTool): void {
+    if (tool === 'ink' && this.supportsEraser)
+      menu.addItem((item) =>
+        item
+          .setTitle('Eraser')
+          .setIcon('eraser')
+          .setChecked(this.erasing)
+          .onClick(() => {
+            this.onIntent({
+              type: 'set-annotation-tool',
+              tool: 'ink',
+              erase: true,
+              color: this.toolColors.ink,
+            });
+          }),
+      );
     for (const entry of this.palette) {
       menu.addItem((item) => {
         item
           .setTitle(this.paletteMenuTitle(entry))
-          .setChecked(entry.color.toLocaleLowerCase() === this.toolColors[tool].toLocaleLowerCase())
+          .setChecked(
+            !(tool === 'ink' && this.erasing) &&
+              entry.color.toLocaleLowerCase() === this.toolColors[tool].toLocaleLowerCase(),
+          )
           .onClick(() => {
             this.chooseColor(tool, entry.color);
           });

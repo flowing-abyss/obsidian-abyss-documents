@@ -885,8 +885,6 @@ describe('reader compact toolbar', () => {
       'Dark',
       'Custom',
       'Export annotations…',
-      'Fit options…',
-      'Highlight colors…',
     ]);
     const layoutGeometry = await browser.execute(() => {
       const items = Array.from(

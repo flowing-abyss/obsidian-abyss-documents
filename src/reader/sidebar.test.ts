@@ -82,6 +82,7 @@ describe('ReaderSidebar', () => {
         geometry: { kind: 'point' as const, point: { x: 4, y: 8 } },
       },
       color: '#ffd400',
+      capabilities: { comment: { available: false } } as DocumentAnnotation['capabilities'],
       selectedText: 'Exact overlap',
       author: '',
       createdAt: null,
@@ -333,7 +334,7 @@ describe('ReaderSidebar', () => {
     expect(sidebar.isOpen).toBe(false);
 
     sidebar.open('outline');
-    sidebar.root.querySelector<HTMLButtonElement>('[data-action="close-sidebar"]')?.click();
+    expect(sidebar.root.querySelector('[data-action="close-sidebar"]')).toBeNull();
     sidebar.close();
     expect(handlers.onClose).toHaveBeenCalledTimes(2);
 

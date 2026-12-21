@@ -333,6 +333,12 @@ export class AnnotationEditorPopover {
   private registerViewportListeners(): void {
     const owner = ownerWindow(this.host);
     const place = (): void => {
+      if (
+        this.element.hasAttribute('data-docked') &&
+        this.element.doc.activeElement === this.commentInput
+      ) {
+        this.commentInput.scrollIntoView({ block: 'nearest' });
+      }
       this.scheduleLivePlacement();
     };
     owner.addEventListener('resize', place);
@@ -360,7 +366,7 @@ export class AnnotationEditorPopover {
       target instanceof ownerWindow(this.host).Element &&
       this.host.contains(target) &&
       (this.targets?.isSelectedEditor(target) === true ||
-        target.closest('.abyss-annotation-card') !== null)
+        target.closest('.abyss-annotation-card, .abyss-annotation-card-edit') !== null)
     );
   }
 
@@ -1076,7 +1082,10 @@ export class AnnotationEditorPopover {
   private moveEditor(dock?: HTMLElement): void {
     const destination = dock ?? this.host;
     if (this.element.parentElement === destination) return;
+    if (this.element.hasAttribute('data-docked'))
+      this.element.parentElement?.removeAttribute('data-editing');
     destination.append(this.element);
+    dock?.setAttribute('data-editing', '');
     this.element.toggleAttribute('data-docked', dock !== undefined);
     this.element.style.removeProperty('left');
     this.element.style.removeProperty('top');

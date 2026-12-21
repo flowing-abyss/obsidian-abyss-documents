@@ -15,6 +15,16 @@ function loadPinnedFixture(source, context = {}) {
 }
 
 describe('PDF.js rendering with the main window hidden', () => {
+  it('guards ink hooks and scopes drawing listeners to the layer owner', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    expect(source).toContain('parent.div.ownerDocument.defaultView.addEventListener("pointerup"');
+    expect(source).toContain('replaceInkStrokes');
+    expect(() =>
+      adaptPdfjsCoreSource(
+        coreSource.replace('class InkDrawOutline extends Outline {', 'class OtherOutline {'),
+      ),
+    ).toThrow(/ink/iu);
+  });
   it.each(['canvas', 'context'])('schedules and cancels rendering in the %s owner', (kind) => {
     const source = adaptPdfjsCoreSource(coreSource);
     const start = source.indexOf('class InternalRenderTask {');

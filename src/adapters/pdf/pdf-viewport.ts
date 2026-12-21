@@ -32,6 +32,7 @@ import {
   type PdfEditableAnnotationKind,
 } from './pdf-annotation-editor.js';
 import { PdfAnnotationPaint } from './pdf-annotation-paint.js';
+import { inkGeometry } from './pdf-annotations.js';
 import { PdfCommentBridge, type PdfJsCommentManagerRuntime } from './pdf-comment-bridge.js';
 import {
   PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE,
@@ -452,9 +453,10 @@ export class PdfDocumentViewport implements DocumentViewport {
       if (marker.parentElement !== page) page.append(marker);
       const rect =
         'label' in target
-          ? headingBounds(page, target.label)
+          ? headingBounds(page, target.label, this.destinationY(location))
           : this.arrivalAnnotation(page, target.annotationId);
-      this.positionArrival(marker, page, location, rect);
+      marker.hidden = 'label' in target && rect === null;
+      if (!marker.hidden) this.positionArrival(marker, page, location, rect);
     };
     refresh();
     const fade = root.win.setTimeout(() => {
@@ -500,14 +502,15 @@ export class PdfDocumentViewport implements DocumentViewport {
     const bounds = page.getBoundingClientRect();
     if (rect !== undefined && rect !== null && rect.width > 0 && rect.height > 0) {
       marker.style.left = `${String(rect.left - bounds.left - page.clientLeft)}px`;
-      marker.style.top = `${String(rect.bottom - bounds.top - page.clientTop)}px`;
+      marker.style.top = `${String(rect.bottom - bounds.top - page.clientTop + 2)}px`;
       marker.style.width = `${String(rect.width)}px`;
       return;
     }
-    this.positionDestination(marker, location);
+    const y = this.destinationY(location);
+    if (y !== undefined) marker.style.top = `${String(y)}px`;
   }
 
-  private positionDestination(marker: HTMLElement, location: DocumentLocation): void {
+  private destinationY(location: DocumentLocation): number | undefined {
     const view = this.viewer?.getPageView(location.pageIndex) as unknown as
       PdfPageViewGeometry | undefined;
     const viewport = view?.viewport;
@@ -515,7 +518,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     const top = viewport.rawDims.pageY + viewport.rawDims.pageHeight;
     const y = location.coordinateSpace === 'page-points-top-left' ? top - location.y : location.y;
     const point = viewport.convertToViewportPoint?.(location.x ?? viewport.rawDims.pageX, y);
-    if (point !== undefined) marker.style.top = `${String(Math.max(0, point[1]))}px`;
+    return point === undefined ? undefined : Math.max(0, point[1]);
   }
 
   async goTo(location: DocumentLocation): Promise<void> {
@@ -1171,6 +1174,19 @@ export class PdfDocumentViewport implements DocumentViewport {
     return this.createMountedAnnotationSnapshot(node, context, nativeId, binding);
   }
 
+  private liveInk(
+    pageIndex: number,
+    id: string,
+    binding: ReturnType<PdfAnnotationEditor['resolveNativeEditor']>,
+  ): ViewportAnnotationSnapshot['ink'] {
+    const kind = binding?.kind;
+    if (kind !== 'ink') return undefined;
+    const page = this.viewer?.getPageView(pageIndex) as unknown as PdfPageViewGeometry | undefined;
+    const dims = page?.viewport.rawDims;
+    if (dims === undefined) return undefined;
+    return inkGeometry(this.annotationEditorInstance?.inkSamples(id), dims.pageY + dims.pageHeight);
+  }
+
   private createMountedAnnotationSnapshot(
     node: HTMLElement,
     context: MountedAnnotationContext,
@@ -1188,6 +1204,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       pageIndex,
       type: annotationTypeForNode(node, binding?.kind ?? null),
       rects: this.annotationNodeRects(node, pageIndex, selected),
+      ink: this.liveInk(pageIndex, runtimeId, binding),
       ...(selectedText === undefined ? {} : { selectedText }),
       ...(color === undefined ? {} : { color }),
       ...(comment === undefined ? {} : { comment }),
@@ -1284,12 +1301,22 @@ export class PdfDocumentViewport implements DocumentViewport {
     return result;
   }
 
+  private releasePaint(event: unknown, pageNumber: number): void {
+    const data = record(event);
+    if (
+      data?.['isDetailView'] !== true &&
+      data?.['cssTransform'] !== true &&
+      this.annotationLayerEventIsCurrent(event, pageNumber - 1)
+    )
+      this.annotationPaint.rendered(pageNumber);
+  }
+
   private onPageRendered(event: unknown): void {
     const data = record(event);
     const pageNumber = positiveInteger(data?.['pageNumber']);
     if (pageNumber === null) return;
     this.refreshArrival(pageNumber);
-    this.annotationPaint.rendered(pageNumber);
+    this.releasePaint(event, pageNumber);
     const error = data?.['error'];
     if (error !== undefined && error !== null) {
       this.handleRenderError(pageNumber, error);
@@ -1585,7 +1612,18 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.resizeFrame = null;
   }
 
+  private get drawingInk(): boolean {
+    return (
+      this.root?.hasAttribute('data-inking') === true ||
+      this.annotationEditorInstance?.erasingInk === true
+    );
+  }
+
   private readonly onRootClick = (event: MouseEvent): void => {
+    if (this.drawingInk) {
+      event.stopPropagation();
+      return;
+    }
     const target = event.target;
     if (!isElementTarget(target)) return;
     if (isNativeFreeTextEditingTarget(target)) return;
@@ -1668,7 +1706,12 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   private hasRootTextSelection(target: Element): boolean {
     const root = this.root;
-    if (root === null || target.closest('.textLayer') === null) return false;
+    if (
+      root === null ||
+      (target.closest('.textLayer') === null &&
+        this.selectionObserverInstance?.completedTextDrag !== true)
+    )
+      return false;
     const selection = root.doc.getSelection();
     if (selection === null || selection.isCollapsed) return false;
     return (
@@ -1701,18 +1744,46 @@ export class PdfDocumentViewport implements DocumentViewport {
     });
   }
 
+  private handleEraserPress(event: PointerEvent): void {
+    if (this.annotationEditorInstance?.erasingInk === true && event.button === 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.annotationEditorInstance.eraseInk(event, (cause) => {
+        this.events.emit({ type: 'annotation-mutation-error', action: 'delete-annotation', cause });
+      });
+    }
+  }
+
   private readonly onRootPointerDown = (event: PointerEvent): void => {
+    if (this.drawingInk) {
+      this.handleEraserPress(event);
+      return;
+    }
     if ((event.button !== 0 && event.button !== 2) || hasNativeSelectionModifier(event)) return;
     const target = event.target;
     if (!isElementTarget(target)) return;
     if (event.button === 0) {
       const annotation = this.directAnnotationActivationTarget(target);
       if (annotation !== null) this.selectRootAnnotation(annotation.id, annotation.node);
+      else if (this.isBlankAnnotationPress(event, target)) this.clearRootAnnotationSelection();
       return;
     }
     const annotation = this.annotationActivationTarget(target, event.clientX, event.clientY);
     if (annotation !== null) event.stopPropagation();
   };
+
+  private isBlankAnnotationPress(event: PointerEvent, target: Element): boolean {
+    if (
+      target.closest('a,button,input,textarea,select,[contenteditable=true],.freeTextEditor') !==
+      null
+    )
+      return false;
+    const selected = this.root?.querySelector(
+      '[data-abyss-annotation-selected],.annotationEditorLayer .selectedEditor',
+    );
+    if (selected === null || selected === undefined) return false;
+    return this.annotationActivationTarget(target, event.clientX, event.clientY) === null;
+  }
 
   private readonly onRootMouseDown = (event: MouseEvent): void => {
     const target = event.target;
@@ -2026,12 +2097,57 @@ export const createPdfDocumentViewport: PdfViewportFactory = (
   context,
 ) => new PdfDocumentViewport(pdf, pdfjsViewer, textSearch, context);
 
-function headingBounds(page: HTMLElement, label: string): DOMRect | null {
-  const normalize = (text: string): string => text.replace(/\s+/gu, ' ').trim().toLowerCase();
+function headingBounds(page: HTMLElement, label: string, y?: number): DOMRect | null {
+  const normalize = (text: string): string =>
+    text
+      .normalize('NFKC')
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}]+/gu, '');
   const heading = normalize(label);
   if (heading.length === 0) return null;
-  for (const node of page.querySelectorAll<HTMLElement>('.textLayer span')) {
-    if (normalize(node.textContent) === heading) return node.getBoundingClientRect();
+  const nodes = Array.from(
+    page.querySelectorAll<HTMLElement>('.textLayer span:not(.markedContent, .highlight)'),
+  );
+  const words = nodes.map((node) => normalize(node.textContent));
+  const top = page.getBoundingClientRect().top + page.clientTop + (y ?? 0);
+  for (const name of new Set([heading, heading.replace(/^\d+/u, '')])) {
+    if (name.length === 0) continue;
+    const matches = words.flatMap((word, start) => {
+      if (word.length === 0 || !name.startsWith(word)) return [];
+      let match = word,
+        end = start;
+      while (match !== name && name.startsWith(match) && end + 1 < words.length)
+        match += words[++end] ?? '';
+      if (match !== name) return [];
+      const line = lastHeadingLine(nodes.slice(start, end + 1));
+      return line === null ? [] : [line];
+    });
+    if (matches.length > 0) {
+      matches.sort((a, b) => Math.abs(a.top - top) - Math.abs(b.top - top));
+      return matches[0] ?? null;
+    }
   }
   return null;
+}
+
+function lastHeadingLine(nodes: HTMLElement[]): DOMRect | null {
+  let line: DOMRect | null = null;
+  for (const node of nodes.reverse()) {
+    const rect = node.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) continue;
+    if (line === null) {
+      line = rect;
+      continue;
+    }
+    if (rect.bottom <= line.top || rect.top >= line.bottom) break;
+    const left = Math.min(line.left, rect.left),
+      top = Math.min(line.top, rect.top);
+    line = new DOMRect(
+      left,
+      top,
+      Math.max(line.right, rect.right) - left,
+      Math.max(line.bottom, rect.bottom) - top,
+    );
+  }
+  return line;
 }

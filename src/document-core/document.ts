@@ -1,6 +1,6 @@
 import type { TFile } from 'obsidian';
 import type { AnnotationEditor, AnnotationInteraction } from './annotation-interaction.js';
-import type { AnnotationSink, DocumentAnnotation } from './annotations.js';
+import type { AnnotationGeometry, AnnotationSink, DocumentAnnotation } from './annotations.js';
 import type { ReaderLayout, ReaderScale, ReadingAppearance } from './reading.js';
 
 export type DocumentCapability =
@@ -57,6 +57,7 @@ export interface ViewportAnnotationSnapshot {
   readonly pageIndex: number;
   readonly type: DocumentAnnotation['type'];
   readonly rects: readonly PdfPageRect[];
+  readonly ink?: Extract<AnnotationGeometry, { kind: 'ink' }> | undefined;
   readonly selectedText?: string;
   readonly color?: string;
   readonly comment?: string;

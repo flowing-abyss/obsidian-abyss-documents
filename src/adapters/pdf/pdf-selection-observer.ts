@@ -2,6 +2,7 @@ import type {
   SelectionRect as PdfSelectionRect,
   TextSelection as PdfTextSelection,
 } from '../../document-core/annotation-interaction.js';
+import { PdfTextDrag } from './pdf-text-drag.js';
 export type { TextSelection as PdfTextSelection } from '../../document-core/annotation-interaction.js';
 export interface PdfSelectionObserver {
   onSelection(listener: (selection: PdfTextSelection | null) => void): () => void;
@@ -53,6 +54,11 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
   private pendingPublication: PendingSelectionPublication | null = null;
   private revision = 0;
   private input: PdfTextSelection['input'] = 'keyboard';
+  private readonly textDrag = new PdfTextDrag();
+  get completedTextDrag(): boolean {
+    return this.textDrag.completed;
+  }
+
   private pointerGesture: {
     cancelled: boolean;
     readonly pointerId: number;
@@ -70,7 +76,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     if (ownerWindow === null) throw new DOMException('PDF selection owner has no window.');
     this.ownerWindow = ownerWindow;
     this.ownerDocument.addEventListener('selectionchange', this.onSelectionChange);
-    this.root.addEventListener('pointerdown', this.onPointerDown);
+    this.root.addEventListener('pointerdown', this.onPointerDown, true);
     this.root.addEventListener('touchstart', this.onTouchStart);
     this.root.addEventListener('keydown', this.onKeyDown);
     this.ownerWindow.addEventListener('pointercancel', this.onPointerCancel, true);
@@ -182,6 +188,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     this.retainedToken = null;
     this.clearSelectionPreview();
     this.pendingPublication = null;
+    this.textDrag.finish();
     this.pointerGesture = null;
     this.touchGesture = false;
     this.suppressPointerSelection = true;
@@ -198,7 +205,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     this.pendingPublication = null;
     this.cancelFrame();
     this.ownerDocument.removeEventListener('selectionchange', this.onSelectionChange);
-    this.root.removeEventListener('pointerdown', this.onPointerDown);
+    this.root.removeEventListener('pointerdown', this.onPointerDown, true);
     this.root.removeEventListener('touchstart', this.onTouchStart);
     this.root.removeEventListener('keydown', this.onKeyDown);
     this.ownerWindow.removeEventListener('pointercancel', this.onPointerCancel, true);
@@ -252,6 +259,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
 
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (!isPrimaryPointer(event) || isAnnotationEditorEvent(event)) return;
+    this.textDrag.start(event);
     this.input = event.pointerType === 'touch' ? 'touch' : 'pointer';
     this.suppressPointerSelection = false;
     this.pointerGesture = {
@@ -279,7 +287,10 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
   private readonly onPointerMove = (event: PointerEvent): void => {
     const gesture = this.pointerGesture;
     if (gesture === null || !samePointer(event, gesture.pointerId) || gesture.cancelled) return;
-    if (eventTargetInside(event, this.root)) return;
+    if (eventTargetInside(event, this.root)) {
+      this.textDrag.move(event);
+      return;
+    }
     gesture.cancelled = true;
     if (gesture.pointerType === 'touch') this.touchGesture = false;
     this.dismissPublishedSelection();
@@ -290,6 +301,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     if (gesture === null || !samePointer(event, gesture.pointerId)) return;
     gesture.cancelled = true;
     if (gesture.pointerType === 'touch') this.touchGesture = false;
+    this.textDrag.finish();
     this.pointerGesture = null;
     this.suppressPointerSelection = true;
     this.dismissPublishedSelection();
@@ -299,7 +311,9 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     const gesture = this.pointerGesture;
     if (gesture === null || !samePointer(event, gesture.pointerId)) return;
     const cancelled = gesture.cancelled || !eventTargetInside(event, this.root);
+    if (!cancelled) this.textDrag.move(event);
     if (gesture.pointerType === 'touch') this.touchGesture = false;
+    this.textDrag.finish();
     this.pointerGesture = null;
     if (cancelled) {
       this.suppressPointerSelection = true;

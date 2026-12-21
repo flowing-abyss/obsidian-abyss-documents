@@ -17,6 +17,7 @@ import type {
   PdfAnnotationUpdate,
   PdfCommentBridge,
 } from './pdf-comment-bridge.js';
+import { PdfInk, type InkManager } from './pdf-ink.js';
 import type { PdfSelectionObserver, PdfTextSelection } from './pdf-selection-observer.js';
 export type {
   AnnotationActivationResult as PdfAnnotationActivationResult,
@@ -108,6 +109,7 @@ interface PdfNativeCommand {
 }
 
 interface PdfAnnotationUiManager {
+  abyssInk?: PdfInk;
   addCommands: (this: PdfAnnotationUiManager, command: PdfNativeCommand) => void;
   commentSelection(methodOfCreation?: string): void;
   delete(): void;
@@ -133,6 +135,7 @@ interface PdfAnnotationUiManager {
 }
 
 interface PdfNativeEditorReference {
+  serializeDraw?(copy: boolean): { points: unknown };
   enterInEditMode?(): void;
   readonly annotationElementId?: string | null | undefined;
   readonly color?: string | undefined;
@@ -474,9 +477,32 @@ export class PdfAnnotationEditor {
     dependencies.eventBus.on('switchannotationeditorparams', this.onNativeParameter);
   }
 
+  get erasingInk(): boolean {
+    return this.dependencies.annotationRoot.hasAttribute('data-erasing-ink');
+  }
+
+  setInkEraser(active: boolean): void {
+    if (this.erasingInk !== active) this.manager?.abyssInk?.reset();
+    this.dependencies.annotationRoot.toggleAttribute('data-erasing-ink', active);
+  }
+
+  eraseInk(event: PointerEvent, fail: (cause: unknown) => void): void {
+    const active = (): boolean =>
+      this.erasingInk &&
+      !this.destroyed &&
+      !this.saving &&
+      !this.interactionsSuspended &&
+      this.dependencies.viewer.annotationEditorMode === this.dependencies.annotationEditorType.INK;
+    if (active()) this.manager?.abyssInk?.begin(event, active, fail);
+  }
+
   async setTool(tool: PdfAnnotationTool, options: PdfAnnotationToolOptions = {}): Promise<void> {
     const intentRevision = ++this.toolIntentRevision;
     await this.applyToolIntent(tool, options, intentRevision);
+  }
+
+  private resetInk(): void {
+    this.manager?.abyssInk?.reset();
   }
 
   private async applyToolIntent(
@@ -496,6 +522,7 @@ export class PdfAnnotationEditor {
       }
       if (this.toolIntentInterrupted()) return;
     }
+    if (tool !== 'ink') this.resetInk();
     this.cancelAnnotationActivation('The PDF annotation activation was superseded by a tool.');
     this.cancelContextualSaveRestore();
     this.requireManager();
@@ -804,6 +831,7 @@ export class PdfAnnotationEditor {
   clearAnnotationSelection(): void {
     if (this.destroyed) return;
     this.cancelAnnotationActivation('The PDF annotation activation was cleared.');
+    if (this.manager?.hasSelection === true) this.manager.unselectAll();
     this.dependencies.onAnnotationSelectionClear?.();
   }
 
@@ -973,15 +1001,18 @@ export class PdfAnnotationEditor {
     request: DeferredAnnotationActivation,
   ): Promise<PdfAnnotationActivationResult> {
     const { clientPosition, externalSignal, focusActivation, id, run } = request;
+    const epoch = this.activationEpoch;
     return saveBarrier.then(
       () =>
-        this.startAnnotationActivation({
-          clientPosition,
-          externalSignal,
-          focusActivation,
-          id,
-          run,
-        }),
+        epoch !== this.activationEpoch
+          ? 'cancelled'
+          : this.startAnnotationActivation({
+              clientPosition,
+              externalSignal,
+              focusActivation,
+              id,
+              run,
+            }),
       (cause: unknown) => {
         if (externalSignal?.aborted === true || isAbortFailure(cause)) return 'cancelled';
         throw cause;
@@ -1649,6 +1680,12 @@ export class PdfAnnotationEditor {
 
   isDeletedAnnotationElement(id: string): boolean {
     return this.manager?.isDeletedAnnotationElement?.(id) ?? false;
+  }
+
+  inkSamples(internalId: string): unknown {
+    const editor = this.manager?.getEditor(internalId);
+    if (editor?.mode !== this.dependencies.annotationEditorType.INK) return undefined;
+    return editor.serializeDraw?.(false).points;
   }
 
   resolveNativeEditor(internalId: string): {
@@ -2477,8 +2514,14 @@ export class PdfAnnotationEditor {
     );
   }
 
+  private get pendingInk(): Promise<void> | null {
+    return this.manager?.abyssInk?.pending ?? null;
+  }
+
   private waitForInteractionBeforeSave(signal: AbortSignal): Promise<void> | null {
     const pending: Array<Promise<unknown>> = [];
+    const ink = this.pendingInk;
+    if (ink !== null) pending.push(ink);
     const contextual = this.contextualEditSession;
     if (contextual?.closing !== null && contextual?.closing !== undefined) {
       contextual.finishClosePaint?.();
@@ -3246,6 +3289,7 @@ export class PdfAnnotationEditor {
   private setLogicalMode(mode: PdfAnnotationLogicalMode): void {
     if (this.logicalMode === mode) return;
     this.logicalMode = mode;
+    this.dependencies.annotationRoot.toggleAttribute('data-inking', mode === 'ink');
     for (const listener of [...this.modeListeners]) listener(mode);
   }
 
@@ -3431,8 +3475,12 @@ export class PdfAnnotationEditor {
       original.call(this, { ...command, cmd: observe(command.cmd), undo: observe(command.undo) });
       if (command.mustExec !== true) notify();
     };
+    const ink = new PdfInk(manager as unknown as InkManager);
+    manager.abyssInk = ink;
     manager.addCommands = owned;
     return () => {
+      ink.reset();
+      if (manager.abyssInk === ink) delete manager.abyssInk;
       if (manager.addCommands !== owned) return;
       if (descriptor === undefined) Reflect.deleteProperty(manager, 'addCommands');
       else Object.defineProperty(manager, 'addCommands', descriptor);

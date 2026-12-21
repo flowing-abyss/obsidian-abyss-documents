@@ -249,18 +249,8 @@ function geometry(source: PdfAnnotationData, view: readonly number[]): Annotatio
       }),
     };
   }
-  const inkLists = numericLists(source.inkLists);
-  if (inkLists.length > 0) {
-    return {
-      kind: 'ink',
-      paths: inkLists.map((values) => {
-        const points: AnnotationPoint[] = [];
-        for (let index = 0; index + 1 < values.length; index += 2)
-          points.push(point(values[index], top - (values[index + 1] ?? 0)));
-        return points;
-      }),
-    };
-  }
+  const ink = inkGeometry(source.inkLists, top);
+  if (ink !== undefined) return ink;
   const rect = numericArray(source.rect);
   const left = rect[0] ?? 0;
   const bottom = rect[1] ?? 0;
@@ -352,4 +342,23 @@ function isAbortFailure(cause: unknown): boolean {
 async function yieldToMainThread(signal: AbortSignal): Promise<void> {
   await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
   throwIfAborted(signal);
+}
+
+export function inkGeometry(
+  paths: unknown,
+  top: number,
+): Extract<AnnotationGeometry, { kind: 'ink' }> | undefined {
+  const inkLists = numericLists(paths);
+  if (inkLists.length > 0) {
+    return {
+      kind: 'ink',
+      paths: inkLists.map((values) => {
+        const points: AnnotationPoint[] = [];
+        for (let index = 0; index + 1 < values.length; index += 2)
+          points.push(point(values[index], top - (values[index + 1] ?? 0)));
+        return points;
+      }),
+    };
+  }
+  return undefined;
 }

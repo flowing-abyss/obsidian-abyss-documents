@@ -560,18 +560,22 @@ async function createInk(): Promise<void> {
   await $('.inkEditor').waitForExist({ timeout: 5_000 });
 }
 
-async function drawInk(selector: string): Promise<void> {
+async function drawInk(selector: string, offset = 0): Promise<void> {
   await $(selector).waitForDisplayed({ timeout: 5_000 });
-  const points = await browser.execute((layerSelector) => {
-    const layer = document.querySelector<HTMLElement>(layerSelector);
-    if (layer === null) throw new Error(`Ink editor layer unavailable: ${layerSelector}`);
-    const bounds = layer.getBoundingClientRect();
-    return [
-      { x: Math.round(bounds.left + bounds.width * 0.3), y: Math.round(bounds.top + 30) },
-      { x: Math.round(bounds.left + bounds.width * 0.45), y: Math.round(bounds.top + 60) },
-      { x: Math.round(bounds.left + bounds.width * 0.6), y: Math.round(bounds.top + 35) },
-    ];
-  }, selector);
+  const points = await browser.execute(
+    (layerSelector, dy) => {
+      const layer = document.querySelector<HTMLElement>(layerSelector);
+      if (layer === null) throw new Error(`Ink editor layer unavailable: ${layerSelector}`);
+      const bounds = layer.getBoundingClientRect();
+      return [
+        { x: Math.round(bounds.left + bounds.width * 0.3), y: Math.round(bounds.top + dy + 30) },
+        { x: Math.round(bounds.left + bounds.width * 0.45), y: Math.round(bounds.top + dy + 60) },
+        { x: Math.round(bounds.left + bounds.width * 0.6), y: Math.round(bounds.top + dy + 35) },
+      ];
+    },
+    selector,
+    offset,
+  );
   const [start, middle, end] = points;
   if (start === undefined || middle === undefined || end === undefined)
     throw new Error('Ink gesture points unavailable.');
@@ -749,6 +753,11 @@ describe('PDF reader foundation', () => {
       await browser.keys([Key.Control, 'f']);
     }
     await expect($('[data-tab="search"][aria-selected="true"]')).toExist();
+    const searchTop = async () =>
+      browser.execute(
+        () => document.querySelector('[data-document-search]')?.getBoundingClientRect().top,
+      );
+    const baselineTop = await searchTop();
     await $('[data-document-search]').setValue('fixture');
     try {
       await expect($('[data-search-count]')).toHaveText(/^[1-9]/);
@@ -777,6 +786,7 @@ describe('PDF reader foundation', () => {
     await expect($('[data-sidebar-panel="annotations"]')).not.toBeDisplayed();
     await expect($('[data-document-search]')).toBeFocused();
 
+    expect(await searchTop()).toBe(baselineTop);
     const firstResult = $('.abyss-reader-search-result-item:first-child [data-search-result]');
     const firstResultId = await firstResult.getAttribute('data-search-result');
     if (firstResultId === null) throw new Error('The first search result has no identity.');
@@ -1016,7 +1026,7 @@ describe('PDF reader foundation', () => {
 
     const invoker = $('[data-control="sidebar"]');
     await invoker.click();
-    await $('[data-action="close-sidebar"]').click();
+    await $('[data-control="sidebar"]').click();
     await expect(invoker).toBeFocused();
   });
 
@@ -1360,6 +1370,64 @@ describe('PDF reader foundation', () => {
     await $('[data-tab="annotations"]').click();
     await $('[data-annotation-search]').setValue('Native FreeText round trip');
     await expect($('.abyss-annotation-card-comment')).toHaveText('Native FreeText round trip');
+  });
+
+  it('groups nearby ink and erases just the touched stroke across PDF reopen', async () => {
+    const workingPath = 'Documents/e2e-ink-group.pdf';
+    const layer = '[data-page-number="1"] .annotationEditorLayer';
+    const pen = '[data-annotation-tool="ink"]';
+    const reopen = async () => {
+      await closeReaderLeaves();
+      await openPdf(workingPath);
+      await waitForFirstPage();
+      await browser.waitUntil(
+        async () =>
+          browser.execute(() => document.querySelector('.inkAnnotation polyline') !== null),
+        { timeout: 10000 },
+      );
+      return browser.execute(() =>
+        Array.from(
+          document.querySelectorAll('.inkAnnotation'),
+          (item) => item.querySelectorAll('polyline[points]:not([points=""])').length,
+        ).sort((a, b) => a - b),
+      );
+    };
+    await resetWorkingPdf('Documents/text-12-pages.pdf', workingPath);
+    await openPdf(workingPath);
+    await waitForFirstPage();
+    const baseline = await captureAnnotationSaveBaseline();
+    await $(pen).click();
+    await $(`${layer}.inkEditing`).waitForDisplayed();
+    for (const offset of [0, 42, 255]) await drawInk(layer, offset);
+    await $(pen).click();
+    await waitForAnnotationSave(baseline);
+    expect(await reopen()).toEqual([1, 2]);
+    const beforeErase = await captureAnnotationSaveBaseline();
+    await $(pen).click({ button: 'right' });
+    await $('//*[contains(@class,"menu-item-title") and normalize-space(.)="Eraser"]').click();
+    await expect($(pen)).toHaveAttribute('aria-label', 'Eraser');
+    await browser.waitUntil(
+      async () =>
+        browser.execute(
+          (selector) => document.querySelectorAll(`${selector}.inkEditing .inkEditor`).length === 2,
+          layer,
+        ),
+      { timeout: 5000, timeoutMsg: 'Expected two editable ink groups.' },
+    );
+    const point = await browser.execute((selector) => {
+      const bounds = document.querySelector(selector)?.getBoundingClientRect();
+      if (bounds === undefined) throw new Error('Missing layer');
+      return { x: Math.round(bounds.left + bounds.width * 0.3), y: Math.round(bounds.top + 30) };
+    }, layer);
+    await browser
+      .action('pointer')
+      .move({ origin: 'viewport', ...point })
+      .down()
+      .up()
+      .perform();
+    await $(pen).click();
+    await waitForAnnotationSave(beforeErase);
+    expect(await reopen()).toEqual([1, 1]);
   });
 
   it('creates, saves, and reopens a native Ink annotation', async () => {

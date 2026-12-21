@@ -121,6 +121,8 @@ export class AnnotationsPanel {
   private readonly cardRows = new Map<string, HTMLElement>();
   private readonly cardAnnotations = new WeakMap<HTMLButtonElement, DocumentAnnotation>();
   private readonly writableRows = new Map<string, boolean>();
+  private readonly gapSpacer: HTMLElement;
+  private editingId: string | null = null;
   private readonly topSpacer: HTMLElement;
   private readonly bottomSpacer: HTMLElement;
   private rowIds = new WeakMap<DocumentAnnotation, string>();
@@ -146,7 +148,7 @@ export class AnnotationsPanel {
     const target = event.target;
     if (!(target instanceof ownerWindow(this.root).Element)) return;
     const row = target.closest<HTMLElement>('.abyss-annotation-card-row');
-    if (!this.root.contains(target)) {
+    if (!this.root.contains(target) || target.closest('[data-docked]') !== null) {
       this.focusedTarget = null;
       this.lastFocusedVisualAnchor = null;
       return;
@@ -188,6 +190,7 @@ export class AnnotationsPanel {
     this.list = owner.createDiv();
     this.list.className = 'abyss-annotations-list';
     this.list.setAttribute('role', 'list');
+    this.gapSpacer = createVirtualSpacer(owner, 'gap');
     [this.topSpacer, this.bottomSpacer] = createVirtualSpacers(owner);
     this.scrollHost = createScrollHost(owner, this.status, this.list);
     this.footer = owner.createDiv();
@@ -415,6 +418,10 @@ export class AnnotationsPanel {
     return true;
   }
 
+  restoreInlineFocus(): void {
+    if (!this.focusSelectedAnnotation() && !this.focusRovingAnnotation()) this.query.focus();
+  }
+
   focusRovingAnnotation(): boolean {
     if (this.rovingRowId === null) return false;
     const card = this.cardButtons.get(this.rovingRowId);
@@ -425,7 +432,9 @@ export class AnnotationsPanel {
 
   resolveActivation(rowId: string): ResolvedAnnotationPanelActivation | null {
     const annotation = this.filtered.find((candidate) => this.rowId(candidate) === rowId);
-    if (annotation === undefined || !this.selectRow(rowId, false)) return null;
+    if (annotation === undefined) return null;
+    if (this.cardVisible(rowId)) this.selectAnnotationState(annotation);
+    else if (!this.selectRow(rowId, false)) return null;
     const card = this.cardButtons.get(rowId);
     if (card === undefined || !this.list.contains(card)) return null;
     const position = cardPosition(card);
@@ -437,6 +446,12 @@ export class AnnotationsPanel {
       nativeId: this.nativeIds.get(annotation) ?? annotationId(annotation),
       rowId,
     };
+  }
+
+  private cardVisible(rowId: string): boolean {
+    const rect = this.cardButtons.get(rowId)?.getBoundingClientRect();
+    const host = this.scrollHost.getBoundingClientRect();
+    return rect !== undefined && rect.bottom > host.top && rect.top < host.bottom;
   }
 
   private selectRow(rowId: string, focus: boolean): boolean {
@@ -463,12 +478,19 @@ export class AnnotationsPanel {
         : `The linked annotation in ${path} could not be found.`;
   }
 
+  setInlineEditor(id?: string): void {
+    if (this.destroyed || this.editingId === (id ?? null)) return;
+    this.editingId = id ?? null;
+    this.applyFilter();
+  }
+
   private applyFilter(invalidateMeasurements = false): void {
     const startedAt = ownerWindow(this.root).performance.now();
     if (invalidateMeasurements) this.clearMeasurements();
     const query = normalize(this.filter.query.trim());
     const colors = new Set(Array.from(this.filter.colors, normalize));
     this.filtered = this.annotations.filter((annotation) => {
+      if (this.editingId !== null && this.rowId(annotation) === this.editingId) return true;
       if (colors.size > 0 && !colors.has(normalize(annotation.color ?? ''))) return false;
       if (query.length === 0) return true;
       return normalize(
@@ -579,23 +601,49 @@ export class AnnotationsPanel {
     return chip;
   }
 
+  // Keep the live textarea mounted across scroll and reprojection, within the card budget.
+  private mountedIndices(): number[] {
+    const indices = this.filtered
+      .slice(this.windowStart, this.windowStart + MAX_CARDS)
+      .map((_, i) => this.windowStart + i);
+    if (this.editingId === null) return indices;
+    const index = this.filtered.findIndex((item) => this.rowId(item) === this.editingId);
+    if (index < 0 || indices.includes(index)) return indices;
+    if (indices.length === MAX_CARDS) {
+      if (this.windowStart + MAX_CARDS === this.filtered.length) indices.shift();
+      else indices.pop();
+    }
+    if (index < this.windowStart) indices.unshift(index);
+    else indices.push(index);
+    return indices;
+  }
+
   private render(): void {
     const focusedTarget = this.activeFocusTarget();
-    this.ensureRovingRow();
-    const visible = this.filtered.slice(this.windowStart, this.windowStart + MAX_CARDS);
-    const visibleRowIds = new Set(visible.map((annotation) => this.rowId(annotation)));
-    this.pruneCardCache(visibleRowIds);
+    const indices = this.mountedIndices();
+    this.ensureRovingRow(indices);
     const desired: HTMLElement[] = [];
-    if (visible.length > 0) {
-      setStyleIfChanged(this.topSpacer, 'height', `${this.offsetAt(this.windowStart)}px`);
-      desired.push(this.topSpacer);
+    const visibleRowIds = new Set<string>();
+    let cursor = 0;
+    for (const index of indices) {
+      const item = this.filtered[index];
+      if (item === undefined) continue;
+      visibleRowIds.add(this.rowId(item));
+      if (cursor === 0 || index > cursor) {
+        const spacer = cursor === 0 ? this.topSpacer : this.gapSpacer;
+        setStyleIfChanged(spacer, 'height', `${this.offsetAt(index) - this.offsetAt(cursor)}px`);
+        desired.push(spacer);
+      }
+      desired.push(this.card(item, index));
+      cursor = index + 1;
     }
-    for (const [offset, annotation] of visible.entries())
-      desired.push(this.card(annotation, this.windowStart + offset));
-    const end = this.windowStart + visible.length;
-    const remainingHeight = this.offsetAt(this.filtered.length) - this.offsetAt(end);
-    if (visible.length > 0) {
-      setStyleIfChanged(this.bottomSpacer, 'height', `${remainingHeight}px`);
+    this.pruneCardCache(visibleRowIds);
+    if (cursor > 0) {
+      setStyleIfChanged(
+        this.bottomSpacer,
+        'height',
+        `${this.offsetAt(this.filtered.length) - this.offsetAt(cursor)}px`,
+      );
       desired.push(this.bottomSpacer);
     }
     this.reconcileList(desired);
@@ -722,7 +770,11 @@ export class AnnotationsPanel {
     index: number,
     rowId: string,
   ): void {
-    const contentChanged = !sameCardContent(this.cardAnnotations.get(button), annotation);
+    setAttributeIfChanged(button, 'draggable', String(isTransferableAnnotation(annotation)));
+    const editable = this.allowed(annotation, rowId, 'comment');
+    const contentChanged =
+      button.hasAttribute('data-comment-editable') !== editable ||
+      !sameCardContent(this.cardAnnotations.get(button), annotation);
     this.cardAnnotations.set(button, annotation);
     setAttributeIfChanged(button, 'data-annotation-id', annotationId(annotation));
     setAttributeIfChanged(button, 'data-annotation-index', String(index));
@@ -735,9 +787,10 @@ export class AnnotationsPanel {
     setAttributeIfChanged(button, 'tabindex', rowId === this.rovingRowId ? '0' : '-1');
     setAttributeIfChanged(button, 'aria-current', rowId === this.selectedRowId ? 'true' : null);
     if (contentChanged) {
+      button.toggleAttribute('data-comment-editable', editable);
       button.replaceChildren(
         this.cardHeader(annotation),
-        ...[this.cardQuote(annotation), this.cardComment(annotation)].filter(
+        ...[this.cardQuote(annotation), this.cardComment(annotation, editable)].filter(
           (element): element is HTMLElement => element !== null,
         ),
       );
@@ -748,7 +801,7 @@ export class AnnotationsPanel {
     const target = event.target;
     if (
       target instanceof ownerWindow(this.root).Element &&
-      target.closest('[data-annotation-comment]') !== null
+      target.closest('[data-annotation-comment],[data-add-comment]') !== null
     ) {
       this.activateCard(button, cardPosition(button));
       return;
@@ -771,7 +824,7 @@ export class AnnotationsPanel {
     }
     if (event.key === 'F2') {
       event.preventDefault();
-      this.activate(current, cardPosition(button));
+      this.activateCard(button, cardPosition(button));
       return;
     }
     this.onKeyDown(event, Number(button.dataset['annotationIndex'] ?? 0));
@@ -823,13 +876,13 @@ export class AnnotationsPanel {
     return text;
   }
 
-  private cardComment(annotation: DocumentAnnotation): HTMLElement | null {
+  private cardComment(annotation: DocumentAnnotation, editable: boolean): HTMLElement | null {
     const comment = nonEmpty(annotation.comment);
-    if (comment === null) return null;
+    if (comment === null && !editable) return null;
     const note = ownerWindow(this.root).createSpan();
     note.className = 'abyss-annotation-card-text abyss-annotation-card-comment';
-    note.dataset['annotationComment'] = '';
-    note.textContent = comment;
+    note.dataset[comment === null ? 'addComment' : 'annotationComment'] = '';
+    note.textContent = comment ?? 'Add comment…';
     return note;
   }
 
@@ -838,6 +891,11 @@ export class AnnotationsPanel {
     row.className = 'abyss-annotation-card-row';
     row.setAttribute('role', 'listitem');
     row.addEventListener('dragstart', (event) => {
+      if (
+        event.target instanceof ownerWindow(this.root).Element &&
+        event.target.closest('[data-docked]') !== null
+      )
+        return;
       const annotation = this.annotationForRow(row);
       if (
         annotation === null ||
@@ -866,7 +924,6 @@ export class AnnotationsPanel {
     setAttributeIfChanged(row, 'aria-posinset', String(index + 1));
     setAttributeIfChanged(row, 'aria-setsize', String(this.filtered.length));
     row.classList.toggle('is-selected', rowId === this.selectedRowId);
-    setAttributeIfChanged(row, 'draggable', String(isTransferableAnnotation(annotation)));
   }
 
   private updateCardEditButton(
@@ -1021,7 +1078,7 @@ export class AnnotationsPanel {
     if (event.key === 'End') target = this.filtered.length - 1;
     if (target === null) return;
     event.preventDefault();
-    if (target < this.windowStart || target >= this.windowStart + MAX_CARDS) {
+    if (!this.mountedIndices().includes(target)) {
       this.scrollHost.scrollTop = this.scrollTopForIndex(target);
       this.windowStart = clampWindowStart(target - SCROLL_OVERSCAN, this.filtered.length);
     }
@@ -1034,8 +1091,8 @@ export class AnnotationsPanel {
       ?.focus();
   }
 
-  private ensureRovingRow(): void {
-    const mounted = this.filtered.slice(this.windowStart, this.windowStart + MAX_CARDS);
+  private ensureRovingRow(indices: number[]): void {
+    const mounted = indices.flatMap((index) => this.filtered[index] ?? []);
     const mountedIds = new Set(mounted.map((annotation) => this.rowId(annotation)));
     const active = ownerWindow(this.root).document.activeElement;
     const focusedRowId =
@@ -1075,7 +1132,12 @@ export class AnnotationsPanel {
     const rowId = button.dataset['annotationRowId'];
     if (rowId !== undefined) this.setRovingRow(rowId);
     const annotation = this.cardAnnotations.get(button);
-    if (annotation !== undefined) this.activate(annotation, position);
+    if (annotation !== undefined)
+      this.activate(
+        annotation,
+        position,
+        button.hasAttribute('data-comment-editable') ? 'comment' : undefined,
+      );
   }
 
   private navigateCard(button: HTMLButtonElement): void {
@@ -1099,6 +1161,7 @@ export class AnnotationsPanel {
     clientPosition?: { readonly x: number; readonly y: number },
     action?: AnnotationCardAction,
   ): void {
+    if (this.options.beforeSelect?.() === false) return;
     this.selectAnnotationState(annotation);
     const target = this.activationFor(annotation, clientPosition);
     if (this.options.onActivate !== undefined)
@@ -1351,6 +1414,7 @@ export class AnnotationsPanel {
   private activeFocusTarget(): AnnotationFocusTarget | null {
     const activeElement = ownerWindow(this.root).document.activeElement;
     if (activeElement instanceof ownerWindow(this.root).Element) {
+      if (activeElement.closest('[data-docked]') !== null) return null;
       const row = activeElement.closest<HTMLElement>('.abyss-annotation-card-row');
       const rowId = row?.dataset['annotationRowId'];
       if (rowId !== undefined) {
@@ -1607,7 +1671,10 @@ function createVirtualSpacers(owner: ReaderOwnerWindow): readonly [HTMLElement, 
   return [createVirtualSpacer(owner, 'top'), createVirtualSpacer(owner, 'bottom')];
 }
 
-function createVirtualSpacer(owner: ReaderOwnerWindow, edge: 'top' | 'bottom'): HTMLElement {
+function createVirtualSpacer(
+  owner: ReaderOwnerWindow,
+  edge: 'top' | 'bottom' | 'gap',
+): HTMLElement {
   const spacer = owner.createDiv();
   spacer.className = 'abyss-annotation-virtual-spacer';
   spacer.dataset['virtualSpacer'] = edge;

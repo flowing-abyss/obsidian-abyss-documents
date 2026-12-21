@@ -1028,6 +1028,30 @@ describe('PdfDocumentViewport', () => {
     }).toEqual({ removed: [], snapshotCount: 1 });
   });
 
+  it('marks beneath a heading split across PDF spans without drawing at the destination top', async () => {
+    const { host, viewport, runtime } = await mountedViewport(1);
+    const page = host.querySelector<HTMLElement>('[data-page-number="1"]');
+    if (page === null) throw new Error('Missing page');
+    const layer = page.createDiv({ cls: 'textLayer' });
+    viewport.indicateLocation(
+      { pageIndex: 0, y: 680, coordinateSpace: 'pdf-points-bottom-left' },
+      { label: '2.  Getting started' },
+    );
+    const marker = page.querySelector<HTMLElement>('.abyss-pdf-arrival');
+    expect(marker?.hidden).toBe(true);
+    const a = layer.createSpan({ text: '2.' });
+    const b = layer.createSpan({ text: 'Getting' });
+    const c = layer.createSpan({ text: 'started' });
+    vi.spyOn(a, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 81, 12, 21));
+    vi.spyOn(b, 'getBoundingClientRect').mockReturnValue(new DOMRect(46, 81, 68, 21));
+    vi.spyOn(c, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 106, 65, 21));
+    runtime.state.eventBus?.dispatch('textlayerrendered', { pageNumber: 1 });
+    expect(marker?.hidden).toBe(false);
+    expect(marker?.style.top).toBe('129px');
+    expect(marker?.style.width).toBe('65px');
+    await viewport.destroy();
+  });
+
   it('indicates an outline heading, replaces it on navigation, and clears on destroy', async () => {
     const { host, viewport, runtime } = await mountedViewport(1);
     const page = host.querySelector<HTMLElement>('[data-page-number="1"]');
@@ -1671,28 +1695,32 @@ describe('PdfDocumentViewport', () => {
     });
   });
 
-  it('clears synchronized annotation selection from an empty document click', async () => {
-    const fixture = await mountedViewport(3);
-    const interaction = fixture.viewport.annotationInteraction;
-    if (interaction === null) throw new Error('Expected mounted annotation interaction.');
-    vi.spyOn(interaction, 'selectAnnotation').mockReturnValue(true);
-    const events: ViewportEvent[] = [];
-    fixture.viewport.onEvent((event) => events.push(event));
-    const root = fixture.host.querySelector<HTMLElement>('.pdfViewerContainer');
-    if (root === null) throw new Error('Expected PDF root.');
-    const layer = root.createDiv({ cls: 'annotationLayer' });
-    const annotation = layer.createDiv({ cls: 'highlightAnnotation' });
-    annotation.dataset['annotationId'] = 'clear-native';
+  it.each(['click', 'pointerdown'])(
+    'clears synchronized annotation selection from an empty document %s',
+    async (gesture) => {
+      const fixture = await mountedViewport(3);
+      const interaction = fixture.viewport.annotationInteraction;
+      if (interaction === null) throw new Error('Expected mounted annotation interaction.');
+      vi.spyOn(interaction, 'selectAnnotation').mockReturnValue(true);
+      const events: ViewportEvent[] = [];
+      fixture.viewport.onEvent((event) => events.push(event));
+      const root = fixture.host.querySelector<HTMLElement>('.pdfViewerContainer');
+      if (root === null) throw new Error('Expected PDF root.');
+      const layer = root.createDiv({ cls: 'annotationLayer' });
+      const annotation = layer.createDiv({ cls: 'highlightAnnotation' });
+      annotation.dataset['annotationId'] = 'clear-native';
 
-    annotation.click();
-    root.click();
+      annotation.click();
+      if (gesture === 'click') root.click();
+      else root.dispatchEvent(new PointerEvent('pointerdown', { button: 0, bubbles: true }));
 
-    expect(annotation.dataset['abyssAnnotationSelected']).toBeUndefined();
-    expect(events.filter((event) => event.type === 'annotation-select')).toEqual([
-      { type: 'annotation-select', nativeId: 'clear-native' },
-      { type: 'annotation-select', nativeId: null },
-    ]);
-  });
+      expect(annotation.dataset['abyssAnnotationSelected']).toBeUndefined();
+      expect(events.filter((event) => event.type === 'annotation-select')).toEqual([
+        { type: 'annotation-select', nativeId: 'clear-native' },
+        { type: 'annotation-select', nativeId: null },
+      ]);
+    },
+  );
 
   it('cancels pending contextual activation on an empty click even without a DOM selection marker', async () => {
     const fixture = await mountedViewport(3);

@@ -1753,7 +1753,7 @@ function annotationFromViewport(snapshot: ViewportAnnotationSnapshot): DocumentA
       kind: 'fixed-page',
       pageIndex: snapshot.pageIndex,
       coordinateSpace: 'page-points-top-left',
-      geometry: annotationGeometry(snapshot.rects),
+      geometry: snapshot.ink ?? annotationGeometry(snapshot.rects),
     },
     color: snapshot.color ?? null,
     selectedText: snapshot.selectedText ?? null,

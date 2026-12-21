@@ -198,6 +198,7 @@ interface AnnotationSelectionProjectionViewport extends DocumentViewport {
 }
 
 interface AnnotationToolRequest {
+  readonly erase: boolean;
   readonly color: string | null;
   readonly editor: AnnotationEditor;
   readonly previous: AnnotationTool;
@@ -810,7 +811,8 @@ export class ReaderController {
         if (this.viewport !== viewport || this.shell !== shell) return;
         const tool = annotationToolForMode(mode);
         this.currentAnnotationTool = tool;
-        shell.annotationToolbar?.setTool(tool);
+        if (tool !== 'ink') viewport.annotationEditor?.setInkEraser?.(false);
+        shell.annotationToolbar?.setTool(tool, viewport.annotationEditor?.erasingInk);
       },
       onToolColorChange: (tool, color) => {
         if (this.viewport !== viewport || this.shell !== shell) return;
@@ -1850,7 +1852,11 @@ export class ReaderController {
   private handleAnnotationToolbarIntent(intent: AnnotationToolbarIntent): void {
     switch (intent.type) {
       case 'set-annotation-tool':
-        this.setAnnotationTool(intent.tool, 'color' in intent ? intent.color : undefined);
+        this.setAnnotationTool(
+          intent.tool,
+          'color' in intent ? intent.color : undefined,
+          'erase' in intent,
+        );
         return;
       case 'set-annotation-color':
         this.setAnnotationColor(intent.tool, intent.color);
@@ -1873,7 +1879,11 @@ export class ReaderController {
     const palette = this.annotationPalette();
     this.currentAnnotationTool = 'select';
     this.annotationToolColors = annotationToolColorDefaults(palette[0]?.color ?? '#ffd400');
-    shell.configureAnnotationToolbar(palette, annotationReadOnlyReason(session, annotationEditor));
+    shell.configureAnnotationToolbar(
+      palette,
+      annotationReadOnlyReason(session, annotationEditor),
+      annotationEditor?.setInkEraser !== undefined,
+    );
   }
 
   private annotationPalette(): PluginSettings['annotations']['palette'] {
@@ -1907,10 +1917,11 @@ export class ReaderController {
     const toolbar = shell.configureAnnotationToolbar(
       palette,
       annotationReadOnlyReason(session, editor),
+      editor?.setInkEraser !== undefined,
     );
     for (const tool of writableAnnotationTools())
       toolbar.setColor(tool, this.annotationToolColors[tool]);
-    toolbar.setTool(this.currentAnnotationTool);
+    toolbar.setTool(this.currentAnnotationTool, editor?.erasingInk);
     const interactionController = this.annotationInteractionController;
     if (interactionController !== null) {
       interactionController.updatePalette(palette);
@@ -1919,9 +1930,10 @@ export class ReaderController {
     }
   }
 
-  private setAnnotationTool(tool: AnnotationTool, requestedColor?: string): void {
+  private setAnnotationTool(tool: AnnotationTool, requestedColor?: string, erase = false): void {
     const color = this.annotationToolRequestColor(tool, requestedColor);
     if (this.annotationInteractionController?.requestTool(tool, color ?? undefined) === true) {
+      this.annotationToolRequestRevision += 1;
       this.currentAnnotationTool = tool;
       return;
     }
@@ -1931,13 +1943,20 @@ export class ReaderController {
     if (editor === null || shell === null || viewport === null) return;
     const previous = this.currentAnnotationTool;
     const revision = ++this.annotationToolRequestRevision;
-    this.commitAnnotationTool({ color, editor, previous, revision, shell, tool, viewport }).catch(
-      (cause: unknown) => {
-        console.error('[abyss-documents] Unexpected annotation tool transaction failure', {
-          cause,
-        });
-      },
-    );
+    this.commitAnnotationTool({
+      color,
+      editor,
+      previous,
+      revision,
+      shell,
+      tool,
+      viewport,
+      erase,
+    }).catch((cause: unknown) => {
+      console.error('[abyss-documents] Unexpected annotation tool transaction failure', {
+        cause,
+      });
+    });
   }
 
   private annotationToolRequestColor(tool: AnnotationTool, requestedColor?: string): string | null {
@@ -1965,6 +1984,10 @@ export class ReaderController {
       editor.setParameter(annotationColorParameter(tool), color).then(
         () => {
           if (annotationEditorOf(this.viewport) !== editor) return;
+          if (tool === 'ink' && editor.erasingInk === true) {
+            editor.setInkEraser?.(false);
+            toolbar.setTool(tool);
+          }
           this.annotationToolColors[tool] = color;
           toolbar.setColor(tool, color);
           this.lastAnnotationFailureKey = null;
@@ -1993,11 +2016,12 @@ export class ReaderController {
   private async finishAnnotationTool(request: AnnotationToolRequest): Promise<void> {
     const { color, editor, revision, shell, tool, viewport } = request;
     if (!this.isCurrentAnnotationRequest(viewport, revision)) return;
-    if (tool !== 'select' && color !== null)
+    if (!request.erase && tool !== 'select' && color !== null)
       await editor.setParameter(annotationColorParameter(tool), color);
     if (!this.isCurrentAnnotationRequest(viewport, revision)) return;
     this.currentAnnotationTool = tool;
-    shell.annotationToolbar?.setTool(tool);
+    editor.setInkEraser?.(request.erase);
+    shell.annotationToolbar?.setTool(tool, request.erase);
     this.lastAnnotationFailureKey = null;
   }
 
@@ -2010,7 +2034,7 @@ export class ReaderController {
     if (isAbortFailure(cause) || !this.isCurrentAnnotationRequest(viewport, revision)) return;
     if (nativeModeChanged) await this.rollbackAnnotationTool(editor, previous);
     if (!this.isCurrentAnnotationRequest(viewport, revision)) return;
-    shell.annotationToolbar?.setTool(previous);
+    shell.annotationToolbar?.setTool(previous, editor.erasingInk);
     this.reportAnnotationFailure('change annotation tool', cause, { tool });
   }
 
@@ -2119,7 +2143,9 @@ export class ReaderController {
     const callbacks: ReaderSidebarCallbacks = {
       annotationReadOnly: !shell.features.writable,
       ...annotationColorLabels(this.annotationPalette()),
-      onClose: () => undefined,
+      onClose: () => {
+        this.cancelAnnotationActivation();
+      },
       onAnnotationNavigate: (location) => {
         this.navigateToLocation(location);
       },
@@ -2137,10 +2163,12 @@ export class ReaderController {
         );
       },
       onAnnotationActivate: (activation) => {
+        this.selectedAnnotationNativeId = activation.nativeId;
         this.activateAnnotation(viewport, activation);
       },
       ...this.annotationTransferCallbacks(session),
       onTabChange: (nextTab) => {
+        if (nextTab !== 'annotations') this.cancelAnnotationActivation();
         if (nextTab === 'outline' && this.session === session && this.shell === shell)
           this.loadOutline(session, shell);
         if (nextTab === 'annotations' && this.session === session && this.shell === shell)
@@ -2558,7 +2586,10 @@ export class ReaderController {
     options: NavigationOptions,
   ): void {
     const arrive = (): void => {
-      this.viewport?.indicateLocation?.(activation.location, { annotationId: activation.nativeId });
+      if (options.retainAnnotationActivation !== true)
+        this.viewport?.indicateLocation?.(activation.location, {
+          annotationId: activation.nativeId,
+        });
       options.onArrive?.();
     };
     const host = this.shell?.documentHost;
@@ -2848,8 +2879,12 @@ export class ReaderController {
   }
 
   private handleAnnotationSelection(shell: ReaderShell, nativeId: string | null): void {
+    if (nativeId === null) {
+      this.cancelPendingAnnotationSelectionRetry();
+      this.cancelAnnotationActivation();
+    }
     this.selectedAnnotationNativeId = nativeId;
-    shell.closeAnnotationEditor();
+    shell.closeAnnotationEditor(nativeId === null ? 'click-away' : 'external');
     this.applyAnnotationSelection(shell);
   }
 

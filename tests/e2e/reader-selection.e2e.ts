@@ -345,12 +345,13 @@ async function dragFixtureTextWhileInspectingPalette(
     readonly endRatio?: number;
     readonly modifierKeys?: readonly string[];
     readonly startRatio?: number;
+    readonly marginStart?: boolean;
   } = {},
 ): Promise<void> {
   const { endRatio = 0.8, modifierKeys = [], startRatio = 0.2 } = options;
   await waitForNativeHighlightReadiness();
   const points = await browser.execute(
-    async (start, end) => {
+    async (start, end, marginStart) => {
       const spans = Array.from(
         document.querySelectorAll<HTMLElement>('[data-page-number="1"] .textLayer span'),
       );
@@ -387,13 +388,14 @@ async function dragFixtureTextWhileInspectingPalette(
           y: Math.round(bounds.top + bounds.height / 2),
         },
         start: {
-          x: Math.round(visibleLeft + visibleWidth * start),
+          x: Math.round(marginStart ? bounds.left - 9 : visibleLeft + visibleWidth * start),
           y: Math.round(bounds.top + bounds.height / 2),
         },
       };
     },
     startRatio,
     endRatio,
+    options.marginStart ?? false,
   );
   try {
     if (modifierKeys.length > 0)
@@ -1669,7 +1671,9 @@ async function assertPersistedActivationTrace(sidebar: boolean): Promise<void> {
       pageConnected: current.page.isConnected,
       pageDisconnects: current.pageDisconnects,
       pageRemounts: current.pageRemounts,
-      docked: current.popover.matches('[data-sidebar-panel="annotations"] > [data-docked]'),
+      docked: current.popover.matches(
+        '[data-sidebar-panel="annotations"] .abyss-annotation-card-row > [data-docked]',
+      ),
       popoverConnected: current.popover.isConnected,
       popoverDisconnects: current.popoverDisconnects,
       popoverRemounts: current.popoverRemounts,
@@ -2789,6 +2793,41 @@ describe('reader selection-first annotations', () => {
     await $(selectionEditorSelector).waitForDisplayed({ timeout: 5_000 });
     await expect($('[data-abyss-annotation-selected]')).not.toExist();
     await expect($('.abyss-annotation-card[aria-current="true"]')).not.toExist();
+  });
+
+  it('selects from the margin, overlaps with Shift and edits the comment in the same card', async () => {
+    await dragFixtureTextWhileInspectingPalette({ marginStart: true, endRatio: 0.66 });
+    const editor = `${selectionEditorSelector} [data-editor-color="#ffd400"]`;
+    await $(editor).waitForDisplayed({ timeout: 5000 });
+    await $(editor).click();
+    await $('.highlightEditor').waitForExist();
+    await browser.keys(Key.Escape);
+    await dragFixtureTextWhileInspectingPalette({
+      startRatio: 0.24,
+      endRatio: 0.86,
+      modifierKeys: [Key.Shift],
+    });
+    await $(editor).waitForDisplayed({ timeout: 5000 });
+    await $(editor).click();
+    await browser.waitUntil(
+      async () => browser.execute(() => document.querySelectorAll('.highlightEditor').length === 2),
+      { timeout: 10000, timeoutMsg: 'Shift did not create an overlapping highlight.' },
+    );
+    await browser.keys(Key.Escape);
+    await $('[data-control="sidebar"]').click();
+    await $('[data-tab="annotations"]').click();
+    const card = '.abyss-annotation-card-row[aria-posinset="1"]';
+    const comment = `${card} [data-docked] [aria-label="Comment"]`;
+    await $(`${card} [data-add-comment]`).waitForDisplayed();
+    await $(`${card} [data-add-comment]`).click();
+    await expect($(comment)).toBeFocused();
+    await inputValue(comment, 'Inline note');
+    await browser.keys(Key.Escape);
+    await expect($(`${card} [data-annotation-comment]`)).toHaveText('Inline note');
+    await $(`${card} [data-annotation-comment]`).click();
+    await expect($(comment)).toBeFocused();
+    await expect($(comment)).toHaveValue('Inline note');
+    await browser.keys(Key.Escape);
   });
 
   it('waits for a genuine primary text drag to end before showing selection actions', async () => {

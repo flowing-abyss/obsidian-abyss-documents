@@ -7,12 +7,21 @@ export class PdfAnnotationPaint {
   private cancelTimeout: (() => void) | null = null;
 
   begin(root: HTMLElement, entering: boolean): void {
-    this.clear();
+    // A rapid re-entry can precede the passive repaint. Its canvas still lacks
+    // the detached drawings, so retain those until the new editors are ready.
+    if (entering && !this.entering) this.cancelTimeout?.();
+    else this.clear();
     const owner = root.ownerDocument.defaultView;
-    if (owner === null) return;
+    if (owner === null) {
+      this.clear();
+      return;
+    }
     this.entering = entering;
     const viewport = root.getBoundingClientRect();
-    if (viewport.height <= 0 || viewport.width <= 0) return;
+    if (viewport.height <= 0 || viewport.width <= 0) {
+      this.clear();
+      return;
+    }
     for (const canvas of Array.from(
       root.querySelectorAll<HTMLCanvasElement>('.canvasWrapper > canvas:not(.detailView)'),
     )) {
@@ -36,10 +45,13 @@ export class PdfAnnotationPaint {
     const page = canvas.closest<HTMLElement>('[data-page-number]');
     const wrapper = canvas.parentElement;
     if (page === null || wrapper === null) return;
+    if (this.pages.has(Number(page.dataset['pageNumber']))) return;
+    if (page.querySelector('.highlightAnnotation, .inkAnnotation, .freeTextAnnotation') === null)
+      return;
     const bounds = canvas.getBoundingClientRect();
     if (!intersects(bounds, viewport)) return;
     const release = this.entering
-      ? retainCanvas(page, canvas, bounds, viewport)
+      ? retainCanvas(canvas, bounds, viewport)
       : retainDrawings(wrapper, Observer);
     if (release !== null) this.pages.set(Number(page.dataset['pageNumber']), release);
   }
@@ -73,18 +85,11 @@ function intersects(bounds: DOMRect, viewport: DOMRect): boolean {
 }
 
 function retainCanvas(
-  page: HTMLElement,
   canvas: HTMLCanvasElement,
   bounds: DOMRect,
   viewport: DOMRect,
 ): (() => void) | null {
-  if (
-    page.querySelector('.highlightAnnotation, .inkAnnotation, .freeTextAnnotation') === null ||
-    canvas.width === 0 ||
-    canvas.height === 0 ||
-    bounds.width <= 0 ||
-    bounds.height <= 0
-  )
+  if (canvas.width === 0 || canvas.height === 0 || bounds.width <= 0 || bounds.height <= 0)
     return null;
   const left = Math.max(0, viewport.left - bounds.left);
   const top = Math.max(0, viewport.top - bounds.top);

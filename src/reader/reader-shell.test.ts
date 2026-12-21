@@ -34,7 +34,7 @@ function annotation(id: string): DocumentAnnotation {
     comment: '',
     tags: [],
     links: [],
-    capabilities: {} as DocumentAnnotation['capabilities'],
+    capabilities: { comment: { available: true } } as DocumentAnnotation['capabilities'],
   };
 }
 
@@ -94,7 +94,11 @@ describe('ReaderShell', () => {
     openFromSidebar(shell, request, 'row-1');
     shell.applySidebarAction('row-1', 'comment');
     const comment = panel?.root.querySelector<HTMLTextAreaElement>('textarea');
-    expect(comment).toBeTruthy();
+    expect(
+      comment?.closest<HTMLElement>('.abyss-annotation-card-row')?.dataset['annotationRowId'],
+    ).toBe('row-1');
+    expect(comment?.closest('[draggable=true]')).toBeNull();
+    panel?.setCurrentPage(2);
     expect(document.activeElement).toBe(comment);
     shell.applySidebarAction('stale', 'delete');
     expect(request.onDelete).not.toHaveBeenCalled();
@@ -185,7 +189,7 @@ describe('ReaderShell', () => {
       comment: 'Edit me',
       tags: [],
       links: [],
-      capabilities: {} as DocumentAnnotation['capabilities'],
+      capabilities: { comment: { available: true } } as DocumentAnnotation['capabilities'],
     };
     const sidebar = shell.openSidebar('annotations', {
       onClose: vi.fn(),
@@ -240,7 +244,7 @@ describe('ReaderShell', () => {
       comment: 'Native read-only details',
       tags: [],
       links: [],
-      capabilities: {} as DocumentAnnotation['capabilities'],
+      capabilities: { comment: { available: true } } as DocumentAnnotation['capabilities'],
     };
     const sidebar = shell.openSidebar('annotations', {
       onClose: vi.fn(),
@@ -289,7 +293,7 @@ describe('ReaderShell', () => {
       comment: 'First details',
       tags: [],
       links: [],
-      capabilities: {} as DocumentAnnotation['capabilities'],
+      capabilities: { comment: { available: true } } as DocumentAnnotation['capabilities'],
     };
     const second: DocumentAnnotation = {
       ...first,
@@ -366,7 +370,7 @@ describe('ReaderShell', () => {
       comment: '',
       tags: [],
       links: [],
-      capabilities: {} as DocumentAnnotation['capabilities'],
+      capabilities: { comment: { available: true } } as DocumentAnnotation['capabilities'],
     };
     const sidebar = shell.openSidebar('annotations', {
       onClose: vi.fn(),
@@ -1167,14 +1171,11 @@ describe('ReaderShell', () => {
     if (toggle === null) throw new Error('Expected the sidebar toggle.');
     toggle.focus();
     toggle.click();
-    const close = shell.sidebar?.root.querySelector<HTMLButtonElement>(
-      '[data-action="close-sidebar"]',
+    expect(shell.sidebar?.root.querySelector('[data-action="close-sidebar"]')).toBeNull();
+    shell.sidebar?.root.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }),
     );
-    if (close === undefined || close === null)
-      throw new Error('Expected the sidebar close button.');
-    close.focus();
-
-    close.click();
+    expect(shell.sidebar?.isOpen).toBe(false);
 
     expect(shell.root.doc.activeElement).toBe(toggle);
     shell.destroy();

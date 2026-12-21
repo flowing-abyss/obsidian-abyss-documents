@@ -7,7 +7,6 @@ import {
   type AnnotationPanelActivation,
   type AnnotationsPanelOptions,
 } from './annotations-panel.js';
-import { createIconButton } from './icon-button.js';
 import { OutlinePanel } from './outline-panel.js';
 import { ownerWindow } from './owner-dom.js';
 import { RovingButtons } from './roving-buttons.js';
@@ -222,15 +221,6 @@ export class ReaderSidebar {
     tabs.setAttribute('aria-label', 'Document sidebar');
     for (const tab of this.tabs) tabs.append(this.tabButton(tab));
     header.append(tabs);
-    const close = createIconButton(header, {
-      label: 'Close document sidebar',
-      icon: 'x',
-      classes: ['abyss-reader-sidebar-close'],
-    });
-    close.dataset['action'] = 'close-sidebar';
-    close.addEventListener('click', () => {
-      this.close();
-    });
     return header;
   }
 

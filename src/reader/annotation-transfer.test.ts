@@ -143,7 +143,7 @@ describe('annotation transfer and deep links', () => {
   it('copies and inserts through public clipboard/workspace editor APIs with one failure boundary', async () => {
     const replaceRange = vi.fn();
     const focus = vi.fn();
-    const writeText = vi.fn(async () => undefined);
+    const writeText = vi.fn<(text: string) => Promise<void>>(async () => undefined);
     const failures: string[] = [];
     const service = new AnnotationTransferService({
       fileManager: { generateMarkdownLink: () => '[[Book.pdf#annotation=12R]]' },
@@ -163,9 +163,18 @@ describe('annotation transfer and deep links', () => {
     expect(writeText).toHaveBeenCalledOnce();
     await service.copyAnnotationLink(annotation('12R'), file());
     service.insertAnnotationIntoActiveMarkdown(annotation('12R'), file());
-    expect(writeText).toHaveBeenCalledWith(
-      '[[Books/Book.pdf#annotation=12R&page=2&fingerprint=highlight%3Arectangle%3A10%2C20%2C30%2C4]]',
+    const copied = writeText.mock.calls[writeText.mock.calls.length - 1]?.[0] ?? '';
+    expect(copied).toMatch(
+      /^\[\[Books\/Book\.pdf#annotation=12R&page=2&fingerprint=~[a-z0-9]+\|Book · p\. 2\]\]$/u,
     );
+    const ref = parseAnnotationHref(copied.slice(copied.indexOf('#'), copied.indexOf('|')));
+    if (ref === null) throw new Error('Expected compact link.');
+    expect(resolveAnnotationHref(ref, [annotation('renumbered')])).toMatchObject({
+      matchedBy: 'geometry',
+    });
+    expect(resolveAnnotationHref(ref, [annotation('other', 1, 14)])).toMatchObject({
+      status: 'unresolved',
+    });
     expect(replaceRange).toHaveBeenCalledWith(expect.stringContaining('![[Book.pdf'), {
       line: 2,
       ch: 4,

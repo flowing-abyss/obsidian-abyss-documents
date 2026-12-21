@@ -813,7 +813,7 @@ describe('PDF reader sidebar', () => {
 
   it('overlays the sidebar from narrow reader width without squeezing the document', async () => {
     await openOutline();
-    await $('[data-action="close-sidebar"]').click();
+    await $('[data-control="sidebar"]').click();
     const auxiliaryLeafIds: string[] = [];
     try {
       for (let index = 0; index < 2; index += 1) {

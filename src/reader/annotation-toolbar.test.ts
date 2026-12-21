@@ -190,6 +190,9 @@ describe('AnnotationToolbar', () => {
         setChecked() {
           return item;
         },
+        setIcon() {
+          return item;
+        },
         setTitle(title: DocumentFragment | string) {
           choice.title = typeof title === 'string' ? title : title.textContent;
           return item;
@@ -202,10 +205,19 @@ describe('AnnotationToolbar', () => {
     const host = document.body.createDiv();
     const onIntent = vi.fn();
     const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+    toolbar.supportsEraser = true;
 
     host
       .querySelector<HTMLButtonElement>('[data-annotation-tool="ink"]')
       ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    choices.find(({ title }) => title === 'Eraser')?.click();
+    expect(onIntent).toHaveBeenLastCalledWith(
+      expect.objectContaining({ tool: 'ink', erase: true }),
+    );
+    toolbar.setTool('ink', true);
+    expect(host.querySelector('[data-annotation-tool="ink"]')?.getAttribute('aria-label')).toBe(
+      'Eraser',
+    );
     choices.find(({ title }) => title === 'Red')?.click();
     expect(onIntent).toHaveBeenLastCalledWith({
       type: 'set-annotation-color',
@@ -214,6 +226,7 @@ describe('AnnotationToolbar', () => {
     });
 
     toolbar.setColor('ink', '#ff6666');
+    toolbar.setTool('select');
     host.querySelector<HTMLButtonElement>('[data-annotation-tool="ink"]')?.click();
     expect(onIntent).toHaveBeenLastCalledWith({
       type: 'set-annotation-tool',

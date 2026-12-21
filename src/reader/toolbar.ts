@@ -363,27 +363,7 @@ export class ReaderToolbar {
     if (this.available.zoom && this.isCompact()) this.addCompactZoomChoices(menu);
     if (this.available.writable && this.isNarrowAnnotationToolbar())
       this.annotations?.addCompactChoices(menu);
-    this.addFitShortcut(menu);
-    if (this.available.writable) this.annotations?.addColorChoice(menu);
-    if (this.available.writable || this.available.zoom) menu.addSeparator();
     this.addReadingChoices(menu);
-  }
-
-  private addFitShortcut(menu: Menu): void {
-    if (this.available.zoom && !this.isCompact()) {
-      menu.addItem((item) =>
-        item
-          .setTitle('Fit options…')
-          .setIcon('scan-line')
-          .onClick(() => {
-            const button = this.zoom.querySelector<HTMLButtonElement>('[data-control="fit"]');
-            if (!this.destroyed && button !== null)
-              this.menus.show(button, (choices) => {
-                this.addFitChoices(choices);
-              });
-          }),
-      );
-    }
   }
 
   private addReadingChoices(menu: Menu): void {

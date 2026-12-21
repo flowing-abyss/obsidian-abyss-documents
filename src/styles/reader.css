@@ -17,13 +17,12 @@
 .abyss-documents .abyss-annotation-paint {
   position: absolute;
   inset: 0;
-  z-index: 1;
+  z-index: auto;
   pointer-events: none;
 }
 
 /* Obsidian also looks up aria-label on ancestors of a hovered element. */
 .abyss-documents .abyss-reader-icon-button,
-.abyss-documents .abyss-reader-sidebar-close,
 .abyss-documents .abyss-reader-search-button,
 .abyss-documents .abyss-annotation-editor-delete {
   --no-tooltip: false;
@@ -214,12 +213,10 @@
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
-  align-self: center;
-  max-height: 50%;
-  flex: 0 1 auto;
+  max-width: none;
+  padding: 0 var(--size-4-2) var(--size-4-2);
   border: 0;
-  border-top: var(--abyss-divider);
-  border-radius: 0;
+  background: transparent;
   box-shadow: none;
 }
 
@@ -399,6 +396,7 @@
 }
 
 .abyss-documents .abyss-reader-sidebar-header {
+  flex: 0 0 auto;
   min-height: var(--input-height);
   justify-content: space-between;
   gap: var(--size-4-1);
@@ -457,7 +455,6 @@
   }
 }
 
-.abyss-documents .abyss-reader-sidebar-close,
 .abyss-documents .abyss-reader-search-button {
   width: var(--input-height);
   min-height: var(--input-height);
@@ -478,6 +475,7 @@
 }
 
 .abyss-documents .abyss-reader-sidebar-panels {
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -634,7 +632,7 @@
 }
 
 .abyss-documents .abyss-reader-search-count {
-  min-height: var(--line-height-normal);
+  min-height: calc(1em * var(--line-height-normal));
   flex: 0 0 auto;
   padding-inline: var(--size-4-2);
   color: var(--text-muted);
@@ -654,6 +652,7 @@
 }
 
 .abyss-documents .abyss-reader-search-result-item {
+  flex: none;
   min-width: 0;
   margin: 0;
   padding: 0;
@@ -780,6 +779,7 @@
 }
 
 .abyss-documents .abyss-annotations-scroll-host {
+  position: relative;
   min-height: 0;
   flex: 1 1 0;
   overflow: hidden auto;
@@ -971,6 +971,32 @@
   -webkit-line-clamp: 3;
 }
 
+.abyss-documents [data-docked] > .abyss-annotation-editor-metadata {
+  grid-row: 1;
+}
+
+.abyss-documents
+  [data-docked]
+  > :is(.abyss-annotation-editor-palette, .abyss-annotation-editor-actions) {
+  grid-row: 2;
+}
+
+.abyss-documents .abyss-annotation-card-row[data-editing] .abyss-annotation-card-comment {
+  display: none;
+}
+
+.abyss-documents .abyss-annotation-card [data-add-comment] {
+  color: var(--text-muted);
+  font-size: var(--abyss-caption);
+}
+
+.abyss-documents
+  .abyss-annotation-card[data-comment-editable]
+  .abyss-annotation-card-comment:hover {
+  color: var(--text-accent);
+  cursor: text;
+}
+
 .abyss-documents .abyss-reader-search-result {
   display: flex;
   width: 100%;
@@ -996,13 +1022,16 @@
   box-shadow: inset var(--abyss-indicator-x) 0 0 var(--text-accent);
 }
 
+.abyss-documents .abyss-reader-search-input:focus {
+  outline: 2px solid var(--interactive-accent);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
 .abyss-documents .abyss-reader-toolbar-page-field:focus,
-.abyss-documents .abyss-reader-search-input:focus,
 .abyss-documents .abyss-reader-toolbar-button:focus-visible,
 .abyss-documents .abyss-reader-toolbar-page-field:focus-visible,
 .abyss-documents .abyss-reader-sidebar-tab:focus-visible,
-.abyss-documents .abyss-reader-sidebar-close:focus-visible,
-.abyss-documents .abyss-reader-search-input:focus-visible,
 .abyss-documents .abyss-reader-search-result:focus-visible {
   outline: 2px solid var(--text-accent);
   outline-offset: -2px;
@@ -1041,12 +1070,12 @@
   .abyss-documents :is(.textLayer, .xfaLayer) .highlight.selected,
   .abyss-documents .abyss-reader-search-preview [data-search-match] {
     border-radius: 2px;
-    background-color: var(--highlight-background, rgb(255 255 0 / 40%));
+    background-color: var(--text-highlight-bg, var(--text-selection));
   }
 
   .abyss-documents :is(.textLayer, .xfaLayer) .highlight.selected,
   .abyss-documents .abyss-reader-search-result[aria-current='true'] [data-search-match] {
-    box-shadow: 0 0 0 3px var(--text-accent);
+    box-shadow: inset 0 -2px 0 var(--text-accent);
   }
 }
 /* stylelint-enable selector-class-pattern */
@@ -1104,6 +1133,18 @@
 .abyss-documents .textLayer .editToolbar {
   /* stylelint-disable-next-line declaration-no-important -- Override PDF.js inline toolbar visibility while its selection layer remains active. */
   display: none !important;
+}
+
+.abyss-documents [data-inking] .annotationEditorLayer.inkEditing .inkEditor {
+  pointer-events: none;
+}
+
+.abyss-documents [data-erasing-ink] .annotationEditorLayer {
+  touch-action: pinch-zoom;
+}
+
+.abyss-documents [data-erasing-ink] :is(.annotationEditorLayer, .inkEditor) {
+  cursor: crosshair;
 }
 
 .abyss-documents .abyss-pdf-arrival {
@@ -1345,7 +1386,6 @@
   .abyss-documents .abyss-annotation-tool,
   .abyss-documents .abyss-annotation-editor-delete,
   .abyss-documents .abyss-annotation-editor-swatch,
-  .abyss-documents .abyss-reader-sidebar-close,
   .abyss-documents .abyss-reader-search-button {
     width: var(--abyss-touch);
     min-width: var(--abyss-touch);

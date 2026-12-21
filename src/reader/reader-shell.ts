@@ -192,6 +192,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   configureAnnotationToolbar(
     palette: readonly AnnotationPaletteEntry[],
     readOnlyReason: string | null,
+    supportsEraser = false,
   ): AnnotationToolbar {
     this.annotationToolbarValue?.destroy();
     this.annotationToolbarValue = new AnnotationToolbar(
@@ -202,6 +203,7 @@ export class ReaderShell implements AnnotationInteractionHost {
         this.intentHandler(intent);
       },
     );
+    this.annotationToolbarValue.supportsEraser = supportsEraser;
     this.toolbar.attachAnnotations(this.annotationToolbarValue);
     this.applyQuickHighlightState();
     return this.annotationToolbarValue;
@@ -241,20 +243,18 @@ export class ReaderShell implements AnnotationInteractionHost {
     if (opened) {
       this.annotationEditorGeneration = generation;
       this.editorRowId = options.sidebarInvokerRowId;
+      this.sidebarValue?.annotationsPanel?.setInlineEditor(
+        lifecycle.sidebarInvoker?.dataset['annotationRowId'],
+      );
     }
     return opened;
   }
 
   private editorDock(invoker?: HTMLButtonElement): HTMLElement | undefined {
     const sidebar = this.sidebarValue;
-    if (
-      invoker === undefined ||
-      sidebar?.isOpen !== true ||
-      sidebar.activeTab !== 'annotations' ||
-      sidebar.root.hasClass('is-mobile')
-    )
+    if (invoker === undefined || sidebar?.isOpen !== true || sidebar.activeTab !== 'annotations')
       return undefined;
-    return sidebar.annotationsPanel?.root;
+    return invoker.closest<HTMLElement>('.abyss-annotation-card-row') ?? undefined;
   }
 
   applySidebarAction(rowId: string, action: AnnotationCardAction): void {
@@ -334,9 +334,11 @@ export class ReaderShell implements AnnotationInteractionHost {
   ): void {
     if (this.annotationEditorGeneration !== lifecycle.generation) return;
     const panel = this.sidebarValue?.annotationsPanel;
-    if (this.ownsSidebarFocusReturn(lifecycle, reason, focusAtCloseStart, context))
-      panel?.focusSelectedAnnotation();
-    else if (
+    const restore = this.ownsSidebarFocusReturn(lifecycle, reason, focusAtCloseStart, context);
+    panel?.setInlineEditor();
+    if (restore) {
+      panel?.restoreInlineFocus();
+    } else if (
       reason === 'external' &&
       lifecycle.sidebarInvoker !== undefined &&
       !lifecycle.sidebarInvoker.isConnected

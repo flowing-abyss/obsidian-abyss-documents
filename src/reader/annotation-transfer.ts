@@ -68,7 +68,14 @@ export class AnnotationTransferService {
 
   async copyAnnotationLink(annotation: DocumentAnnotation, file: TFile): Promise<void> {
     try {
-      const link = vaultAbsoluteAnnotationLink(file, buildAnnotationHref(annotation), false);
+      const href = annotationHref(annotation, true);
+      const page = annotation.anchor.kind === 'fixed-page' ? annotation.anchor.pageIndex + 1 : 0;
+      const title = file.basename.replace(/[\n\r|[\]]/gu, ' ').trim();
+      const link = vaultAbsoluteAnnotationLink(
+        file,
+        `${href}|${title} · p. ${String(page)}`,
+        false,
+      );
       await this.options.clipboard.writeText(link);
       this.lastFailureKey = null;
     } catch (cause) {
@@ -118,6 +125,10 @@ export class AnnotationTransferService {
 }
 
 export function buildAnnotationHref(annotation: DocumentAnnotation): string {
+  return annotationHref(annotation, false);
+}
+
+function annotationHref(annotation: DocumentAnnotation, compact: boolean): string {
   if (annotation.identity.kind !== 'stable')
     throw new DOMException('Save the PDF annotation before creating a link.', 'InvalidStateError');
   if (annotation.anchor.kind !== 'fixed-page')
@@ -127,7 +138,7 @@ export function buildAnnotationHref(annotation: DocumentAnnotation): string {
     );
   const id = annotation.identity.id;
   const page = annotation.anchor.pageIndex + 1;
-  const fingerprint = annotationGeometryFingerprint(annotation);
+  const fingerprint = annotationGeometryFingerprint(annotation, compact);
   return `#annotation=${encodeURIComponent(id)}&page=${page}&fingerprint=${encodeURIComponent(fingerprint)}`;
 }
 
@@ -179,7 +190,8 @@ export function resolveAnnotationHref(
     (annotation) =>
       annotation.anchor.kind === 'fixed-page' &&
       annotation.anchor.pageIndex + 1 === reference.page &&
-      annotationGeometryFingerprint(annotation) === reference.fingerprint,
+      annotationGeometryFingerprint(annotation, reference.fingerprint.startsWith('~')) ===
+        reference.fingerprint,
   );
   if (byGeometry.length === 1)
     return Object.freeze({
@@ -191,10 +203,16 @@ export function resolveAnnotationHref(
   return Object.freeze({ status: 'unresolved' });
 }
 
-function annotationGeometryFingerprint(annotation: DocumentAnnotation): string {
+function annotationGeometryFingerprint(annotation: DocumentAnnotation, compact: boolean): string {
   if (annotation.anchor.kind !== 'fixed-page')
     throw new DOMException('PDF annotation geometry is unavailable.', 'InvalidStateError');
-  return `${annotation.type}:${geometryFingerprint(annotation.anchor.geometry)}`;
+  const value = `${annotation.type}:${geometryFingerprint(annotation.anchor.geometry)}`;
+  if (!compact) return value;
+  // FNV-1a keeps a geometry hint small even for multi-stroke ink. Ambiguous matches never resolve.
+  let hash = 14695981039346656037n;
+  for (let i = 0; i < value.length; i++)
+    hash = BigInt.asUintN(64, (hash ^ BigInt(value.charCodeAt(i))) * 1099511628211n);
+  return `~${hash.toString(36)}`;
 }
 
 function buildTargetIndependentTransfer(
