@@ -8,6 +8,7 @@ import {
   readAnnotationSaveLifecycleSnapshot,
 } from './annotation-save-oracle.js';
 import { waitForPdfPageReady } from './pdf-ready.js';
+import { chooseReaderMenuItem } from './reader-menu.js';
 
 const pluginId = 'abyss-documents';
 const activeReaderSelector = '.workspace-leaf.mod-active [data-abyss-document]';
@@ -3419,7 +3420,8 @@ describe('reader selection-first annotations', () => {
           pageRemoved: state.pageRemoved,
           popoverHidden: state.popoverHidden,
           popoverRemoved: state.popoverRemoved,
-          provisionalCleared: !card.hasAttribute('data-annotation-provisional'),
+          draggable: card.draggable,
+          provisional: card.hasAttribute('data-annotation-provisional'),
           sameCanvas: state.canvas === canvas,
           sameCard: state.card === card && card.isConnected,
           samePage: state.page === page,
@@ -3440,7 +3442,8 @@ describe('reader selection-first annotations', () => {
         pageRemoved: false,
         popoverHidden: false,
         popoverRemoved: false,
-        provisionalCleared: true,
+        draggable: false,
+        provisional: true,
         sameCanvas: true,
         sameCard: true,
         samePage: true,
@@ -3469,6 +3472,42 @@ describe('reader selection-first annotations', () => {
         timeout: 15_000,
         timeoutMsg: 'Selection-first PDF bytes did not change.',
       });
+      // The editor ID stays provisional until the verified PDF is indexed after autosave.
+      const saved = await browser.waitUntil(
+        async () =>
+          browser.execute(() => {
+            const cards = document.querySelectorAll<HTMLElement>('.abyss-annotation-card');
+            const card = cards[0];
+            if (card === undefined || card.hasAttribute('data-annotation-provisional')) return null;
+            const probe = (
+              window as Window & {
+                __abyssTask9Creation?: {
+                  readonly card: HTMLElement | null;
+                  readonly cardRemoved: boolean;
+                };
+              }
+            ).__abyssTask9Creation;
+            return {
+              annotationId: card.dataset['annotationId'] ?? '',
+              cardCount: cards.length,
+              cardRemoved: probe?.cardRemoved,
+              draggable: card.draggable,
+              rowId: card.dataset['annotationRowId'],
+              sameCard: card === probe?.card,
+            };
+          }),
+        { timeout: 15_000, timeoutMsg: 'Saved selection card did not clear its provisional flag.' },
+      );
+      expect(saved).toMatchObject({
+        cardCount: 1,
+        cardRemoved: false,
+        draggable: true,
+        rowId: continuity.initialRowId,
+        sameCard: true,
+      });
+      expect(saved.annotationId).not.toBe('');
+      expect(saved.annotationId).not.toBe(continuity.annotationId);
+      expect(saved.annotationId).not.toBe(continuity.initialAnnotationId);
       await reopenPdf(workingPath);
       await $('.annotationLayer .highlightAnnotation').waitForExist({ timeout: 10_000 });
       const writable = (await nativePageOneAnnotations()).filter(
@@ -3484,6 +3523,10 @@ describe('reader selection-first annotations', () => {
       await $('[data-control="sidebar"]').click();
       await $('[data-tab="annotations"]').click();
       await expect($$('.abyss-annotation-card')).toBeElementsArrayOfSize(1);
+      await expect($('.abyss-annotation-card')).toHaveAttribute(
+        'data-annotation-id',
+        saved.annotationId,
+      );
       await expect($('.abyss-annotation-card')).toHaveText(
         expect.stringContaining('Résumé — проверка #review [[Linked note]]'),
       );
@@ -3525,7 +3568,7 @@ describe('reader selection-first annotations', () => {
       hash = await waitForPdfBytesToChange(workingPath, hash);
       if (index === 0) {
         await $('[data-control="overflow"]').click();
-        await $('//*[contains(@class, "menu-item-title") and normalize-space(.)="Sepia"]').click();
+        await chooseReaderMenuItem('Sepia');
         await expect($('[data-abyss-document]')).toHaveAttribute('data-reading-profile', 'sepia');
         await waitForNativeHighlightReadiness();
         await expect($('.highlightEditor')).toBeDisplayed();

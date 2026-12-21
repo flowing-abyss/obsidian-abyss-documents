@@ -97,6 +97,23 @@ describe('ReaderToolbar', () => {
     toolbar.destroy();
   });
 
+  it('keeps the More trigger reachable when the menu must extend above it', () => {
+    captureMenuItems();
+    const position = vi.spyOn(Menu.prototype, 'showAtPosition').mockReturnThis();
+    const { host, toolbar } = fixture();
+    const more = host.querySelector<HTMLButtonElement>('[data-control="overflow"]');
+    if (more === null) throw new Error('Missing More button');
+    vi.spyOn(more, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(800, more.win.innerHeight - 80, 32, 32),
+    );
+    more.click();
+    expect(position).toHaveBeenCalledWith(
+      expect.objectContaining({ left: true, overlap: false }),
+      more.doc,
+    );
+    toolbar.destroy();
+  });
+
   it('aligns More to its right edge without forwarding to other menus', () => {
     const entries = captureMenuItems();
     const position = vi.spyOn(Menu.prototype, 'showAtPosition').mockReturnThis();

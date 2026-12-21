@@ -9,6 +9,7 @@ import {
   type AnnotationSaveBaseline,
 } from './annotation-save-oracle.js';
 import { waitForPdfPageReady } from './pdf-ready.js';
+import { chooseReaderMenuItem } from './reader-menu.js';
 
 const pluginId = 'abyss-documents';
 
@@ -136,42 +137,7 @@ async function closeReaderLeaves(): Promise<void> {
 
 async function chooseMoreOption(label: string): Promise<void> {
   await $('[data-control="overflow"]').click();
-  const choice = $(
-    `//*[contains(@class, "menu-item") and .//*[contains(@class, "menu-item-title") and normalize-space(.)="${label}"]]`,
-  );
-  await choice.waitForClickable({ timeout: 5_000 });
-  const target = await browser.execute((menuLabel) => {
-    const item = Array.from(document.querySelectorAll<HTMLElement>('.menu-item')).find(
-      (candidate) => candidate.querySelector('.menu-item-title')?.textContent.trim() === menuLabel,
-    );
-    if (item === undefined) throw new Error(`Overflow option unavailable: ${menuLabel}`);
-    const bounds = item.getBoundingClientRect();
-    return {
-      coarse: window.matchMedia('(pointer: coarse)').matches,
-      x: Math.round(bounds.left + bounds.width / 2),
-      y: Math.round(bounds.top + bounds.height / 2),
-    };
-  }, label);
-  if (target.coarse) {
-    try {
-      await browser.performActions([
-        {
-          type: 'pointer',
-          id: 'reader-overflow-option-touch',
-          parameters: { pointerType: 'touch' },
-          actions: [
-            { type: 'pointerMove', duration: 0, origin: 'viewport', x: target.x, y: target.y },
-            { type: 'pointerDown', button: 0 },
-            { type: 'pointerUp', button: 0 },
-          ],
-        },
-      ]);
-    } finally {
-      await browser.releaseActions();
-    }
-    return;
-  }
-  await choice.click();
+  await chooseReaderMenuItem(label);
 }
 
 async function inputValue(selector: string, value: string): Promise<void> {
@@ -611,6 +577,9 @@ async function inspectPassiveImportedAnnotation(
   await expect($(`${nativeEditorSelector} [data-field="comment"]`)).toHaveText(
     expect.stringContaining(comment),
   );
+  const width = await $(nativeEditorSelector).getSize('width');
+  expect(width).toBeGreaterThanOrEqual(240);
+  expect(width).toBeLessThanOrEqual(304);
   return browser.execute((annotationSelector) => {
     if (document.querySelector<HTMLElement>(annotationSelector) === null)
       throw new Error(`Imported annotation unavailable: ${annotationSelector}`);
@@ -643,35 +612,44 @@ async function inspectPassiveImportedAnnotation(
 }
 
 async function assertCompactReadOnlyCard(comment: string): Promise<void> {
-  await browser.execute((expectedComment) => {
+  const rowSelector = await browser.execute((expectedComment) => {
     const card = Array.from(
       document.querySelectorAll<HTMLButtonElement>('.abyss-annotation-card'),
-    ).find((candidate) => candidate.innerText.includes(expectedComment));
-    if (card === undefined)
-      throw new Error(`Read-only annotation card is missing: ${expectedComment}`);
-    card.dataset['readOnlyContextTarget'] = '';
-  }, comment);
-  await $('[data-read-only-context-target]').click({ button: 'right' });
-  await chooseCardAction('view');
-  await browser.execute(() => {
-    delete document.querySelector<HTMLElement>('[data-read-only-context-target]')?.dataset[
-      'readOnlyContextTarget'
-    ];
-  });
-  const popover = $('[data-annotation-editor-popover]');
-  await popover.waitForDisplayed({ timeout: 5_000 });
-  const geometry = await browser.execute((expectedComment) => {
-    const card = Array.from(document.querySelectorAll<HTMLElement>('.abyss-annotation-card')).find(
-      (candidate) => candidate.innerText.includes(expectedComment),
+    ).find(
+      (candidate) =>
+        candidate
+          .querySelector<HTMLElement>('[data-annotation-comment]')
+          ?.innerText.includes(expectedComment) === true,
     );
-    const editor = document.querySelector<HTMLElement>('[data-annotation-editor-popover]');
+    const rowId = card?.dataset['annotationRowId'];
+    if (rowId === undefined)
+      throw new Error(`Read-only annotation card is missing: ${expectedComment}`);
+    return `.abyss-annotation-card-row[data-annotation-row-id="${CSS.escape(rowId)}"]`;
+  }, comment);
+  const card = $(`${rowSelector} > .abyss-annotation-card`);
+  const restingHeight = await card.getSize('height');
+  expect(restingHeight).toBeGreaterThan(0);
+  expect(restingHeight).toBeLessThanOrEqual(128);
+  await card.click({ button: 'right' });
+  await chooseCardAction('view');
+  const popover = $(`${rowSelector}[data-editing] > [data-annotation-editor-popover][data-docked]`);
+  await popover.waitForDisplayed({ timeout: 5_000 });
+  await expect(popover.$('[data-field="comment"]')).toHaveText(expect.stringContaining(comment));
+  await expect(card.$('[data-annotation-comment]')).not.toBeDisplayed();
+  const geometry = await browser.execute((selector) => {
+    const row = document.querySelector<HTMLElement>(selector);
+    const card = row?.querySelector<HTMLElement>('.abyss-annotation-card');
+    const editor = row?.querySelector<HTMLElement>('[data-annotation-editor-popover][data-docked]');
     const readOnly = editor?.querySelector<HTMLElement>(
       '.abyss-annotation-editor-readonly-metadata',
     );
-    if (card === undefined || editor === null || readOnly == null)
+    if (row === null || card == null || editor == null || readOnly == null)
       throw new Error('Read-only annotation geometry is incomplete.');
+    const bounds = editor.getBoundingClientRect();
+    const cardBounds = card.getBoundingClientRect();
+    const rowBounds = row.getBoundingClientRect();
     return {
-      cardHeight: card.getBoundingClientRect().height,
+      cardHeight: cardBounds.height,
       commentFields: Array.from(
         editor.querySelectorAll<HTMLElement>(
           ':is(textarea, input, [contenteditable="true"])[aria-label="Comment"]',
@@ -684,22 +662,29 @@ async function assertCompactReadOnlyCard(comment: string): Promise<void> {
       ).filter((element) => element.offsetParent !== null).length,
       label: editor.getAttribute('aria-label'),
       metadataVisible: readOnly.hidden === false,
-      popoverHeight: editor.getBoundingClientRect().height,
-      popoverWidth: editor.getBoundingClientRect().width,
+      belowCard: bounds.top >= cardBounds.bottom,
+      popoverHeight: bounds.height,
+      popoverWidth: bounds.width,
+      rowWidth: rowBounds.width,
+      withinRow: bounds.left >= rowBounds.left && bounds.right <= rowBounds.right,
     };
-  }, comment);
+  }, rowSelector);
   expect(geometry).toMatchObject({
+    belowCard: true,
     commentFields: 0,
     editableControls: 0,
     label: 'Annotation details',
     metadataVisible: true,
+    withinRow: true,
   });
   expect(geometry.cardHeight).toBeLessThanOrEqual(128);
   expect(geometry.popoverHeight).toBeGreaterThan(0);
-  expect(geometry.popoverWidth).toBeGreaterThanOrEqual(240);
-  expect(geometry.popoverWidth).toBeLessThanOrEqual(304);
+  // A docked editor fills its row even when the sidebar is narrower than a floating editor.
+  expect(geometry.popoverWidth).toBeGreaterThan(0);
+  expect(geometry.popoverWidth).toBe(geometry.rowWidth);
   await browser.keys(Key.Escape);
-  await expect(popover).not.toBeDisplayed();
+  await expect($('[data-annotation-editor-popover]')).not.toBeDisplayed();
+  await expect(card.$('[data-annotation-comment]')).toHaveText(expect.stringContaining(comment));
 }
 
 describe('PDF reader foundation', () => {
@@ -979,7 +964,8 @@ describe('PDF reader foundation', () => {
   });
 
   it('switches reading profiles through the public profile control', async () => {
-    await openPdf('Documents/text-12-pages.pdf');
+    // Profiles persist by PDF fingerprint. Keep the default-layout fixture untouched.
+    await openPdf('Documents/outline-20-pages.pdf');
     await waitForFirstPage();
 
     await chooseMoreOption('Sepia');
@@ -1164,7 +1150,17 @@ describe('PDF reader foundation', () => {
     await expect($('[data-region="sidebar"]')).not.toExist();
 
     await $('[data-control="sidebar"]').click();
-    const tabLabels = await $$('[data-tab]').map(async (tab) => tab.getText());
+    const tabLabels = await $$('[data-region="sidebar"] [data-tab]').map(async (tab) => {
+      const label = await tab.getAttribute('aria-label');
+      const text = tab.$('.abyss-reader-tab-label');
+      const icon = tab.$('.abyss-reader-tab-icon svg');
+      if (await text.isDisplayed()) {
+        expect(await text.getText()).toBe(label);
+      } else {
+        await expect(icon).toBeDisplayed();
+      }
+      return label;
+    });
     expect(tabLabels).toEqual(['Outline', 'Annotations', 'Search']);
     await $('[data-tab="annotations"]').click();
     await browser.waitUntil(
@@ -1223,6 +1219,14 @@ describe('PDF reader foundation', () => {
     await waitForFirstPage();
 
     await expect($('[data-abyss-document]')).toHaveAttribute('data-reading-profile', 'default');
+    const currentLayout = () =>
+      browser.executeObsidian(({ app }) => {
+        const view = app.workspace.getMostRecentLeaf()?.view as unknown as {
+          controller?: { currentLayout?: unknown };
+        };
+        return view.controller?.currentLayout ?? null;
+      });
+    expect(await currentLayout()).toEqual({ pages: 'single', scrolling: 'continuous' });
 
     for (const [choice, pages, scrolling] of [
       ['Two pages', 'facing', 'continuous'],
@@ -1231,14 +1235,7 @@ describe('PDF reader foundation', () => {
       ['Continuous scrolling', 'single', 'continuous'],
     ] as const) {
       await chooseMoreOption(choice);
-      expect(
-        await browser.executeObsidian(({ app }) => {
-          const view = app.workspace.getMostRecentLeaf()?.view as unknown as {
-            controller?: { currentLayout?: unknown };
-          };
-          return view.controller?.currentLayout ?? null;
-        }),
-      ).toEqual({ pages, scrolling });
+      expect(await currentLayout()).toEqual({ pages, scrolling });
     }
   });
 
@@ -1327,9 +1324,7 @@ describe('PDF reader foundation', () => {
       await $(`${active} [data-annotation-tool="ink"]`).click();
     } else {
       await $(`${active} [data-control="overflow"]`).click();
-      const ink = $('//*[contains(@class, "menu-item-title") and normalize-space(.)="Ink"]');
-      await ink.waitForDisplayed();
-      await ink.click();
+      await chooseReaderMenuItem('Ink');
     }
     await expect($(`${active} [data-annotation-tool="ink"]`)).toHaveAttribute(
       'aria-pressed',
@@ -1671,9 +1666,7 @@ describe('PDF reader foundation', () => {
     await waitForFirstPage();
 
     await $('[data-control="overflow"]').click();
-    await $(
-      '//*[contains(@class, "menu-item-title") and normalize-space(.)="Export annotations…"]',
-    ).click();
+    await chooseReaderMenuItem('Export annotations…');
     const destination = $('input[aria-label="Vault destination"]');
     await destination.setValue(exportPath);
     await $('[data-action="export"]').click();

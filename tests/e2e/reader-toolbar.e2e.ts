@@ -2,6 +2,7 @@ import { $, browser, expect } from '@wdio/globals';
 import { afterEach, beforeEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
 import { focusObsidianWindow, waitForPdfPageReady } from './pdf-ready.js';
+import { chooseReaderMenuItem, focusMenuItem } from './reader-menu.js';
 
 const pluginId = 'abyss-documents';
 
@@ -70,9 +71,7 @@ async function closeReaders(): Promise<void> {
 
 async function chooseMenuOption(label: string): Promise<void> {
   await $('[data-control="overflow"]').click();
-  const choice = $(`//*[contains(@class, "menu-item-title") and normalize-space(.)="${label}"]`);
-  await choice.waitForClickable({ timeout: 5_000 });
-  await choice.click();
+  await chooseReaderMenuItem(label);
 }
 
 async function chooseToolColor(control: string, label: string): Promise<void> {
@@ -918,10 +917,9 @@ describe('reader compact toolbar', () => {
     expect(layoutGeometry.tops[1]).toBeLessThan(layoutGeometry.tops[2] ?? 0);
     expect(menuText).not.toContain('Single page ·');
     expect(menuText).not.toContain('Two pages ·');
-    await browser.keys(['ArrowDown']);
-    await expect(
-      $('.menu-item.selected, .menu-item.is-selected, .menu-item[aria-selected="true"]'),
-    ).toExist();
+    // The first action is Customize tools, which intentionally opens a modal.
+    // Choose a non-modal layout action before checking trigger focus.
+    await focusMenuItem('Single page');
     await browser.keys(['Enter']);
     await expect($('.menu')).not.toBeDisplayed();
     await expect(more).toHaveAttribute('aria-expanded', 'false');
@@ -1331,7 +1329,11 @@ describe('reader compact toolbar', () => {
 
     await $('[data-control="overflow"]').click();
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
-    const menuText = await $('.menu').getText();
+    // WebDriver getText omits items below the native menu's scrollport.
+    const menuText = await browser.execute(
+      () => document.querySelector<HTMLElement>('.menu')?.innerText,
+    );
+    await focusMenuItem('Fit height');
     expect(menuText).toContain('Zoom · Fit width');
     expect(menuText).toContain('Fit');
     expect(menuText).toContain('Zoom out');

@@ -30,6 +30,7 @@ import {
   PdfAnnotationEditor,
   type PdfAnnotationInteraction,
   type PdfEditableAnnotationKind,
+  type PdfProjectedHitTarget,
 } from './pdf-annotation-editor.js';
 import { PdfAnnotationPaint } from './pdf-annotation-paint.js';
 import { inkGeometry } from './pdf-annotations.js';
@@ -1749,11 +1750,7 @@ export class PdfDocumentViewport implements DocumentViewport {
           native.kind === 'freetext' && this.requestNativeTextEditForId(event, editor, native.id)
         );
     }
-    const point = this.projectClientRects(pageNumber - 1, [
-      { bottom: event.clientY, left: event.clientX, right: event.clientX, top: event.clientY },
-    ])[0];
-    if (point === undefined) return false;
-    for (const hit of editor.hitTestProjectedAnnotations(pageNumber - 1, point)) {
+    for (const hit of this.projectedAnnotationHits(pageNumber, event.clientX, event.clientY)) {
       if (this.requestNativeTextEditForId(event, editor, hit.stableId)) return true;
     }
     return false;
@@ -1863,11 +1860,36 @@ export class PdfDocumentViewport implements DocumentViewport {
       null
     )
       return false;
-    const selected = this.root?.querySelector(
+    const selected = this.root?.querySelector<HTMLElement>(
       '[data-abyss-annotation-selected],.annotationEditorLayer .selectedEditor',
     );
     if (selected === null || selected === undefined) return false;
+    if (this.hitsRebuildingFreeText(selected, target, event)) return false;
     return this.annotationActivationTarget(target, event.clientX, event.clientY) === null;
+  }
+
+  private hitsRebuildingFreeText(
+    selected: HTMLElement,
+    target: Element,
+    event: PointerEvent,
+  ): boolean {
+    // PDF.js hides the static layer during a mode switch. Preserve the first click's
+    // activation until mousedown can identify a double-click on the same FreeText.
+    if (
+      !selected.matches('.freeTextAnnotation') ||
+      this.annotationActivationNodeIsVisible(selected)
+    )
+      return false;
+    const page = selected.closest<HTMLElement>('.page[data-page-number]');
+    if (page === null || !page.contains(target) || !this.isNativeTextEntrySurface(target, page))
+      return false;
+    const pageNumber = positiveInteger(Number(page.dataset['pageNumber']));
+    return (
+      pageNumber !== null &&
+      this.projectedAnnotationHits(pageNumber, event.clientX, event.clientY).some(
+        (hit) => hit.stableId === selected.dataset['annotationId'],
+      )
+    );
   }
 
   private readonly onRootMouseDown = (event: MouseEvent): void => {
@@ -1995,6 +2017,18 @@ export class PdfDocumentViewport implements DocumentViewport {
     return this.projectedAnnotationActivationTarget(page, clientX, clientY);
   }
 
+  private projectedAnnotationHits(
+    pageNumber: number,
+    clientX: number,
+    clientY: number,
+  ): readonly PdfProjectedHitTarget[] {
+    const point = this.projectClientRects(pageNumber - 1, [
+      { bottom: clientY, left: clientX, right: clientX, top: clientY },
+    ])[0];
+    if (point === undefined) return [];
+    return this.annotationEditorInstance?.hitTestProjectedAnnotations(pageNumber - 1, point) ?? [];
+  }
+
   private projectedAnnotationActivationTarget(
     page: HTMLElement,
     clientX: number,
@@ -2002,13 +2036,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   ): AnnotationActivationTarget | null {
     const pageNumber = positiveInteger(Number(page.dataset['pageNumber']));
     if (pageNumber === null) return null;
-    const point = this.projectClientRects(pageNumber - 1, [
-      { bottom: clientY, left: clientX, right: clientX, top: clientY },
-    ])[0];
-    if (point === undefined) return null;
-    const hits = this.annotationEditorInstance?.hitTestProjectedAnnotations(pageNumber - 1, point);
-    if (hits === undefined) return null;
-    for (const hit of hits) {
+    for (const hit of this.projectedAnnotationHits(pageNumber, clientX, clientY)) {
       const node = this.projectedAnnotationNode(page, hit.stableId, hit.editorUid);
       if (node !== null && this.annotationActivationNodeIsVisible(node))
         return { id: hit.stableId, node };

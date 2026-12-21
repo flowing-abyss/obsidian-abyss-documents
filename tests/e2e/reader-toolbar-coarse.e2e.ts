@@ -42,15 +42,18 @@ async function openPdf(): Promise<void> {
 }
 
 async function targetCenter(selector: string): Promise<{ x: number; y: number }> {
-  return browser.execute((targetSelector) => {
-    const target = document.querySelector<HTMLElement>(targetSelector);
-    if (target === null) throw new Error(`Pointer target unavailable: ${targetSelector}`);
-    const bounds = target.getBoundingClientRect();
-    return {
-      x: Math.round(bounds.left + bounds.width / 2),
-      y: Math.round(bounds.top + bounds.height / 2),
-    };
-  }, selector);
+  return browser.waitUntil(
+    () =>
+      browser.execute((targetSelector) => {
+        const target = document.querySelector<HTMLElement>(targetSelector);
+        if (target === null) return null;
+        const bounds = target.getBoundingClientRect();
+        const x = Math.round(bounds.left + bounds.width / 2);
+        const y = Math.round(bounds.top + bounds.height / 2);
+        return target.contains(document.elementFromPoint(x, y)) ? { x, y } : null;
+      }, selector),
+    { timeout: 3_000, timeoutMsg: `Pointer target center not hittable: ${selector}` },
+  );
 }
 
 async function startMenuMutationMonitor(): Promise<void> {
@@ -172,7 +175,7 @@ async function clickToolbarControl(control: string): Promise<void> {
   }
 }
 
-async function longPressQuick(moveBy = 0): Promise<number> {
+async function longPressQuick(moveY = 0): Promise<number> {
   const point = await targetCenter('[data-annotation-tool="highlight"]');
   return countMenusOpenedBy(async () => {
     await browser.performActions([
@@ -183,18 +186,19 @@ async function longPressQuick(moveBy = 0): Promise<number> {
         actions: [
           { type: 'pointerMove', duration: 0, origin: 'viewport', ...point },
           { type: 'pointerDown', button: 0 },
-          ...(moveBy === 0
+          // Horizontal pans can drag the Obsidian drawer across the next touch target.
+          ...(moveY === 0
             ? []
             : [
                 {
                   type: 'pointerMove' as const,
                   duration: 0,
                   origin: 'viewport',
-                  x: point.x + moveBy,
-                  y: point.y,
+                  x: point.x,
+                  y: point.y + moveY,
                 },
               ]),
-          { type: 'pause', duration: 550 },
+          { type: 'pause', duration: 650 },
           { type: 'pointerUp', button: 0 },
         ],
       },

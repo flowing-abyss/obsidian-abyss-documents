@@ -781,6 +781,35 @@ describe('AnnotationEditorPopover', () => {
     vi.useRealTimers();
   });
 
+  it('keeps the docked palette above the keyboard and prioritizes the field in a shorter pane', () => {
+    const host = document.body.createDiv();
+    const scroll = host.createDiv({ attr: { 'data-annotation-scroll-host': '' } });
+    const popover = new AnnotationEditorPopover(host);
+    const revealEditor = vi.fn();
+    const revealField = vi.fn();
+    popover.element.scrollIntoView = revealEditor;
+    const comment = popover.element.querySelector('textarea');
+    if (comment === null) throw new Error('Expected comment field.');
+    comment.scrollIntoView = revealField;
+    Object.defineProperty(scroll, 'clientHeight', { value: 180 });
+    Object.defineProperty(popover.element, 'offsetHeight', { value: 162, configurable: true });
+    try {
+      popover.open(editorRequest({ annotation: editableAnnotation(), kind: 'annotation' }), {
+        dock: scroll.createDiv(),
+      });
+      popover.applyCardAction('comment');
+      host.win.dispatchEvent(new Event('resize'));
+      expect(revealEditor).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(revealField).not.toHaveBeenCalled();
+      Object.defineProperty(popover.element, 'offsetHeight', { value: 210 });
+      host.win.dispatchEvent(new Event('resize'));
+      expect(revealField).toHaveBeenCalledWith({ block: 'nearest' });
+    } finally {
+      popover.destroy();
+      host.remove();
+    }
+  });
+
   it('coalesces zoom refit and sidebar geometry signals and clips against the PDF scroller', () => {
     vi.useFakeTimers();
     let resizeCallback: ResizeObserverCallback | null = null;

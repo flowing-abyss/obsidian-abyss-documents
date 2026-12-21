@@ -513,6 +513,7 @@ export class AnnotationsPanel {
   setInlineEditor(id?: string): void {
     if (this.destroyed || this.editingId === (id ?? null)) return;
     this.editingId = id ?? null;
+    this.root.toggleAttribute('data-inline-editor', this.editingId !== null);
     this.applyFilter();
   }
 

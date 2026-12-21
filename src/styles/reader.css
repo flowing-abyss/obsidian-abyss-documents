@@ -547,6 +547,7 @@
   --abyss-annotation-action-height: 28px;
   --abyss-annotation-color-chip-height: 24px;
 
+  container: abyss-annotations / size;
   position: relative;
   display: flex;
   min-width: 0;
@@ -1451,6 +1452,16 @@
   .abyss-documents .abyss-reader-annotations {
     --abyss-annotation-action-height: 44px;
     --abyss-annotation-color-chip-height: 44px;
+  }
+
+  /* A soft keyboard can leave room only for the inline editor. Keep the
+     filter state intact while giving the comment and palette the full pane. */
+  @container abyss-annotations (block-size < 280px) {
+    .abyss-documents
+      .abyss-reader-annotations[data-inline-editor]
+      > :is(.abyss-annotation-controls, .abyss-annotation-footer) {
+      display: none;
+    }
   }
 
   .abyss-documents .abyss-annotation-colors {

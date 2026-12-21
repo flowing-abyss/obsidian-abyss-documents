@@ -187,7 +187,8 @@ export class AnnotationEditorPopover {
     this.anchorResizeObserver =
       typeof Resize === 'function'
         ? new Resize(() => {
-            this.scheduleLivePlacement();
+            if (this.element.hasAttribute('data-docked')) this.revealDockedComment();
+            else this.scheduleLivePlacement();
           })
         : null;
     host.append(this.element);
@@ -337,16 +338,21 @@ export class AnnotationEditorPopover {
     });
   }
 
+  private revealDockedComment(): void {
+    if (this.element.doc.activeElement !== this.commentInput) return;
+    const scroller = this.element.closest<HTMLElement>('[data-annotation-scroll-host]');
+    const target =
+      scroller !== null && this.element.offsetHeight <= scroller.clientHeight
+        ? this.element
+        : this.commentInput;
+    target.scrollIntoView({ block: 'nearest' });
+  }
+
   private registerViewportListeners(): void {
     const owner = ownerWindow(this.host);
     const place = (): void => {
-      if (
-        this.element.hasAttribute('data-docked') &&
-        this.element.doc.activeElement === this.commentInput
-      ) {
-        this.commentInput.scrollIntoView({ block: 'nearest' });
-      }
-      this.scheduleLivePlacement();
+      if (this.element.hasAttribute('data-docked')) this.revealDockedComment();
+      else this.scheduleLivePlacement();
     };
     owner.addEventListener('resize', place);
     this.cleanups.push(() => {
@@ -1148,6 +1154,12 @@ export class AnnotationEditorPopover {
 
   private observeLiveAnchor(request: AnnotationEditorPopoverRequest): void {
     this.anchorResizeObserver?.disconnect();
+    if (this.element.hasAttribute('data-docked')) {
+      // Obsidian may shrink just the sidebar when the software keyboard opens.
+      const scroller = this.element.closest('[data-annotation-scroll-host]');
+      if (scroller !== null) this.anchorResizeObserver?.observe(scroller);
+      return;
+    }
     if (request.resolveAnchor === undefined) return;
     const viewport = this.host.querySelector<HTMLElement>('[data-document-viewport]');
     if (viewport !== null) this.anchorResizeObserver?.observe(viewport);

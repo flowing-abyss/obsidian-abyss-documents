@@ -2354,6 +2354,55 @@ describe('PdfDocumentViewport', () => {
     });
   });
 
+  it('keeps the first FreeText activation through a second pointerdown on the rebuilding canvas', async () => {
+    const fixture = await mountedViewport(3);
+    const editor = fixture.viewport.annotationEditor;
+    const { eventBus, viewer } = fixture.runtime.state;
+    const page = fixture.host.querySelector<HTMLElement>('.page[data-page-number="1"]');
+    if (editor === null || eventBus === undefined || viewer === undefined || page === null)
+      throw new Error('Expected the native FreeText viewport.');
+    const layer = page.createDiv({ cls: 'annotationLayer' });
+    const annotation = layer.createDiv({ cls: 'freeTextAnnotation' });
+    annotation.dataset['annotationId'] = '30R';
+    const canvas = page.createDiv({ cls: 'canvasWrapper' }).createEl('canvas');
+    const native = {
+      ...nativeHighlight('30R'),
+      editorType: 'freetext',
+      mode: 3,
+      enterInEditMode: vi.fn(),
+    };
+    const uiManager = annotationManager(native, [['30R', native]]);
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
+    editor.setAnnotationProjection([
+      { annotation: { ...writableHighlight('30R'), type: 'free-text' }, stableId: '30R' },
+    ]);
+    const clearSelection = vi.spyOn(editor, 'clearAnnotationSelection');
+    const focus = vi.spyOn(editor, 'focusAnnotation');
+    const point = { bubbles: true, button: 0, clientX: 20, clientY: 40 };
+    document.body.append(fixture.host);
+    try {
+      annotation.dispatchEvent(new PointerEvent('pointerdown', point));
+      annotation.dispatchEvent(new MouseEvent('click', { ...point, detail: 1 }));
+      layer.hidden = true;
+      canvas.dispatchEvent(new PointerEvent('pointerdown', point));
+      canvas.dispatchEvent(new MouseEvent('mousedown', { ...point, detail: 2 }));
+      canvas.dispatchEvent(new MouseEvent('click', { ...point, detail: 2 }));
+      expect(clearSelection).not.toHaveBeenCalled();
+      expect(focus).toHaveBeenCalledOnce();
+      const node = page
+        .createDiv({ cls: 'annotationEditorLayer' })
+        .createDiv({ cls: 'freeTextEditor selectedEditor' });
+      node.id = '30R';
+      await expect(focus.mock.results[0]?.value).resolves.toBe('editable');
+      expect(native.enterInEditMode).toHaveBeenCalledOnce();
+      canvas.dispatchEvent(new PointerEvent('pointerdown', { ...point, clientX: 120 }));
+      expect(clearSelection).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.viewport.destroy();
+      fixture.host.remove();
+    }
+  });
+
   it.each([
     ['accepted', 'page', 'click'],
     ['unowned', 'page', 'click'],

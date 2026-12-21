@@ -73,13 +73,18 @@ export class ReaderMenus extends Component {
     if (event !== undefined) menu.showAtMouseEvent(event);
     else {
       const bounds = trigger.getBoundingClientRect();
+      const overflow = trigger.dataset['control'] === 'overflow';
+      // Obsidian shifts a tall menu upwards. Reserve the trigger column in
+      // short windows so a second click can still dismiss More. The full
+      // settings menu occupies roughly 18 control heights including gaps.
+      const roomBelow = trigger.win.innerHeight - bounds.bottom;
       menu.showAtPosition(
         {
           x: bounds.left,
           y: bounds.bottom,
           width: bounds.width,
-          overlap: true,
-          left: trigger.dataset['control'] === 'overflow',
+          overlap: !overflow || roomBelow >= bounds.height * 18,
+          left: overflow,
         },
         trigger.doc,
       );
