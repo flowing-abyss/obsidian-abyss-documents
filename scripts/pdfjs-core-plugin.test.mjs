@@ -9,6 +9,37 @@ const coreSource = readFileSync(
   'utf8',
 );
 
+function loadPinnedFixture(source, context = {}) {
+  // eslint-disable-next-line sonarjs/code-eval -- Only local functions from the pinned PDF.js dependency with isolated test globals.
+  return runInNewContext(source, context);
+}
+
+describe('PDF.js rendering with the main window hidden', () => {
+  it.each(['canvas', 'context'])('schedules and cancels rendering in the %s owner', (kind) => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf('class InternalRenderTask {');
+    const end = source.indexOf('const api_version =', start);
+    const host = { requestAnimationFrame: vi.fn(), cancelAnimationFrame: vi.fn() };
+    const owner = { requestAnimationFrame: vi.fn(() => 41), cancelAnimationFrame: vi.fn() };
+    const canvas = { ownerDocument: { defaultView: owner } };
+    const params = kind === 'context' ? { canvasContext: { canvas } } : { canvas };
+    // Exercise the actual pinned render scheduler with a main window that never paints.
+    const Render = loadPinnedFixture(`(${source.slice(start, end)})`, {
+      window: host,
+      RenderTask: class {},
+      Promise,
+    });
+    const task = new Render({ params, useRequestAnimationFrame: true, callback: vi.fn() });
+    task._scheduleNext();
+    expect(owner.requestAnimationFrame).toHaveBeenCalledOnce();
+    canvas.ownerDocument.defaultView = host;
+    task.cancel(new Error('Closed'));
+    expect(owner.cancelAnimationFrame).toHaveBeenCalledWith(41);
+    expect(host.requestAnimationFrame).not.toHaveBeenCalled();
+    expect(host.cancelAnimationFrame).not.toHaveBeenCalled();
+  });
+});
+
 class PageViewport {
   rawDims = { pageWidth: 612, pageHeight: 792 };
   constructor(rotation) {
@@ -20,8 +51,7 @@ function loadLayerDimensions(supportsRounding) {
   const source = adaptPdfjsLayerDimensions(coreSource);
   const start = source.indexOf('function setLayerDimensions(');
   const end = source.indexOf('\n}\n', start) + 2;
-  // eslint-disable-next-line sonarjs/code-eval -- Run the pinned local core's actual dimension function with an isolated CSS feature fixture.
-  return runInNewContext(`${source.slice(start, end)};setLayerDimensions;`, {
+  return loadPinnedFixture(`${source.slice(start, end)};setLayerDimensions;`, {
     PageViewport,
     CSS: { supports: () => supportsRounding },
   });
@@ -78,8 +108,7 @@ describe('PDF.js text extraction on older Obsidian installers', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     const start = source.indexOf('  async getTextContent(params = {}) {');
     const end = source.indexOf('\n  getStructTree()', start);
-    // eslint-disable-next-line sonarjs/code-eval -- Exercise the pinned local core's text method against an isolated older stream feature fixture.
-    return runInNewContext(`({${source.slice(start, end)}}).getTextContent;`);
+    return loadPinnedFixture(`({${source.slice(start, end)}}).getTextContent;`);
   }
 
   it('extracts streamed text without ReadableStream async iteration', async () => {

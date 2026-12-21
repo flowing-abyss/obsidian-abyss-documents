@@ -1,6 +1,7 @@
 import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, beforeEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
+import { chooseCardAction } from './annotation-menu.js';
 import {
   captureAnnotationSaveBaseline,
   isVerifiedAnnotationSaveSettled,
@@ -52,7 +53,7 @@ async function readAnnotationLoadTestSnapshot(): Promise<AnnotationLoadTestSnaps
   });
 }
 const nativeEditorSelector =
-  '.workspace-leaf.mod-active .abyss-documents > [data-annotation-editor-popover]:not([hidden])';
+  '.workspace-leaf.mod-active .abyss-documents [data-annotation-editor-popover]:not([hidden])';
 const activeReaderLeafSelector = '.workspace-leaf.mod-active';
 
 function activeReaderDescendant(selector: string): string {
@@ -584,7 +585,10 @@ async function drawInk(selector: string): Promise<void> {
     .perform();
 }
 
-async function inspectPassiveImportedAnnotation(selector: string): Promise<{
+async function inspectPassiveImportedAnnotation(
+  selector: string,
+  comment: string,
+): Promise<{
   readonly commentFields: number;
   readonly editableControls: number;
   readonly nativeEditors: number;
@@ -600,19 +604,12 @@ async function inspectPassiveImportedAnnotation(selector: string): Promise<{
     .down({ button: 2 })
     .up({ button: 2 })
     .perform();
-  return browser.execute(async (annotationSelector) => {
+  await expect($(`${nativeEditorSelector} [data-field="comment"]`)).toHaveText(
+    expect.stringContaining(comment),
+  );
+  return browser.execute((annotationSelector) => {
     if (document.querySelector<HTMLElement>(annotationSelector) === null)
       throw new Error(`Imported annotation unavailable: ${annotationSelector}`);
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        resolve();
-      });
-    });
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => {
-        resolve();
-      });
-    });
     const popover = document.querySelector<HTMLElement>(
       '[data-annotation-editor-popover]:not([hidden])',
     );
@@ -651,6 +648,7 @@ async function assertCompactReadOnlyCard(comment: string): Promise<void> {
     card.dataset['readOnlyContextTarget'] = '';
   }, comment);
   await $('[data-read-only-context-target]').click({ button: 'right' });
+  await chooseCardAction('view');
   await browser.execute(() => {
     delete document.querySelector<HTMLElement>('[data-read-only-context-target]')?.dataset[
       'readOnlyContextTarget'
@@ -1245,6 +1243,8 @@ describe('PDF reader foundation', () => {
     await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'true');
     await dragFixtureText();
     await expect($('.highlightEditor')).toExist();
+    await expect($(nativeEditorSelector)).toBeDisplayed();
+    await browser.keys(Key.Escape);
     await waitForAnnotationSave(saveBaseline);
 
     await $('[data-annotation-tool="freetext"]').click();
@@ -1303,6 +1303,8 @@ describe('PDF reader foundation', () => {
     await $(`${active} .highlightEditor, ${active} .highlightAnnotation`).waitForExist({
       timeout: 5_000,
     });
+    await expect($(nativeEditorSelector)).toBeDisplayed();
+    await browser.keys(Key.Escape);
     await waitForAnnotationSave(saveBaseline, leaves.primary);
 
     await activateLeaf(leaves.secondary);
@@ -1408,6 +1410,8 @@ describe('PDF reader foundation', () => {
     await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'true');
     await dragFixtureText();
     await $('.highlightEditor').waitForExist({ timeout: 5_000 });
+    await expect($(nativeEditorSelector)).toBeDisplayed();
+    await browser.keys(Key.Escape);
     await waitForAnnotationSave(saveBaseline);
     await closeReaderLeaves();
     await openPdf(workingPath);
@@ -1486,7 +1490,9 @@ describe('PDF reader foundation', () => {
     await waitForFirstPage();
     await expect($('.underlineAnnotation')).toExist();
     await expect($('.textAnnotation')).toExist();
-    expect(await inspectPassiveImportedAnnotation('.underlineAnnotation')).toEqual({
+    expect(
+      await inspectPassiveImportedAnnotation('.underlineAnnotation', 'Existing underline'),
+    ).toEqual({
       commentFields: 0,
       editableControls: 0,
       nativeEditors: 0,
@@ -1494,14 +1500,16 @@ describe('PDF reader foundation', () => {
       readOnlyMetadata: true,
       selectedEditors: 0,
     });
-    expect(await inspectPassiveImportedAnnotation('.textAnnotation')).toEqual({
-      commentFields: 0,
-      editableControls: 0,
-      nativeEditors: 0,
-      popoverHeight: expect.any(Number),
-      readOnlyMetadata: true,
-      selectedEditors: 0,
-    });
+    expect(await inspectPassiveImportedAnnotation('.textAnnotation', 'Existing text note')).toEqual(
+      {
+        commentFields: 0,
+        editableControls: 0,
+        nativeEditors: 0,
+        popoverHeight: expect.any(Number),
+        readOnlyMetadata: true,
+        selectedEditors: 0,
+      },
+    );
     const saveBaseline = await captureAnnotationSaveBaseline();
 
     await $('[data-annotation-tool="highlight"]').click();
@@ -1511,6 +1519,8 @@ describe('PDF reader foundation', () => {
       timeout: 5_000,
       timeoutMsg: 'Supported Highlight was not created beside imported read-only annotations.',
     });
+    await expect($(nativeEditorSelector)).toBeDisplayed();
+    await browser.keys(Key.Escape);
     await waitForAnnotationSave(saveBaseline);
     await closeReaderLeaves();
     await openPdf(workingPath);
@@ -1558,8 +1568,7 @@ describe('PDF reader foundation', () => {
           );
           const writingTools = Array.from(
             document.querySelectorAll<HTMLButtonElement>(
-              '[data-region="annotation-toolbar"] [data-annotation-tool]:not([data-annotation-tool="select"]), ' +
-                '[data-region="annotation-toolbar"] .abyss-reader-split-menu',
+              '[data-region="annotation-toolbar"] [data-annotation-tool]:not([data-annotation-tool="select"])',
             ),
           );
           return {

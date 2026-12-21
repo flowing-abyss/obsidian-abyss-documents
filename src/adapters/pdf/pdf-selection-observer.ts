@@ -213,6 +213,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     if (this.selectionChangeIsSuppressed()) return;
     if (this.pendingPublication !== null && this.input !== 'keyboard') return;
     const publication = this.capturePendingPublication();
+    this.syncSelectionPreview();
     if (this.shouldKeepPublishedSelection(publication)) return;
     this.schedulePublication(publication);
   };
@@ -453,6 +454,14 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
       return;
     }
     this.selectionPreview = preview;
+    this.syncSelectionPreview();
+  }
+
+  private syncSelectionPreview(): void {
+    if (this.selectionPreview === null) return;
+    const native = this.selectionIdentity();
+    // Only paint the fallback when the native text selection disappears.
+    this.selectionPreview.hidden = native !== null;
   }
 
   private clearSelectionPreview(): void {

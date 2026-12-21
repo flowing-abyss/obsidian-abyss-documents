@@ -15,7 +15,10 @@ import type {
   QuickHighlightState,
 } from './annotation-interaction-controller.js';
 import { AnnotationToolbar, type AnnotationToolbarIntent } from './annotation-toolbar.js';
-import type { ResolvedAnnotationPanelActivation } from './annotations-panel.js';
+import type {
+  AnnotationCardAction,
+  ResolvedAnnotationPanelActivation,
+} from './annotations-panel.js';
 import type { AnnotationSuggestionProvider } from './link-suggestions.js';
 import { type ReaderFeatures } from './reader-features.js';
 import type { ObsidianTheme } from './reading-profiles.js';
@@ -63,6 +66,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   private readonly focusReturn = new FocusReturn();
   private readonly intentHandler: (intent: ReaderShellIntent) => void;
   private annotationEditorGeneration = 0;
+  private editorRowId: string | undefined;
   private quickHighlightState: QuickHighlightState = { armed: false, color: '#ffd400' };
   private currentLayout: ReaderLayout = { pages: 'single', scrolling: 'continuous' };
   private sidebarValue: ReaderSidebar | null = null;
@@ -228,10 +232,38 @@ export class ReaderShell implements AnnotationInteractionHost {
           this.handleAnnotationEditorClose(request, lifecycle, reason, context);
         },
       },
-      { focusReturnTarget: lifecycle.sidebarInvoker, focusReturnTargetOwned },
+      {
+        dock: this.editorDock(lifecycle.sidebarInvoker),
+        focusReturnTarget: lifecycle.sidebarInvoker,
+        focusReturnTargetOwned,
+      },
     );
-    if (opened) this.annotationEditorGeneration = generation;
+    if (opened) {
+      this.annotationEditorGeneration = generation;
+      this.editorRowId = options.sidebarInvokerRowId;
+    }
     return opened;
+  }
+
+  private editorDock(invoker?: HTMLButtonElement): HTMLElement | undefined {
+    const sidebar = this.sidebarValue;
+    if (
+      invoker === undefined ||
+      sidebar?.isOpen !== true ||
+      sidebar.activeTab !== 'annotations' ||
+      sidebar.root.hasClass('is-mobile')
+    )
+      return undefined;
+    return sidebar.annotationsPanel?.root;
+  }
+
+  applySidebarAction(rowId: string, action: AnnotationCardAction): void {
+    if (this.editorRowId === rowId && this.annotationEditor.isOpen)
+      this.annotationEditor.applyCardAction(action);
+  }
+
+  private closeDock(): void {
+    if (this.annotationEditor.element.hasAttribute('data-docked')) this.closeAnnotationEditor();
   }
 
   private synchronizeAnnotationSelection(
@@ -395,7 +427,12 @@ export class ReaderShell implements AnnotationInteractionHost {
       this.body,
       {
         ...callbacks,
+        onTabChange: (tabId) => {
+          if (tabId !== 'annotations') this.closeDock();
+          callbacks.onTabChange(tabId);
+        },
         onClose: () => {
+          this.closeDock();
           this.setSidebarPressed(false);
           this.focusReturn.restore();
           this.announce('Document sidebar closed');

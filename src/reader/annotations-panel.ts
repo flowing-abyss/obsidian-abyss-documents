@@ -1,10 +1,11 @@
-import { setIcon } from 'obsidian';
+import { setIcon, type Menu } from 'obsidian';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { DocumentLocation } from '../document-core/document.js';
 import { maximizeReaderCounter, recordReaderPerformanceSample } from '../reader-performance.js';
 import type { AnnotationProjectionRow } from './annotation-projection.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { ownerWindow, type ReaderOwnerWindow } from './owner-dom.js';
+import { LongPressMenuGesture, ReaderMenus } from './reader-menus.js';
 import { RovingButtons } from './roving-buttons.js';
 import {
   bindPanelFilter,
@@ -52,7 +53,9 @@ export interface AnnotationColorFacet {
   readonly count: number;
 }
 
+export type AnnotationCardAction = 'comment' | 'color' | 'delete';
 export interface AnnotationPanelActivation {
+  readonly action?: AnnotationCardAction;
   readonly annotation: DocumentAnnotation;
   readonly clientPosition?: { readonly x: number; readonly y: number };
   readonly location: DocumentLocation;
@@ -65,11 +68,15 @@ export interface ResolvedAnnotationPanelActivation extends AnnotationPanelActiva
 }
 
 export interface AnnotationsPanelOptions {
+  readonly canCopyText?: boolean;
   readonly readOnly?: boolean;
   readonly colorMeanings?: Readonly<Record<string, string>>;
   readonly colorNames?: Readonly<Record<string, string>>;
+  readonly onCopy?: (annotation: DocumentAnnotation, kind: 'quote' | 'link') => void;
   readonly onActivate?: (activation: AnnotationPanelActivation) => void;
   readonly onNavigate: (location: DocumentLocation) => void;
+  readonly beforeSelect?: () => boolean;
+  readonly afterNavigate?: () => void;
   readonly onSelect?: (activation: AnnotationPanelActivation) => void;
   readonly onTransfer?: (annotation: DocumentAnnotation, transfer: DataTransfer) => void;
   readonly onTransferFailure?: (annotation: DocumentAnnotation, cause: unknown) => void;
@@ -81,6 +88,9 @@ export class AnnotationsPanel {
   private readonly controls: HTMLElement;
   private readonly contextStatus: HTMLElement;
   private readonly footer: HTMLElement;
+  private readonly menus: ReaderMenus;
+  private readonly gestures = new Map<string, LongPressMenuGesture>();
+  private readonly clearColors: HTMLButtonElement;
   private readonly list: HTMLElement;
   private readonly scrollHost: HTMLElement;
   private readonly status: HTMLElement;
@@ -158,6 +168,7 @@ export class AnnotationsPanel {
     const owner = ownerWindow(host);
     this.root = owner.createEl('section');
     this.configureRoot();
+    this.menus = new ReaderMenus(this.root);
     this.status = createStatus(owner);
     this.contextStatus = createContextStatus(owner);
     const search = createPanelSearch(this.root, 'abyss-annotation-controls', 'Filter annotations');
@@ -168,6 +179,12 @@ export class AnnotationsPanel {
     this.colors = colorControls.colors;
     this.colorSearch = colorControls.search;
     this.colorRows = colorControls.rows;
+    this.clearColors = this.colors.createEl('button', {
+      cls: 'abyss-annotation-color-chip',
+      text: 'All',
+      type: 'button',
+    });
+    this.configureClearColors();
     this.list = owner.createDiv();
     this.list.className = 'abyss-annotations-list';
     this.list.setAttribute('role', 'list');
@@ -182,9 +199,25 @@ export class AnnotationsPanel {
     this.setLoading();
   }
 
+  private configureClearColors(): void {
+    this.clearColors.dataset['clearColors'] = '';
+    this.clearColors.setAttribute('aria-label', 'Show all colors');
+    this.colors.prepend(this.clearColors);
+    this.clearColors.onclick = () => {
+      this.filter = { ...this.filter, colors: new Set() };
+      this.colorSearch.value = '';
+      this.resetVirtualScroll();
+      this.renderFacets();
+      this.applyFilter(true);
+    };
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.menus.unload();
+    this.clearColors.onclick = null;
+    this.pruneGestures(new Set());
     this.colorFocus?.unload();
     this.scrollHost.removeEventListener('scroll', this.onScroll);
     ownerWindow(this.root).removeEventListener('resize', this.onResize);
@@ -267,6 +300,7 @@ export class AnnotationsPanel {
     this.rowIds = new WeakMap();
     this.nativeIds = new WeakMap();
     this.nextRowId = 0;
+    this.pruneGestures(new Set());
     this.cardButtons.clear();
     this.cardEditButtons.clear();
     this.cardRows.clear();
@@ -476,17 +510,27 @@ export class AnnotationsPanel {
         normalize(facet.color).includes(query) ||
         normalize(facet.meaning).includes(query),
     );
-    const visible = [
-      ...this.displayColors.filter((facet) => selected.has(normalize(facet.color))),
-      ...matching.filter((facet) => !selected.has(normalize(facet.color))),
-    ]
+    setAttributeIfChanged(this.clearColors, 'aria-pressed', String(selected.size === 0));
+    const remaining = Math.max(0, MAX_COLOR_FACETS - selected.size);
+    const candidates = new Set(
+      matching.filter((facet) => !selected.has(normalize(facet.color))).slice(0, remaining),
+    );
+    const visible = this.displayColors
+      .filter((facet) => selected.has(normalize(facet.color)) || candidates.has(facet))
       .slice(0, MAX_COLOR_FACETS)
       .map((facet) => ({
         ...facet,
         accessibleLabel: this.colorFacetAccessibleLabel(facet),
         pressed: selected.has(normalize(facet.color)),
       }));
-    if (sameColorFacetPresentation(this.renderedColors, visible)) return;
+    if (sameColorFacetPresentation(this.renderedColors, visible)) {
+      visible.forEach((facet, index) => {
+        const chip = this.colorRows.children.item(index);
+        if (chip !== null && chip.getAttribute('aria-pressed') !== String(facet.pressed))
+          chip.setAttribute('aria-pressed', String(facet.pressed));
+      });
+      return;
+    }
     const focused = this.colorRows.querySelector<HTMLElement>(':focus')?.dataset['annotationColor'];
     this.renderedColors = visible;
     this.colorFocus?.unload();
@@ -598,8 +642,17 @@ export class AnnotationsPanel {
       this.lastFocusedVisualAnchor = null;
   }
 
+  private pruneGestures(retained: ReadonlySet<string>): void {
+    for (const [key, gesture] of this.gestures) {
+      if (retained.has(key)) continue;
+      gesture.destroy();
+      this.gestures.delete(key);
+    }
+  }
+
   private pruneCardCache(retainedRowIds: ReadonlySet<string>): void {
     this.pruneFocusTracking(retainedRowIds);
+    this.pruneGestures(retainedRowIds);
     for (const key of this.cardButtons.keys()) {
       if (!retainedRowIds.has(key)) this.cardButtons.delete(key);
     }
@@ -636,7 +689,17 @@ export class AnnotationsPanel {
     const button = ownerWindow(this.root).createEl('button');
     button.type = 'button';
     button.className = 'abyss-annotation-card';
+    const gesture = new LongPressMenuGesture(button, button.win, () => {
+      this.showCardMenu(button);
+    });
+    this.gestures.set(rowId, gesture);
+    button.addEventListener('pointerdown', gesture.onPointerDown);
+    button.addEventListener('pointermove', gesture.onPointerMove);
+    button.addEventListener('pointerup', gesture.onPointerUp);
+    button.addEventListener('pointercancel', gesture.onPointerCancel);
+    button.addEventListener('lostpointercapture', gesture.onPointerCancel);
     button.addEventListener('click', (event) => {
+      if (gesture.consumeClick()) return;
       this.onCardClick(button, event);
     });
     button.addEventListener('keydown', (event) => {
@@ -644,8 +707,10 @@ export class AnnotationsPanel {
     });
     button.addEventListener('contextmenu', (event) => {
       event.preventDefault();
-      button.focus();
-      this.activateCard(button, clientPosition(event, button));
+      const open = (): void => {
+        this.showCardMenu(button, event);
+      };
+      if (!gesture.handleContextMenu(event, open)) open();
     });
     this.cardButtons.set(rowId, button);
     return button;
@@ -701,7 +766,7 @@ export class AnnotationsPanel {
     }
     if (event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey)) {
       event.preventDefault();
-      this.activate(current, cardPosition(button));
+      this.showCardMenu(button);
       return;
     }
     if (event.key === 'F2') {
@@ -728,8 +793,13 @@ export class AnnotationsPanel {
     meaning.className = 'abyss-annotation-card-meaning';
     meaning.dataset['annotationMeaning'] = '';
     meaning.textContent = annotationMeaning(annotation, this.options.colorMeanings);
+    const ink = inkPreview(header, annotation);
+    if (ink !== null) {
+      header.append(page, separator, meaning, ink);
+      return header;
+    }
     const color = nonEmpty(annotation.color);
-    if (color === null) {
+    if (color === null || nonEmpty(annotation.selectedText) !== null) {
       header.append(page, separator, meaning);
       return header;
     }
@@ -804,17 +874,11 @@ export class AnnotationsPanel {
     annotation: DocumentAnnotation,
     rowId: string,
   ): void {
-    if (this.writableRows.get(rowId) !== true) {
-      this.cardEditButtons.get(rowId)?.remove();
-      this.cardEditButtons.delete(rowId);
-      return;
-    }
     let action = this.cardEditButtons.get(rowId);
     if (action === undefined) {
       action = this.createCardEditButton(rowId, row);
       this.cardEditButtons.set(rowId, action);
     }
-    setStyleIfChanged(action, '--abyss-annotation-color', annotation.color ?? 'transparent');
     this.configureCardEditButton(action, annotation);
     if (action.parentElement !== row) row.append(action);
   }
@@ -825,7 +889,7 @@ export class AnnotationsPanel {
       (color === null ? null : colorSetting(color, this.options.colorNames)) ??
       (color === null ? null : colorSetting(color, this.options.colorMeanings)) ??
       (color === null ? 'No color' : 'Custom color');
-    const label = `Edit annotation, ${semanticColor}`;
+    const label = `Annotation actions, ${semanticColor}`;
     if (action.getAttribute('aria-label') !== label) updateIconButtonLabel(action, label);
   }
 
@@ -835,18 +899,113 @@ export class AnnotationsPanel {
       icon: 'ellipsis',
       classes: ['abyss-annotation-card-edit'],
     });
-    action.dataset['action'] = 'edit-annotation';
-    action.setAttribute('aria-haspopup', 'dialog');
-
-    action.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      const card = this.cardButtons.get(rowId);
-      if (card === undefined || !this.list.contains(card)) return;
-      card.focus();
-      this.activateCard(card, cardPosition(card));
+    action.dataset['action'] = 'annotation-actions';
+    action.setAttribute('aria-haspopup', 'menu');
+    action.setAttribute('aria-expanded', 'false');
+    action.addEventListener('click', () => {
+      this.showCardMenu(action);
     });
+    action.addEventListener('keydown', (event) => {
+      if (event.key !== 'ArrowDown') return;
+      event.preventDefault();
+      this.showCardMenu(action);
+    });
+    action.dataset['annotationRowId'] = rowId;
     return action;
+  }
+
+  private showCardMenu(trigger: HTMLButtonElement, event?: MouseEvent): void {
+    const id = trigger.dataset['annotationRowId'];
+    if (id === undefined) return;
+    const card = this.cardButtons.get(id);
+    if (card === undefined || !this.list.contains(card)) return;
+    this.setRovingRow(id);
+    trigger.focus({ preventScroll: true });
+    this.menus.show(
+      trigger,
+      (menu) => {
+        this.populateCardMenu(menu, id, card);
+      },
+      event,
+    );
+  }
+
+  private populateCardMenu(menu: Menu, id: string, card: HTMLButtonElement): void {
+    const item = this.cardAnnotations.get(card);
+    if (item === undefined) return;
+    const add = (
+      title: string,
+      icon: string,
+      run: (annotation: DocumentAnnotation) => void,
+    ): void => {
+      menu.addItem((entry) =>
+        entry
+          .setTitle(title)
+          .setIcon(icon)
+          .onClick(() => {
+            const current = this.cardAnnotations.get(card);
+            if (
+              this.destroyed ||
+              this.cardButtons.get(id) !== card ||
+              current === undefined ||
+              !this.list.contains(card)
+            )
+              return;
+            run(current);
+          }),
+      );
+    };
+    add('Go to annotation', 'locate', (annotation) => {
+      this.navigate(annotation);
+    });
+    const edit = (title: string, icon: string, action: AnnotationCardAction): void => {
+      if (!this.allowed(item, id, action)) return;
+      add(title, icon, (annotation) => {
+        if (!this.allowed(annotation, id, action)) return;
+        card.focus({ preventScroll: true });
+        this.activate(annotation, cardPosition(card), action);
+      });
+    };
+    edit(
+      nonEmpty(item.comment) === null ? 'Add comment' : 'Edit comment',
+      'message-square',
+      'comment',
+    );
+    edit('Change color', 'palette', 'color');
+    if (this.writableRows.get(id) !== true)
+      add('View annotation', 'info', (annotation) => {
+        this.activate(annotation, cardPosition(card));
+      });
+    this.addCopyActions(item, id, add);
+    edit('Delete annotation', 'trash-2', 'delete');
+  }
+
+  private addCopyActions(
+    item: DocumentAnnotation,
+    id: string,
+    add: (title: string, icon: string, run: (annotation: DocumentAnnotation) => void) => void,
+  ): void {
+    if (this.options.onCopy !== undefined) {
+      if (this.options.canCopyText === true && nonEmpty(item.selectedText) !== null)
+        add('Copy quote', 'copy', (annotation) => this.options.onCopy?.(annotation, 'quote'));
+      if (this.canCopyLink(item, id))
+        add('Copy link', 'link', (annotation) => {
+          if (this.canCopyLink(annotation, id)) this.options.onCopy?.(annotation, 'link');
+        });
+    }
+  }
+
+  private canCopyLink(annotation: DocumentAnnotation, id: string): boolean {
+    if (!isTransferableAnnotation(annotation) || this.provisionalRowIds.has(id)) return false;
+    const row = this.projectionRows?.find((candidate) => candidate.key === id);
+    return row === undefined || row.nativeId !== row.runtimeId;
+  }
+
+  private allowed(item: DocumentAnnotation, id: string, action: AnnotationCardAction): boolean {
+    return (
+      this.writableRows.get(id) === true &&
+      item.capabilities[action === 'delete' ? 'deletion' : action].available
+    );
   }
 
   private annotationForRow(row: HTMLElement): DocumentAnnotation | null {
@@ -927,19 +1086,23 @@ export class AnnotationsPanel {
   }
 
   private navigate(annotation: DocumentAnnotation): void {
+    if (this.options.beforeSelect?.() === false) return;
     this.selectAnnotationState(annotation);
     const target = this.activationFor(annotation);
     if (this.options.onSelect !== undefined) this.options.onSelect(target);
     else this.options.onNavigate(target.location);
+    this.options.afterNavigate?.();
   }
 
   private activate(
     annotation: DocumentAnnotation,
     clientPosition?: { readonly x: number; readonly y: number },
+    action?: AnnotationCardAction,
   ): void {
     this.selectAnnotationState(annotation);
     const target = this.activationFor(annotation, clientPosition);
-    if (this.options.onActivate !== undefined) this.options.onActivate(target);
+    if (this.options.onActivate !== undefined)
+      this.options.onActivate(action === undefined ? target : { ...target, action });
     else this.options.onNavigate(target.location);
   }
 
@@ -1314,6 +1477,7 @@ function sameCardContent(
     (current !== undefined &&
       annotationPage(current) === annotationPage(next) &&
       current.type === next.type &&
+      (next.type !== 'ink' || current.anchor === next.anchor) &&
       current.externalType === next.externalType &&
       current.color === next.color &&
       nonEmpty(current.selectedText) === nonEmpty(next.selectedText) &&
@@ -1347,8 +1511,7 @@ function sameColorFacetPresentation(
         facet.color === candidate?.color &&
         facet.meaning === candidate.meaning &&
         facet.count === candidate.count &&
-        facet.accessibleLabel === candidate.accessibleLabel &&
-        facet.pressed === candidate.pressed
+        facet.accessibleLabel === candidate.accessibleLabel
       );
     })
   );
@@ -1366,6 +1529,7 @@ function sameProjectionRows(
         row.key === candidate?.key &&
         row.annotation === candidate.annotation &&
         row.nativeId === candidate.nativeId &&
+        row.runtimeId === candidate.runtimeId &&
         row.provisionalId === candidate.provisionalId &&
         row.writable === candidate.writable
       );
@@ -1471,19 +1635,6 @@ function measuredCardHeight(card: HTMLElement): number {
   return rectHeight + (Number.isFinite(margin) ? margin : 0);
 }
 
-function clientPosition(
-  event: MouseEvent,
-  card: HTMLElement,
-): { readonly x: number; readonly y: number } | undefined {
-  if (
-    Number.isFinite(event.clientX) &&
-    Number.isFinite(event.clientY) &&
-    (event.clientX !== 0 || event.clientY !== 0)
-  )
-    return { x: event.clientX, y: event.clientY };
-  return cardPosition(card);
-}
-
 function cardPosition(card: HTMLElement): { readonly x: number; readonly y: number } | undefined {
   const { bottom, left } = card.getBoundingClientRect();
   if (!Number.isFinite(left) || !Number.isFinite(bottom) || (left === 0 && bottom === 0))
@@ -1517,6 +1668,40 @@ function annotationMeaning(
   const configured = color === null ? null : colorSetting(color, meanings);
   if (configured !== null) return configured;
   return annotationTypeLabel(annotation);
+}
+
+function inkPreview(header: HTMLElement, annotation: DocumentAnnotation): SVGSVGElement | null {
+  const { anchor } = annotation;
+  if (anchor.kind !== 'fixed-page' || anchor.geometry.kind !== 'ink') return null;
+  const paths = anchor.geometry.paths
+    .slice(0, 32)
+    .filter((path) => path.length > 0)
+    .map((path) => {
+      const stride = Math.ceil(path.length / 128);
+      return path.filter((_, index) => index % stride === 0 || index === path.length - 1);
+    });
+  const points = paths.flat();
+  if (points.length === 0) return null;
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const left = Math.min(...xs);
+  const top = Math.min(...ys);
+  const width = Math.max(1, Math.max(...xs) - left);
+  const height = Math.max(1, Math.max(...ys) - top);
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = header.doc.createElementNS(ns, 'svg');
+  svg.setAttribute('class', 'abyss-annotation-ink');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('viewBox', [left, top, width, height].join(' '));
+  svg.style.color = annotation.color ?? 'var(--text-muted)';
+  const line = header.doc.createElementNS(ns, 'path');
+  line.setAttribute(
+    'd',
+    paths.map((path) => `M${path.map(({ x, y }) => [x, y].join(' ')).join('L')}`).join(''),
+  );
+  line.setAttribute('vector-effect', 'non-scaling-stroke');
+  svg.append(line);
+  return svg;
 }
 
 function annotationTypeLabel(annotation: DocumentAnnotation): string {

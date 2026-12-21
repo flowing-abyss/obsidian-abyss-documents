@@ -1,3 +1,4 @@
+import { Menu } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import { asAnnotationId } from '../document-core/annotations.js';
@@ -559,7 +560,7 @@ describe('AnnotationsPanel', () => {
     }
   });
 
-  it('keeps keyboard focus on the same color when the chosen filter moves to the front', () => {
+  it('keeps order, DOM identity and keyboard focus when toggling filters and clearing all', () => {
     const root = createDiv();
     root.doc.body.append(root);
     const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
@@ -578,6 +579,11 @@ describe('AnnotationsPanel', () => {
       expect(focused?.getAttribute('tabindex')).toBe('0');
       expect(focused?.getAttribute('data-annotation-color')).toBe(chip.dataset['annotationColor']);
       expect(focused?.getAttribute('aria-pressed')).toBe('true');
+      expect(root.querySelectorAll('[data-annotation-color]')[1]).toBe(chip);
+      expect(focused).toBe(chip);
+      root.querySelector<HTMLButtonElement>('[data-clear-colors]')?.click();
+      expect(chip.getAttribute('aria-pressed')).toBe('false');
+      expect(panel.visibleIds()).toHaveLength(2);
     } finally {
       panel.destroy();
       root.remove();
@@ -650,6 +656,39 @@ describe('AnnotationsPanel', () => {
     );
     expect(annotationScrollHost(root).contains(colors)).toBe(false);
     expect(root.querySelector('[data-section="tags"]')).toBeNull();
+  });
+
+  it('shows ink paths in place of a second color dot', () => {
+    const host = createDiv();
+    const panel = new AnnotationsPanel(host, { onNavigate: vi.fn() });
+    const ink = annotation(0, {
+      type: 'ink',
+      selectedText: null,
+      anchor: {
+        kind: 'fixed-page',
+        pageIndex: 0,
+        coordinateSpace: 'page-points-top-left',
+        geometry: {
+          kind: 'ink',
+          paths: [
+            [
+              { x: 55, y: 20 },
+              { x: 70, y: 30 },
+            ],
+            [
+              { x: 22, y: 5 },
+              { x: 23, y: 7 },
+            ],
+          ],
+        },
+      },
+    });
+    panel.setAnnotations([ink]);
+    expect(host.querySelector('.abyss-annotation-card svg path')?.getAttribute('d')).toMatch(
+      /M55 20L70 30M22 5L23 7/u,
+    );
+    expect(host.querySelector('[data-annotation-color-swatch]')).toBeNull();
+    panel.destroy();
   });
 
   it('renders deterministic compact headers without unsupported or custom-color jargon', () => {
@@ -1344,11 +1383,7 @@ describe('AnnotationsPanel', () => {
     expect(firstCard?.style.getPropertyValue('--abyss-annotation-color')).toBe('');
     expect(quote?.style.getPropertyValue('--abyss-annotation-color')).toBe('#ffd400');
     expect(comment?.style.getPropertyValue('--abyss-annotation-color')).toBe('');
-    expect(
-      firstCard
-        ?.querySelector<HTMLElement>('[data-annotation-color-swatch]')
-        ?.style.getPropertyValue('--abyss-annotation-color'),
-    ).toBe('#ffd400');
+    expect(firstCard?.querySelector('[data-annotation-color-swatch]')).toBeNull();
 
     firstCard?.focus();
     firstCard?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }));
@@ -1474,6 +1509,7 @@ describe('AnnotationsPanel', () => {
     for (const init of [
       { key: 'Enter' },
       { key: ' ' },
+      { key: 'F2' },
       { key: 'ContextMenu' },
       { key: 'F10', shiftKey: true },
     ] satisfies KeyboardEventInit[]) {
@@ -1497,14 +1533,117 @@ describe('AnnotationsPanel', () => {
     expect(onNavigate.mock.calls.map(([location]) => location)).toEqual(
       Array.from({ length: 3 }, () => expectedContextActivation.location),
     );
-    expect(onActivate.mock.calls.map(([activation]) => activation)).toEqual(
-      Array.from({ length: 3 }, () => expectedContextActivation),
-    );
+    expect(onActivate.mock.calls.map(([activation]) => activation)).toEqual([
+      expectedContextActivation,
+    ]);
     const selected = root.querySelectorAll('.abyss-annotation-card[aria-current="true"]');
     expect(selected).toHaveLength(1);
     expect(selected[0]?.getAttribute('data-annotation-row-id')).toBe('overlap-second-row');
     panel.destroy();
     root.remove();
+  });
+
+  it('exposes only supported native menu actions and routes edits by row', () => {
+    const choices = new Map<string, () => void>();
+    vi.spyOn(Menu.prototype, 'addItem').mockImplementation(function (this: Menu, callback) {
+      let title = '';
+      const item = {
+        setTitle(text: string) {
+          title = text;
+          return item;
+        },
+        setIcon() {
+          return item;
+        },
+        onClick(action: () => void) {
+          choices.set(title, action);
+          return item;
+        },
+      };
+      callback(item as never);
+      return this;
+    });
+    const root = createDiv();
+    const onActivate = vi.fn();
+    const onCopy = vi.fn();
+    const panel = new AnnotationsPanel(root, {
+      onNavigate: vi.fn(),
+      onActivate,
+      onCopy,
+      canCopyText: true,
+    });
+    const item = annotation(0, {
+      comment: '',
+      capabilities: {
+        ...annotation(0).capabilities,
+        comment: { available: true },
+        deletion: { available: true },
+      },
+    });
+    panel.setProjectedAnnotations([
+      { key: 'a', nativeId: '389R', writable: true, annotation: item },
+    ]);
+    root.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit')?.click();
+    expect([...choices.keys()]).toEqual([
+      'Go to annotation',
+      'Add comment',
+      'Copy quote',
+      'Copy link',
+      'Delete annotation',
+    ]);
+    choices.get('Copy quote')?.();
+    expect(onCopy).toHaveBeenCalledWith(item, 'quote');
+    choices.get('Add comment')?.();
+    expect(onActivate).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'comment', rowId: 'a' }),
+    );
+    choices.get('Delete annotation')?.();
+    expect(onActivate).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'delete', nativeId: '389R' }),
+    );
+    panel.setProjectedAnnotations([]);
+    choices.get('Delete annotation')?.();
+    expect(onActivate).toHaveBeenCalledTimes(2);
+    panel.destroy();
+    choices.clear();
+    const host = createDiv();
+    const protectedPanel = new AnnotationsPanel(host, {
+      onNavigate: vi.fn(),
+      onCopy,
+      canCopyText: false,
+    });
+    protectedPanel.setProjectedAnnotations([
+      { key: 'b', nativeId: 'runtime', runtimeId: 'runtime', writable: true, annotation: item },
+    ]);
+    host.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit')?.click();
+    expect(choices.has('Copy link')).toBe(false);
+    expect(choices.has('Copy quote')).toBe(false);
+    protectedPanel.setProjectedAnnotations([
+      { key: 'b', nativeId: 'verified', runtimeId: 'runtime', writable: true, annotation: item },
+    ]);
+    host
+      .querySelector<HTMLButtonElement>('.abyss-annotation-card')
+      ?.dispatchEvent(new MouseEvent('contextmenu'));
+    expect(choices.has('Copy link')).toBe(true);
+    protectedPanel.destroy();
+  });
+
+  it('keeps the previous selection when its edit cannot flush', () => {
+    const root = createDiv();
+    const onSelect = vi.fn();
+    const panel = new AnnotationsPanel(root, {
+      onNavigate: vi.fn(),
+      beforeSelect: () => false,
+      onSelect,
+    });
+    panel.setAnnotations([annotation(0), annotation(1)]);
+    panel.selectAnnotation('annotation-0', false);
+    root.querySelector<HTMLButtonElement>('[data-annotation-id="annotation-1"]')?.click();
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(root.querySelector('[aria-current=true]')?.getAttribute('data-annotation-id')).toBe(
+      'annotation-0',
+    );
+    panel.destroy();
   });
 
   it('routes every compact writable-card edit gesture through the one activation callback', () => {
@@ -1538,26 +1677,16 @@ describe('AnnotationsPanel', () => {
     expect(onSelect).toHaveBeenCalledTimes(2);
     expect(onActivate).not.toHaveBeenCalled();
 
+    edit.click();
+    expect(edit.getAttribute('aria-expanded')).toBe('true');
+    expect(onActivate).not.toHaveBeenCalled();
     const editGestures = [
-      () => {
-        edit.click();
-      },
       () => {
         comment.click();
       },
       () =>
         card.dispatchEvent(
           new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'F2' }),
-        ),
-      () => card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
-      () =>
-        card.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            bubbles: true,
-            cancelable: true,
-            key: 'F10',
-            shiftKey: true,
-          }),
         ),
     ];
     for (const [index, gesture] of editGestures.entries()) {
@@ -1581,7 +1710,7 @@ describe('AnnotationsPanel', () => {
     root.remove();
   });
 
-  it('keeps comments visible and exposes a geometry-neutral sibling edit trigger only when writable', () => {
+  it('keeps comments visible and exposes a geometry-neutral sibling menu trigger for every row', () => {
     const root = createDiv();
     const panel = new AnnotationsPanel(root, { onActivate: vi.fn(), onNavigate: vi.fn() });
     panel.setProjectedAnnotations([
@@ -1622,7 +1751,7 @@ describe('AnnotationsPanel', () => {
       Array.from(root.querySelectorAll('[data-annotation-comment]'), (node) => node.textContent),
     ).toEqual(['Writable note', 'Read-only note', 'Provisional but writable note']);
     expect(writableRow?.querySelector(':scope > .abyss-annotation-card-edit')).not.toBeNull();
-    expect(readOnlyRow?.querySelector(':scope > .abyss-annotation-card-edit')).toBeNull();
+    expect(readOnlyRow?.querySelector(':scope > .abyss-annotation-card-edit')).not.toBeNull();
     expect(provisionalRow?.querySelector(':scope > .abyss-annotation-card-edit')).not.toBeNull();
     expect(
       writableRow?.querySelector('.abyss-annotation-card .abyss-annotation-card-edit'),
@@ -1648,21 +1777,21 @@ describe('AnnotationsPanel', () => {
     const action = root.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit');
     if (action === null) throw new Error('Expected the writable edit trigger.');
     expect({ label: action.getAttribute('aria-label'), title: action.title }).toEqual({
-      label: 'Edit annotation, Green',
+      label: 'Annotation actions, Green',
       title: '',
     });
 
     panel.setProjectedAnnotations([{ ...row, annotation: annotation(0, { color: '#00aa44' }) }]);
     expect(root.querySelector('.abyss-annotation-card-edit')).toBe(action);
     expect({ label: action.getAttribute('aria-label'), title: action.title }).toEqual({
-      label: 'Edit annotation, Question',
+      label: 'Annotation actions, Question',
       title: '',
     });
 
     panel.setProjectedAnnotations([{ ...row, annotation: annotation(0, { color: '#123456' }) }]);
     expect(root.querySelector('.abyss-annotation-card-edit')).toBe(action);
     expect({ label: action.getAttribute('aria-label'), title: action.title }).toEqual({
-      label: 'Edit annotation, Custom color',
+      label: 'Annotation actions, Custom color',
       title: '',
     });
     panel.destroy();
@@ -1717,7 +1846,7 @@ describe('AnnotationsPanel', () => {
       root.querySelector(
         '.abyss-annotation-card-row[data-annotation-row-id="first-row"] > .abyss-annotation-card-edit',
       ),
-    ).toBeNull();
+    ).not.toBeNull();
     expect(root.querySelector('.abyss-annotation-card[data-annotation-row-id="second-row"]')).toBe(
       unrelatedCard,
     );
@@ -1779,7 +1908,8 @@ describe('AnnotationsPanel', () => {
     card.dispatchEvent(event);
 
     expect(event.defaultPrevented).toBe(true);
-    expect(onActivate).toHaveBeenCalledOnce();
+    expect(onActivate).not.toHaveBeenCalled();
+    expect(card.getAttribute('aria-expanded')).toBe('true');
     expect(root.querySelector('.abyss-annotation-card-actions')).toBeNull();
     expect(root.textContent).not.toMatch(/Copy|Insert/u);
     panel.destroy();
@@ -2076,7 +2206,7 @@ describe('AnnotationsPanel retained presentation', () => {
     expect(card.querySelector('[data-annotation-quote]')).toBe(quote);
     expect(card.querySelector('[data-annotation-comment]')).toBe(comment);
     expect(observer.takeRecords()).toEqual([]);
-    action.click();
+    card.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2' }));
     expect(onActivate).toHaveBeenLastCalledWith(
       expect.objectContaining({ annotation: latest, nativeId: 'native-after' }),
     );
@@ -2251,11 +2381,7 @@ describe('AnnotationsPanel differential projection rendering', () => {
       { ...row, annotation: { ...row.annotation, color: '#123456' } },
     ]);
 
-    expect(
-      root
-        .querySelector<HTMLElement>('[data-annotation-color-swatch]')
-        ?.style.getPropertyValue('--abyss-annotation-color'),
-    ).toBe('#123456');
+    expect(root.querySelector('[data-annotation-color-swatch]')).toBeNull();
     expect(
       root
         .querySelector<HTMLElement>('[data-annotation-quote]')

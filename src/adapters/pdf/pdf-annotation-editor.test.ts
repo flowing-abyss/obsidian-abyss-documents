@@ -7625,6 +7625,22 @@ describe('PdfAnnotationEditor contextual close paint boundary', () => {
     }
   });
 
+  it('releases the highlight caret before a clicked input receives focus during close paint', async () => {
+    const current = await closePaintFixture();
+    try {
+      const closing = current.editor.abortInteraction('Closing to edit the search query.');
+      expect(current.uiManager.unselectAll).toHaveBeenCalledOnce();
+      expect(current.viewer.annotationEditorMode).toBe(9);
+      await current.frame();
+      await current.frame();
+      await closing;
+      expect(current.viewer.annotationEditorMode).toBe(0);
+      expect(current.uiManager.unselectAll).toHaveBeenCalledOnce();
+    } finally {
+      current.dispose();
+    }
+  });
+
   it('immediately closes a connected contextual editor when suspending interactions', async () => {
     const current = await closePaintFixture();
     try {

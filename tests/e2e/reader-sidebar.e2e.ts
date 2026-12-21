@@ -1,6 +1,7 @@
 import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, beforeEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
+import { chooseCardAction } from './annotation-menu.js';
 import { waitForPdfPageReady } from './pdf-ready.js';
 
 import {
@@ -610,6 +611,7 @@ async function prepareTenThousandDeleteScenario(): Promise<TenThousandDeleteTarg
     return { annotationId, rowId };
   });
   await $('.abyss-annotation-card[tabindex="0"]').click({ button: 'right' });
+  await chooseCardAction('comment');
   await expect($('[data-annotation-editor-popover]')).toBeDisplayed();
   await expect($('[data-action="delete-annotation"]')).toBeEnabled();
   await waitForAnnotationProjectionToSettle();
@@ -951,6 +953,7 @@ describe('PDF reader sidebar', () => {
     const annotationCard = $('.abyss-annotation-card');
     await annotationCard.waitForExist({ timeout: 10_000 });
     await annotationCard.click({ button: 'right' });
+    await chooseCardAction('comment');
     const search = $('[data-annotation-search]');
     const popover = $('[data-annotation-editor-popover]');
     await expect(popover).toBeDisplayed();
@@ -1368,7 +1371,7 @@ describe('PDF reader sidebar', () => {
     });
     expect(initial).toMatchObject({
       chipCount: 12,
-      editTriggerLabel: expect.stringMatching(/^Edit annotation, .+/u),
+      editTriggerLabel: expect.stringMatching(/^Annotation actions, .+/u),
       editTriggerNested: false,
       forbiddenCopy: false,
       hasLinkRegion: false,
@@ -1514,6 +1517,7 @@ describe('PDF reader sidebar', () => {
       })),
     ).toEqual({ selectedEditors: 0, visiblePopovers: 0 });
     await $('.abyss-annotation-card-edit').click();
+    await chooseCardAction('comment');
     await expect($('[data-annotation-editor-popover]')).toBeDisplayed();
     await expect($('textarea[aria-label="Comment"]')).toHaveValue(
       expect.stringContaining('Annotation 00001'),
@@ -1669,6 +1673,7 @@ describe('PDF reader sidebar', () => {
         return { prevented: event.defaultPrevented, rowId };
       }, gesture);
       expect(activation.prevented).toBe(true);
+      await chooseCardAction('comment');
       await expect($('[data-annotation-editor-popover]')).toBeDisplayed();
       const editorGeometry = await browser.execute(() => {
         const editors = Array.from(

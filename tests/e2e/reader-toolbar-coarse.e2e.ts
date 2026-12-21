@@ -38,7 +38,7 @@ async function openPdf(): Promise<void> {
     { pluginId },
   );
   await $('[data-abyss-document]').waitForDisplayed({ timeout: 15_000 });
-  await $('[data-control="quick-highlight-menu"]').waitForExist({ timeout: 15_000 });
+  await $('[data-annotation-tool="highlight"]').waitForExist({ timeout: 15_000 });
 }
 
 async function targetCenter(selector: string): Promise<{ x: number; y: number }> {
@@ -288,10 +288,8 @@ describe('reader toolbar under a 390px coarse pointer', () => {
         .filter((element) => element.offsetParent !== null)
         .map((element) => element.getBoundingClientRect());
       const main = toolbar.querySelector('[data-annotation-tool="highlight"]');
-      const menu = toolbar.querySelector('[data-control="quick-highlight-menu"]');
-      if (main === null || menu === null) throw new Error('Quick highlight split unavailable.');
+      if (main === null) throw new Error('Quick highlight unavailable.');
       const mainBounds = main.getBoundingClientRect();
-      const menuBounds = menu.getBoundingClientRect();
       const toolbarBounds = toolbar.getBoundingClientRect();
       const toolbarStyle = getComputedStyle(toolbar);
       const toolbarContentLeft = toolbarBounds.left + Number.parseFloat(toolbarStyle.paddingLeft);
@@ -344,11 +342,8 @@ describe('reader toolbar under a 390px coarse pointer', () => {
             ),
         ),
         overflow: toolbar.scrollWidth - toolbar.clientWidth,
-        splitAligned:
-          mainBounds.right === menuBounds.left &&
-          mainBounds.top === menuBounds.top &&
-          mainBounds.bottom === menuBounds.bottom,
-        splitSize: [mainBounds.width, mainBounds.height, menuBounds.width, menuBounds.height],
+        menu: main.getAttribute('aria-haspopup'),
+        size: [mainBounds.width, mainBounds.height],
         zones: zones.map((zone) => zone.dataset['toolbarZone']),
       };
     });
@@ -359,8 +354,8 @@ describe('reader toolbar under a 390px coarse pointer', () => {
     expect(geometry.allTouchSized).toBe(true);
     expect(geometry.correctRow).toBe(true);
     expect(geometry.noOverlap).toBe(true);
-    expect(geometry.splitAligned).toBe(true);
-    expect(geometry.splitSize).toEqual([44, 44, 44, 44]);
+    expect(geometry.menu).toBe('menu');
+    expect(geometry.size).toEqual([44, 44]);
     expect(geometry.zones).toEqual(['left', 'center', 'right']);
     expect(
       geometry.directNavigation.map(({ control, height, visible, width }) => ({
@@ -374,11 +369,8 @@ describe('reader toolbar under a 390px coarse pointer', () => {
       { control: 'next-page', touchSized: true, visible: true },
     ]);
 
-    await touchMenu('quick-highlight-menu');
-    await expect($('[data-control="quick-highlight-menu"]')).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
+    expect(await longPressQuick()).toBe(1);
+    await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-expanded', 'true');
     await clickOutsideMenu();
     await expect($('.menu')).not.toBeDisplayed();
     await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'false');

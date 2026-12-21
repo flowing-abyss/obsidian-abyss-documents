@@ -449,7 +449,9 @@ describe('PDF annotation interaction integration', () => {
     ]);
     expect(test.discarded).toEqual([]);
     expect(test.failed).toEqual([]);
-    expect(test.opened).toEqual([]);
+    expect(test.opened.map((request) => request.target)).toEqual(
+      test.committed.map(({ annotation }) => ({ kind: 'annotation', annotation })),
+    );
     expect(test.controller.quickHighlightArmed).toBe(true);
     test.controller.destroy();
   });

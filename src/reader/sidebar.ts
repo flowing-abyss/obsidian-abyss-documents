@@ -23,17 +23,20 @@ export type { ReaderSidebarTab } from './reader-features.js';
 const SIDEBAR_INSTANCE_COUNTS = new WeakMap<Document, number>();
 
 export interface ReaderSidebarCallbacks {
+  readonly canCopyText?: boolean;
   readonly annotationReadOnly?: boolean;
   readonly annotationColorMeanings?: Readonly<Record<string, string>>;
   readonly annotationColorNames?: Readonly<Record<string, string>>;
   readonly onClose: () => void;
   readonly onAnnotationNavigate?: (location: DocumentLocation) => void;
+  readonly beforeAnnotationSelect?: () => boolean;
   readonly onAnnotationSelect?: (activation: AnnotationPanelActivation) => void;
+  readonly onAnnotationCopy?: AnnotationsPanelOptions['onCopy'];
   readonly onAnnotationActivate?: (activation: AnnotationPanelActivation) => void;
   readonly onAnnotationTransfer?: (annotation: DocumentAnnotation, transfer: DataTransfer) => void;
   readonly onAnnotationTransferFailure?: (annotation: DocumentAnnotation, cause: unknown) => void;
   readonly onTabChange: (tab: ReaderSidebarTab) => void;
-  readonly onOutlineNavigate: (location: DocumentLocation) => void;
+  readonly onOutlineNavigate: (location: DocumentLocation, label: string) => void;
   readonly onSearchNavigate: (hit: SearchHit, index: number, kind: SearchNavigationKind) => void;
   readonly onSearchQuery: (query: string) => void;
 }
@@ -84,15 +87,17 @@ export class ReaderSidebar {
     host.append(this.root);
 
     if (this.tabButtons.has('outline'))
-      this.outlinePanel = new OutlinePanel(this.panelHost, (location) => {
-        callbacks.onOutlineNavigate(location);
+      this.outlinePanel = new OutlinePanel(this.panelHost, (location, label) => {
+        callbacks.onOutlineNavigate(location, label);
         this.dismissOverlay();
       });
     if (this.tabButtons.has('annotations'))
-      this.annotationsPanel = new AnnotationsPanel(
-        this.panelHost,
-        annotationPanelOptions(callbacks),
-      );
+      this.annotationsPanel = new AnnotationsPanel(this.panelHost, {
+        ...annotationPanelOptions(callbacks),
+        afterNavigate: () => {
+          this.dismissOverlay();
+        },
+      });
     const searchCallbacks: SearchPanelCallbacks = {
       onClose: () => {
         this.close();
@@ -264,11 +269,16 @@ export class ReaderSidebar {
 
 function annotationPanelOptions(callbacks: ReaderSidebarCallbacks): AnnotationsPanelOptions {
   const options: AnnotationsPanelOptions = {
+    canCopyText: callbacks.canCopyText === true,
     readOnly: callbacks.annotationReadOnly === true,
     onNavigate: callbacks.onAnnotationNavigate ?? (() => undefined),
   };
+  if (callbacks.onAnnotationCopy !== undefined)
+    Object.assign(options, { onCopy: callbacks.onAnnotationCopy });
   if (callbacks.onAnnotationActivate !== undefined)
     Object.assign(options, { onActivate: callbacks.onAnnotationActivate });
+  if (callbacks.beforeAnnotationSelect !== undefined)
+    Object.assign(options, { beforeSelect: callbacks.beforeAnnotationSelect });
   if (callbacks.onAnnotationSelect !== undefined)
     Object.assign(options, { onSelect: callbacks.onAnnotationSelect });
   if (callbacks.annotationColorMeanings !== undefined)

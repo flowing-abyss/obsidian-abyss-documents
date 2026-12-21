@@ -534,6 +534,10 @@ export class AnnotationInteractionController {
     this.options.onSelectionCreateCommit?.(creation, result);
     if (materializeEditor) this.ownedSelectionRevision = revision;
     this.interaction.releaseSelection?.(creation.selection.token);
+    if (!materializeEditor && this.stickyArmed && this.queuedStickySelection === null) {
+      const { left: x, bottom: y } = creation.selection.clientRect;
+      this.handleAnnotationFocus({ annotations: [result], editable: true, position: { x, y } });
+    }
   }
 
   private failSelectionCreation(

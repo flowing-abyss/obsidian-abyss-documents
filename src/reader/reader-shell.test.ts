@@ -84,6 +84,27 @@ function openFromSidebar(
 }
 
 describe('ReaderShell', () => {
+  it('docks the shared editor with the sidebar and limits direct actions to the bound row', () => {
+    const host = document.body.createDiv();
+    const shell = new ReaderShell(host);
+    const item = annotation('sidebar');
+    const panel = openAnnotationSidebar(shell, [item]).annotationsPanel;
+    panel?.selectAnnotation('native-1', false);
+    const request = annotationEditorRequest(item);
+    openFromSidebar(shell, request, 'row-1');
+    shell.applySidebarAction('row-1', 'comment');
+    const comment = panel?.root.querySelector<HTMLTextAreaElement>('textarea');
+    expect(comment).toBeTruthy();
+    expect(document.activeElement).toBe(comment);
+    shell.applySidebarAction('stale', 'delete');
+    expect(request.onDelete).not.toHaveBeenCalled();
+    shell.applySidebarAction('row-1', 'delete');
+    expect(request.onDelete).toHaveBeenCalledWith([item]);
+    shell.openAnnotationEditor(request);
+    expect(panel?.root.querySelector('textarea')).toBeNull();
+    shell.destroy();
+    host.remove();
+  });
   it('uses horizontal arrow keys for page navigation only in paged reading mode', () => {
     const host = document.body.createDiv();
     const intents: unknown[] = [];
@@ -909,7 +930,7 @@ describe('ReaderShell', () => {
     host.remove();
   });
 
-  it.each(['fit-menu', 'quick-highlight-menu'])(
+  it.each(['fit', 'highlight'])(
     'consumes only the Escape closing %s and accepts a second press before the next frame',
     (control) => {
       const host = document.body.createDiv();
@@ -919,9 +940,11 @@ describe('ReaderShell', () => {
       shell.setQuickHighlightState({ armed: true, color: '#ffd400' });
       shell.setLayout({ pages: 'single', scrolling: 'page-by-page' });
       const shown = vi.spyOn(Menu.prototype, 'showAtPosition').mockReturnThis();
-      const trigger = shell.root.querySelector<HTMLButtonElement>(`[data-control="${control}"]`);
+      const trigger = shell.root.querySelector<HTMLButtonElement>(
+        `[data-control="${control}"],[data-annotation-tool="${control}"]`,
+      );
       if (trigger === null) throw new Error('Expected a menu trigger.');
-      trigger.click();
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
       const menu = shown.mock.contexts[0] as Menu | undefined;
       if (menu === undefined) throw new Error('Expected an open reader menu.');
       let menuOpen = true;

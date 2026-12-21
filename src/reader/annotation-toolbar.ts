@@ -69,7 +69,6 @@ export class AnnotationToolbar {
     host.append(this.root);
     this.menus = new ReaderMenus(this.root);
     this.createSelectControl();
-    this.createQuickControl(readOnlyReason);
     this.addToolControls(readOnlyReason);
     this.refreshToolPresentations();
   }
@@ -83,62 +82,43 @@ export class AnnotationToolbar {
     });
   }
 
-  private createQuickControl(readOnlyReason: string | null): HTMLButtonElement {
-    const quick = this.root.createDiv({
-      cls: ['abyss-reader-split-control', 'abyss-reader-quick-control'],
-      attr: {
-        'aria-label': 'Sticky Highlight',
-        'data-control-group': 'quick-highlight',
-        role: 'group',
-      },
-    });
-    const quickButton = this.iconButton(HIGHLIGHT.label, HIGHLIGHT.icon, quick);
-    quickButton.dataset['annotationTool'] = 'highlight';
-    quickButton.addClass('abyss-reader-split-main');
-    quickButton.disabled = readOnlyReason !== null;
-    quickButton.setAttribute('aria-pressed', 'false');
-    this.addToolColorMarker(quickButton);
-    const populate = (menu: Menu): void => {
-      this.populatePalette(menu, 'highlight');
-    };
-    this.menus.bindPrimary(quickButton, populate, () => {
-      this.chooseTool(this.currentTool === 'highlight' ? 'select' : 'highlight');
-    });
-    const quickMenu = this.iconButton('Sticky Highlight colors', 'chevron-down', quick);
-    quickMenu.dataset['control'] = 'quick-highlight-menu';
-    quickMenu.addClass('abyss-reader-split-menu');
-    quickMenu.disabled = readOnlyReason !== null;
-    this.menus.bind(quickMenu, populate);
-    return quickButton;
-  }
-
   private addToolControls(readOnlyReason: string | null): void {
-    for (const choice of TOOLS) {
-      const split = this.root.createDiv({
-        cls: ['abyss-reader-split-control', 'abyss-reader-annotation-tool-control'],
-        attr: {
-          'aria-label': `${choice.label} colors`,
-          'data-control-group': `${choice.tool}-annotation`,
-          role: 'group',
-        },
-      });
-      const button = this.iconButton(choice.label, choice.icon, split);
+    for (const choice of [HIGHLIGHT, ...TOOLS]) {
+      const button = this.iconButton(choice.label, choice.icon);
       button.dataset['annotationTool'] = choice.tool;
-      button.addClass('abyss-reader-split-main');
       button.disabled = readOnlyReason !== null;
       button.setAttribute('aria-pressed', 'false');
+      button.setAttribute('aria-description', 'Right-click, hold or press Down for colors');
       this.addToolColorMarker(button);
-      this.listen(button, 'click', () => {
-        this.chooseTool(this.currentTool === choice.tool ? 'select' : choice.tool);
-      });
-      const disclosure = this.iconButton(`${choice.label} colors`, 'chevron-down', split);
-      disclosure.dataset['control'] = `${choice.tool}-color-menu`;
-      disclosure.addClass('abyss-reader-split-menu');
-      disclosure.disabled = readOnlyReason !== null;
-      this.menus.bind(disclosure, (menu) => {
-        this.populatePalette(menu, choice.tool);
-      });
+      this.menus.bindPrimary(
+        button,
+        (menu) => {
+          this.populatePalette(menu, choice.tool);
+        },
+        () => {
+          this.chooseTool(this.currentTool === choice.tool ? 'select' : choice.tool);
+        },
+      );
     }
+  }
+
+  addColorChoice(menu: Menu): void {
+    if (this.destroyed || this.readOnlyReason !== null) return;
+    const tool = this.currentTool === 'select' ? 'highlight' : this.currentTool;
+    const button = this.root.querySelector<HTMLButtonElement>(`[data-annotation-tool="${tool}"]`);
+    if (button === null) return;
+    const label = { highlight: 'Highlight', ink: 'Ink', freetext: 'Text' }[tool];
+    menu.addItem((item) =>
+      item
+        .setTitle(`${label} colors…`)
+        .setIcon('palette')
+        .onClick(() => {
+          if (!this.destroyed)
+            this.menus.show(button, (choices) => {
+              this.populatePalette(choices, tool);
+            });
+        }),
+    );
   }
 
   addCompactChoices(menu: Menu): void {
@@ -182,7 +162,6 @@ export class AnnotationToolbar {
     )) {
       const active = button.dataset['annotationTool'] === tool;
       button.setAttribute('aria-pressed', String(active));
-      button.closest('.abyss-reader-split-control')?.toggleAttribute('data-active-split', active);
     }
     this.refreshToolPresentations();
     this.onToolChange?.();

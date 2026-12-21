@@ -108,7 +108,73 @@ async function nextAnimationFrame(owner: Window): Promise<void> {
 }
 
 describe('ReaderToolbar', () => {
-  it.each(['fit-menu', 'quick-highlight-menu'] as const)(
+  it('keeps only available items in More when the adapter only supports appearance', () => {
+    const entries = captureMenuItems();
+    const { host, toolbar } = fixture();
+    const features = {
+      ...toolbar.features,
+      tabs: [],
+      writable: false,
+      layout: false,
+      pages: false,
+      annotationTools: false,
+      exportAnnotations: false,
+      zoom: false,
+    };
+    toolbar.setFeatures(features);
+    host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
+    expect(entries.map((entry) => entry.title)).toContain('Appearance');
+    expect(entries.map((entry) => entry.title)).not.toContain('Fit options…');
+    expect(entries.map((entry) => entry.title)).not.toContain('Layout');
+    toolbar.setFeatures({ ...features, appearance: false });
+    expect(host.hidden).toBe(true);
+    toolbar.destroy();
+  });
+
+  it.each([
+    ['page-fit', 'Fit page'],
+    ['page-height', 'Fit height'],
+  ] as const)('reports the current preset %s under Zoom', (scale, label) => {
+    const entries = captureMenuItems();
+    const { host, toolbar } = fixture();
+    setToolbarWidth(host, 340);
+    toolbar.setScale(scale);
+    host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
+    expect(entries.map((entry) => entry.title)).toContain(`Zoom · ${label}`);
+    toolbar.destroy();
+  });
+
+  it('aligns More to its right edge and offers direct settings for Fit and active Ink', () => {
+    const entries = captureMenuItems();
+    const position = vi.spyOn(Menu.prototype, 'showAtPosition').mockReturnThis();
+    const { host, toolbar } = fixture();
+    const annotations = new AnnotationToolbar(
+      toolbar.annotationHost,
+      [{ name: 'Red', meaning: '', color: '#ff6666' }],
+      null,
+      vi.fn(),
+    );
+    toolbar.attachAnnotations(annotations);
+    annotations.setTool('ink');
+    setToolbarWidth(host, 900);
+    const more = host.querySelector<HTMLButtonElement>('[data-control="overflow"]');
+    if (more === null) throw new Error('Missing More button');
+    vi.spyOn(more, 'getBoundingClientRect').mockReturnValue(new DOMRect(800, 10, 32, 32));
+    more.click();
+    expect(position).toHaveBeenCalledWith(
+      { x: 800, y: 42, width: 32, overlap: true, left: true },
+      more.doc,
+    );
+    entries.find((entry) => entry.title === 'Fit options…')?.click();
+    expect(host.querySelector('[data-control="fit"]')?.getAttribute('aria-expanded')).toBe('true');
+    entries.find((entry) => entry.title === 'Ink colors…')?.click();
+    expect(host.querySelector('[data-annotation-tool="ink"]')?.getAttribute('aria-expanded')).toBe(
+      'true',
+    );
+    annotations.destroy();
+    toolbar.destroy();
+  });
+  it.each(['fit', 'highlight'] as const)(
     'closes %s from its trigger when the native menu scope consumes Enter',
     (control) => {
       const consumeNativeEnter = (event: KeyboardEvent): void => {
@@ -120,11 +186,13 @@ describe('ReaderToolbar', () => {
       const { host, toolbar } = fixture();
       document.body.append(host);
       const annotations = new AnnotationToolbar(toolbar.annotationHost, [], null, vi.fn());
-      const trigger = host.querySelector<HTMLButtonElement>(`[data-control="${control}"]`);
+      const trigger = host.querySelector<HTMLButtonElement>(
+        `[data-control="${control}"],[data-annotation-tool="${control}"]`,
+      );
       if (trigger === null) throw new Error('Expected a menu trigger.');
       const outside = host.createEl('button');
       try {
-        trigger.click();
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
         outside.dispatchEvent(
           new KeyboardEvent('keydown', { bubbles: true, key: 'Enter', cancelable: true }),
         );
@@ -269,14 +337,13 @@ describe('ReaderToolbar', () => {
       expect(zones.map((zone) => zone.dataset['toolbarZone'])).toEqual(['left', 'center', 'right']);
       expect(controlsByZone).toEqual({
         center: ['previous-page', 'page-field', 'page-total', 'next-page'],
-        left: ['sidebar', 'zoom-out', 'fit', 'fit-menu', 'zoom-in'],
+        left: ['sidebar', 'zoom-out', 'fit', 'zoom-in'],
         right: ['overflow'],
       });
       expect(tabOrder).toEqual([
         'sidebar',
         'zoom-out',
         'fit',
-        'fit-menu',
         'zoom-in',
         'previous-page',
         'page-field',
@@ -286,32 +353,29 @@ describe('ReaderToolbar', () => {
     },
   );
 
-  it('renders Fit as one accessible split control', () => {
-    const { host } = fixture();
-    const split = host.querySelector('[data-control-group="fit"]');
-    const main = split?.querySelector('[data-control="fit"]');
-    const menu = split?.querySelector('[data-control="fit-menu"]');
-
-    expect(split?.getAttribute('role')).toBe('group');
-    expect(split?.getAttribute('aria-label')).toBe('Fit width');
-    expect(main?.getAttribute('aria-label')).toBe('Fit width');
-    expect(main?.getAttribute('aria-haspopup')).toBe('menu');
-    expect(main?.getAttribute('aria-expanded')).toBe('false');
-    expect(menu?.getAttribute('aria-haspopup')).toBe('menu');
-    expect(menu?.getAttribute('aria-expanded')).toBe('false');
+  it('reuses the selected fit preset with a single button', () => {
+    const entries = captureMenuItems();
+    const { host, intents } = fixture();
+    const fit = host.querySelector<HTMLButtonElement>('[data-control="fit"]');
+    expect(host.querySelector('[data-control="fit-menu"]')).toBeNull();
+    expect(fit?.getAttribute('aria-haspopup')).toBe('menu');
+    fit?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    entries[1]?.click();
+    fit?.click();
+    expect(intents[intents.length - 1]).toEqual({ type: 'set-scale', scale: 'page-fit' });
   });
 
-  it('closes the active Fit menu when its disclosure is activated again', () => {
+  it('closes the active Fit menu when its shortcut is used again', () => {
     const entries = captureMenuItems();
     const close = vi.spyOn(Menu.prototype, 'hide');
     const { host, toolbar } = fixture();
-    const trigger = host.querySelector<HTMLButtonElement>('[data-control="fit-menu"]');
+    const trigger = host.querySelector<HTMLButtonElement>('[data-control="fit"]');
     if (trigger === null) throw new Error('Expected Fit options.');
 
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
 
     expect(close).toHaveBeenCalledOnce();
     expect(entries.map(({ title }) => title)).toEqual(['Fit width', 'Fit page', 'Fit height']);
@@ -327,7 +391,7 @@ describe('ReaderToolbar', () => {
     const minus = host.querySelector<HTMLButtonElement>('[data-control="zoom-out"]');
     const fit = host.querySelector<HTMLButtonElement>('[data-control="fit"]');
     const plus = host.querySelector<HTMLButtonElement>('[data-control="zoom-in"]');
-    const fitMenu = host.querySelector<HTMLButtonElement>('[data-control="fit-menu"]');
+    const fitMenu = host.querySelector<HTMLButtonElement>('[data-control="fit"]');
     if (minus === null || fit === null || plus === null || fitMenu === null)
       throw new Error('Expected direct zoom controls.');
     const OwnerKeyboardEvent = (fit.win as Window & { KeyboardEvent: typeof KeyboardEvent })
@@ -346,7 +410,7 @@ describe('ReaderToolbar', () => {
     fit.dispatchEvent(new OwnerMouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     fit.dispatchEvent(new OwnerMouseEvent('click', { bubbles: true, button: 2 }));
     fitMenu.dispatchEvent(new OwnerKeyboardEvent('keydown', { key: 'ArrowDown' }));
-    fitMenu.click();
+    fitMenu.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
 
     expect(intents.slice(0, 3)).toEqual([
       { type: 'zoom-step', direction: -1 },
@@ -470,6 +534,35 @@ describe('ReaderToolbar', () => {
       toolbar.destroy();
       toolbar.destroy();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('accepts a new mouse gesture immediately after a pen hold without a synthetic click', () => {
+    vi.useFakeTimers();
+    const { host, toolbar } = fixture();
+    try {
+      const fit = host.querySelector<HTMLButtonElement>('[data-control="fit"]');
+      if (fit === null) throw new Error('Expected Fit.');
+      const pointer = (type: string, pointerType: string, button: number) =>
+        new PointerEvent(type, {
+          bubbles: true,
+          isPrimary: true,
+          pointerId: 7,
+          pointerType,
+          button,
+        });
+      fit.dispatchEvent(pointer('pointerdown', 'pen', 0));
+      vi.advanceTimersByTime(550);
+      fit.dispatchEvent(pointer('pointerup', 'pen', 0));
+      expect(fit.getAttribute('aria-expanded')).toBe('true');
+      fit.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }));
+      expect(fit.getAttribute('aria-expanded')).toBe('false');
+      fit.dispatchEvent(pointer('pointerdown', 'mouse', 2));
+      fit.dispatchEvent(pointer('contextmenu', 'mouse', 2));
+      expect(fit.getAttribute('aria-expanded')).toBe('true');
+    } finally {
+      toolbar.destroy();
       vi.useRealTimers();
     }
   });
@@ -849,7 +942,9 @@ describe('ReaderToolbar', () => {
 
     trigger.click();
     outside.focus();
-    host.querySelector<HTMLButtonElement>('[data-control="fit-menu"]')?.click();
+    host
+      .querySelector<HTMLButtonElement>('[data-control="fit"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     await nextAnimationFrame(host.win);
     expect(document.activeElement).toBe(outside);
     menu.hide();

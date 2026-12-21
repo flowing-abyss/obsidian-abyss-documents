@@ -124,7 +124,10 @@ export interface AnnotationTargets {
   readonly isFocusSink: (element: Element) => boolean;
 }
 
+export type NavigationTarget = { readonly label: string } | { readonly annotationId: string };
+
 export interface DocumentViewport {
+  indicateLocation?(location: DocumentLocation, target: NavigationTarget): void;
   readonly annotationTargets?: AnnotationTargets;
   readonly annotationEditor?: AnnotationEditor | null;
   readonly annotationInteraction?: AnnotationInteraction | null;
@@ -145,6 +148,7 @@ export interface DocumentViewport {
 
 export interface DocumentSession {
   readonly annotationCapabilities?: {
+    readonly canCopyText?: boolean;
     readonly readOnlyReason: { readonly message: string } | null;
   };
   readonly descriptor: DocumentDescriptor;

@@ -72,6 +72,7 @@ export interface AnnotationEditorPopoverRequest {
 }
 
 export interface AnnotationEditorPopoverOpenOptions {
+  readonly dock?: HTMLElement | undefined;
   readonly focusReturnTarget?: HTMLElement | undefined;
   readonly focusReturnTargetOwned?: boolean | undefined;
 }
@@ -450,6 +451,7 @@ export class AnnotationEditorPopover {
     this.commentDirty = false;
     this.selectionCreation = null;
     this.selectionCreationState = request.target.kind === 'selection' ? 'draft' : 'materialized';
+    this.moveEditor(options.dock);
     this.populateMetadata(singleAnnotation(request.target));
     this.render(request);
     this.element.hidden = false;
@@ -479,6 +481,7 @@ export class AnnotationEditorPopover {
     this.selectionCreation = null;
     this.placement = null;
     this.element.hidden = true;
+    this.moveEditor();
     const restoredFocus = restoreFocus ? this.restoreFocus() : null;
     if (request.target.kind === 'selection' && this.selectionCreationState === 'draft')
       this.host.ownerDocument.getSelection()?.removeAllRanges();
@@ -1070,7 +1073,26 @@ export class AnnotationEditorPopover {
     notifyAnnotationEditorClose(job.request, reason, context);
   }
 
+  private moveEditor(dock?: HTMLElement): void {
+    const destination = dock ?? this.host;
+    if (this.element.parentElement === destination) return;
+    destination.append(this.element);
+    this.element.toggleAttribute('data-docked', dock !== undefined);
+    this.element.style.removeProperty('left');
+    this.element.style.removeProperty('top');
+    this.element.style.removeProperty('max-width');
+    this.element.style.removeProperty('max-height');
+  }
+
+  applyCardAction(action: 'comment' | 'color' | 'delete'): void {
+    if (this.active?.target.kind !== 'annotation') return;
+    if (action === 'delete') this.deleteTarget();
+    else if (action === 'comment') this.commentInput.focus();
+    else this.paletteElement.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+  }
+
   private place(anchor: DOMRect, _target: AnnotationEditorTarget): void {
+    if (this.element.hasAttribute('data-docked')) return;
     const owner = ownerWindow(this.host);
     const viewport = documentViewportBounds(this.host, this.element, owner);
     this.applyViewportConstraints(viewport);
@@ -1113,7 +1135,7 @@ export class AnnotationEditorPopover {
 
   private refreshLivePlacement(): void {
     const request = this.active;
-    if (request === null) return;
+    if (request === null || this.element.hasAttribute('data-docked')) return;
     const viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host));
     this.applyViewportConstraints(viewport);
     // Keyboard animation may temporarily detach the page during a refit.
@@ -1147,6 +1169,10 @@ export class AnnotationEditorPopover {
   private applyViewportConstraints(
     viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host)),
   ): void {
+    if (this.element.hasAttribute('data-docked')) {
+      this.element.dataset['presentation'] = 'sidebar';
+      return;
+    }
     const owner = ownerWindow(this.host);
     const sheet =
       viewport.right - viewport.left <= 600 &&

@@ -830,7 +830,7 @@ describe('AnnotationInteractionController', () => {
         expect.any(AbortSignal),
       );
     });
-    expect(test.openAnnotationEditor).not.toHaveBeenCalled();
+    expect(test.openAnnotationEditor).toHaveBeenCalledOnce();
     test.controller.destroy();
   });
 
@@ -898,7 +898,7 @@ describe('AnnotationInteractionController', () => {
     test.controller.destroy();
   });
 
-  it('commits an armed Sticky Highlight selection exactly once without opening the editor', async () => {
+  it('commits an armed Sticky Highlight once and opens the editor for that mark', async () => {
     const started: AnnotationEditorCreation[] = [];
     const committed: Array<{ annotation: DocumentAnnotation; creation: AnnotationEditorCreation }> =
       [];
@@ -923,7 +923,7 @@ describe('AnnotationInteractionController', () => {
       { color: '#5fb236', kind: 'highlight' },
       expect.any(AbortSignal),
     );
-    expect(test.openAnnotationEditor).not.toHaveBeenCalled();
+    expect(test.openAnnotationEditor).toHaveBeenCalledOnce();
     expect(started).toEqual([{ color: '#5fb236', comment: '', selection }]);
     expect(committed).toEqual([
       {
@@ -972,7 +972,7 @@ describe('AnnotationInteractionController', () => {
       { action: { color: '#5fb236', kind: 'highlight' }, token: 'sticky-second' },
     ]);
     expect(committed).toEqual(['sticky-first-native', 'sticky-second-native']);
-    expect(test.openAnnotationEditor).not.toHaveBeenCalled();
+    expect(test.openAnnotationEditor).toHaveBeenCalledTimes(2);
     expect(test.controller.quickHighlightArmed).toBe(true);
     test.controller.destroy();
   });

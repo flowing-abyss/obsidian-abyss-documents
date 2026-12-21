@@ -76,7 +76,7 @@ async function chooseMenuOption(label: string): Promise<void> {
 }
 
 async function chooseToolColor(control: string, label: string): Promise<void> {
-  await $(`[data-control="${control}"]`).click();
+  await $(`[data-annotation-tool="${control}"]`).click({ button: 'right' });
   const choice = $(`//*[contains(@class, "menu-item-title") and normalize-space(.)="${label}"]`);
   await choice.waitForClickable({ timeout: 5_000 });
   await choice.click();
@@ -364,46 +364,22 @@ describe('reader compact toolbar', () => {
         .filter((element) => element.offsetParent !== null)
         .map((element) => {
           const bounds = element.getBoundingClientRect();
-          const main = element.parentElement
-            ?.querySelector('.abyss-reader-split-main')
-            ?.getBoundingClientRect();
           return {
             control: element.dataset['control'] ?? element.dataset['annotationTool'] ?? null,
             height: bounds.height,
-            isSplitDisclosure: element.classList.contains('abyss-reader-split-menu'),
-            isSplitMain: element.classList.contains('abyss-reader-split-main'),
-            rightOfMain:
-              main !== undefined &&
-              Math.abs(bounds.left - main.right) < 1 &&
-              bounds.top === main.top &&
-              bounds.bottom === main.bottom,
             width: bounds.width,
+            menu: element.getAttribute('aria-haspopup'),
           };
         }),
     );
-    expect(
-      targets.filter(
-        ({ height, isSplitMain, isSplitDisclosure }) =>
-          !isSplitMain && !isSplitDisclosure && height < 32,
-      ),
-    ).toEqual([]);
-    const disclosures = targets.filter(({ isSplitDisclosure }) => isSplitDisclosure);
-    expect(disclosures.length).toBeGreaterThan(0);
-    expect(
-      disclosures.filter(({ width, rightOfMain }) => width < 24 || width > 26 || !rightOfMain),
-    ).toEqual([]);
-    expect(
-      targets.filter(
-        ({ isSplitMain, width, height }) =>
-          isSplitMain && (width < 32 || width > 36 || height !== width),
-      ),
-    ).toEqual([]);
-    expect(
-      targets.filter(
-        ({ isSplitDisclosure, isSplitMain, width }) =>
-          !isSplitDisclosure && !isSplitMain && width < 32,
-      ),
-    ).toEqual([]);
+    expect(targets.filter(({ width, height }) => width < 32 || height < 32)).toEqual([]);
+    for (const name of ['fit', 'highlight', 'ink', 'freetext']) {
+      const buttons = targets.filter(({ control }) => control === name);
+      expect(buttons).toHaveLength(1);
+      expect(buttons[0]?.menu).toBe('menu');
+      expect(buttons[0]?.width).toBe(buttons[0]?.height);
+    }
+    await expect($('.abyss-reader-split-menu')).not.toExist();
 
     const sidebar = $('[data-control="sidebar"]');
     await expect(sidebar).toHaveAttribute('aria-label', 'Toggle sidebar');
@@ -536,7 +512,7 @@ describe('reader compact toolbar', () => {
       const toolbarBounds = toolbar?.getBoundingClientRect();
       const controls = Array.from(
         toolbar?.querySelectorAll<HTMLElement>(
-          '[data-toolbar-control]:not(.abyss-reader-split-control [data-toolbar-control]), [data-control-group], [data-control="page-field"], [data-control="page-total"], [data-control="zoom-level"]',
+          '[data-toolbar-control], [data-control="page-field"], [data-control="page-total"], [data-control="zoom-level"]',
         ) ?? [],
       ).filter((element) => element.offsetParent !== null);
       return {
@@ -563,10 +539,10 @@ describe('reader compact toolbar', () => {
     expect(geometry.height).toBeLessThanOrEqual(44);
   });
 
-  it('keeps separate colors for every split annotation tool and makes Select explicit', async () => {
-    await chooseToolColor('quick-highlight-menu', 'Red');
-    await chooseToolColor('ink-color-menu', 'Green');
-    await chooseToolColor('freetext-color-menu', 'Blue');
+  it('keeps separate colors for every annotation tool and makes Select explicit', async () => {
+    await chooseToolColor('highlight', 'Red');
+    await chooseToolColor('ink', 'Green');
+    await chooseToolColor('freetext', 'Blue');
 
     const presentations = await browser.execute(() => {
       const toolbar = document.querySelector<HTMLElement>('[data-region="annotation-toolbar"]');
@@ -655,27 +631,27 @@ describe('reader compact toolbar', () => {
         viewer,
       };
     });
-    const fitMenu = $('[data-control="fit-menu"]');
-    await fitMenu.click();
+    const fitMenu = $('[data-control="fit"]');
+    await fitMenu.click({ button: 'right' });
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
     await expect($('.menu')).toHaveText(expect.stringContaining('Fit height'));
     await expect(fitMenu).toHaveAttribute('aria-expanded', 'true');
-    await fitMenu.click();
+    await browser.keys(['Escape']);
     await expect($('.menu')).not.toBeDisplayed();
     await expect(fitMenu).toHaveAttribute('aria-expanded', 'false');
     await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('[data-control="fit-menu"]')?.focus();
+      document.querySelector<HTMLButtonElement>('[data-control="fit"]')?.focus();
     });
-    await browser.keys(['Enter']);
+    await browser.keys(['ArrowDown']);
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
     await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('[data-control="fit-menu"]')?.focus();
+      document.querySelector<HTMLButtonElement>('[data-control="fit"]')?.focus();
     });
     await browser.keys(['Enter']);
     await expect($('.menu')).not.toBeDisplayed();
     await expect(fitMenu).toHaveAttribute('aria-expanded', 'false');
 
-    await fitMenu.click();
+    await fitMenu.click({ button: 'right' });
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
     await $('[data-control="page-field"]').click();
     await expect($('.menu')).not.toBeDisplayed();
@@ -715,11 +691,11 @@ describe('reader compact toolbar', () => {
       ),
     ).toBe('fit');
 
-    await fitMenu.click();
+    await fitMenu.click({ button: 'right' });
     const fitPage = $('//*[contains(@class, "menu-item-title") and normalize-space(.)="Fit page"]');
     await fitPage.waitForClickable({ timeout: 3_000 });
     await fitPage.click();
-    await fitMenu.click();
+    await fitMenu.click({ button: 'right' });
     await fitPage.waitForDisplayed({ timeout: 3_000 });
     expect(await displayedMenuOptionChecked('Fit page')).toBe(true);
     await browser.keys(['Escape']);
@@ -819,32 +795,32 @@ describe('reader compact toolbar', () => {
     }
     await browser.releaseActions();
 
-    const quickMenu = $('[data-control="quick-highlight-menu"]');
+    const quickMenu = $('[data-annotation-tool="highlight"]');
     await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]')?.focus();
+      document.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]')?.focus();
     });
     await browser.keys(['ArrowDown']);
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
     await expect($('.menu')).toHaveText(expect.stringContaining('Yellow'));
     await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]')?.focus();
+      document.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]')?.focus();
     });
-    await browser.keys([' ']);
+    await browser.keys(['Enter']);
     await expect($('.menu')).not.toBeDisplayed();
     await expect(quickMenu).toHaveAttribute('aria-expanded', 'false');
 
-    await fitMenu.click();
+    await fitMenu.click({ button: 'right' });
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
-    await quickMenu.click();
+    await quickMenu.click({ button: 'right' });
     await expect(fitMenu).toHaveAttribute('aria-expanded', 'false');
     await expect(quickMenu).toHaveAttribute('aria-expanded', 'true');
     const displayedMenus = await browser.$$('.menu').map((menu) => menu.isDisplayed());
     expect(displayedMenus.filter(Boolean).length).toBe(1);
-    await quickMenu.click();
+    await browser.keys(['Escape']);
     await expect($('.menu')).not.toBeDisplayed();
 
     await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]')?.focus();
+      document.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]')?.focus();
     });
     await browser.keys(['ArrowDown']);
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
@@ -858,19 +834,19 @@ describe('reader compact toolbar', () => {
       ),
     ).toBe('page-field');
 
-    await quickMenu.click();
+    await quickMenu.click({ button: 'right' });
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
     await browser.execute(() => {
-      document.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]')?.focus();
+      document.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]')?.focus();
     });
     await browser.keys(['Escape']);
     await expect($('.menu')).not.toBeDisplayed();
     await expect(quickMenu).toHaveAttribute('aria-expanded', 'false');
     expect(
       await browser.execute(
-        () => (document.activeElement as HTMLElement | null)?.dataset['control'] ?? '',
+        () => (document.activeElement as HTMLElement | null)?.dataset['annotationTool'] ?? '',
       ),
-    ).toBe('quick-highlight-menu');
+    ).toBe('highlight');
     await browser.keys(['Escape']);
     await expect(quick).toHaveAttribute('aria-pressed', 'false');
 
@@ -909,6 +885,8 @@ describe('reader compact toolbar', () => {
       'Dark',
       'Custom',
       'Export annotations…',
+      'Fit options…',
+      'Highlight colors…',
     ]);
     const layoutGeometry = await browser.execute(() => {
       const items = Array.from(
@@ -1222,11 +1200,11 @@ describe('reader compact toolbar', () => {
       monitor.frame = requestAnimationFrame(sample);
     });
 
-    await $('[data-control="fit-menu"]').click();
+    await $('[data-control="fit"]').click({ button: 'right' });
     const fitPage = $('//*[contains(@class, "menu-item-title") and normalize-space(.)="Fit page"]');
     await fitPage.waitForClickable({ timeout: 5_000 });
     await fitPage.click();
-    await $('[data-control="fit-menu"]').click();
+    await $('[data-control="fit"]').click({ button: 'right' });
     await fitPage.waitForDisplayed({ timeout: 5_000 });
     expect(await displayedMenuOptionChecked('Fit page')).toBe(true);
     await browser.keys(['Escape']);
@@ -1328,9 +1306,7 @@ describe('reader compact toolbar', () => {
     const geometry = await browser.execute(() => {
       const toolbar = document.querySelector<HTMLElement>('.abyss-reader-toolbar');
       const controls = Array.from(
-        toolbar?.querySelectorAll<HTMLElement>(
-          '[data-toolbar-control]:not(.abyss-reader-split-control [data-toolbar-control]), [data-control-group]',
-        ) ?? [],
+        toolbar?.querySelectorAll<HTMLElement>('[data-toolbar-control]') ?? [],
       ).filter((element) => element.offsetParent !== null);
       const centers = controls.map((element) => {
         const bounds = element.getBoundingClientRect();
@@ -1407,9 +1383,7 @@ describe('reader compact toolbar', () => {
             `align-self: flex-start; width: ${readerWidth}px; max-width: ${readerWidth}px`,
           );
           const visible = Array.from(
-            toolbar.querySelectorAll<HTMLElement>(
-              '[data-toolbar-control]:not(.abyss-reader-split-control [data-toolbar-control]), [data-control-group]',
-            ),
+            toolbar.querySelectorAll<HTMLElement>('[data-toolbar-control]'),
           ).filter((element) => element.offsetParent !== null);
           const centers = visible.map((element) => {
             const bounds = element.getBoundingClientRect();

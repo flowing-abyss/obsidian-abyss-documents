@@ -199,11 +199,15 @@ describe('PdfDomSelectionObserver', () => {
     dispatchSelection(document);
     await nextFrame();
 
+    expect(textLayer.querySelector<HTMLElement>('[data-abyss-selection-preview]')?.hidden).toBe(
+      true,
+    );
     document.getSelection()?.removeAllRanges();
     dispatchSelection(document);
     await nextFrame();
 
     const preview = textLayer.querySelector<HTMLElement>('[data-abyss-selection-preview]');
+    expect(preview?.hidden).toBe(false);
     expect(preview?.getAttribute('aria-hidden')).toBe('true');
     expect(preview?.querySelectorAll('[data-abyss-selection-preview-rect]')).toHaveLength(2);
 

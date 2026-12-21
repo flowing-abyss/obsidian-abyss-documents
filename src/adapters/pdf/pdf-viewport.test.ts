@@ -551,7 +551,10 @@ function dispatchAnnotationLayer(
   });
 }
 
-async function annotationBarrierFixture(pageIds: ReadonlyArray<readonly string[]>): Promise<{
+async function annotationBarrierFixture(
+  pageIds: ReadonlyArray<readonly string[]>,
+  deleted = new Set<string>(),
+): Promise<{
   readonly eventBus: NonNullable<ReturnType<typeof viewerRuntime>['state']['eventBus']>;
   readonly events: ViewportEvent[];
   readonly host: HTMLElement;
@@ -566,7 +569,10 @@ async function annotationBarrierFixture(pageIds: ReadonlyArray<readonly string[]
     throw new Error('Expected mounted PDF state.');
   eventBus.dispatch('annotationeditoruimanager', {
     source: viewer,
-    uiManager: annotationManager(),
+    uiManager: {
+      ...annotationManager(),
+      isDeletedAnnotationElement: (id: string) => deleted.has(id),
+    },
   });
   pageIds.forEach((ids, pageIndex) => {
     mountAnnotationIds(host, pageIndex + 1, ids);
@@ -1020,6 +1026,65 @@ describe('PdfDocumentViewport', () => {
       ),
       snapshotCount: snapshots.size,
     }).toEqual({ removed: [], snapshotCount: 1 });
+  });
+
+  it('indicates an outline heading, replaces it on navigation, and clears on destroy', async () => {
+    const { host, viewport, runtime } = await mountedViewport(1);
+    const page = host.querySelector<HTMLElement>('[data-page-number="1"]');
+    if (page === null) throw new Error('Missing page');
+    const heading = page.createDiv({ cls: 'textLayer' }).createSpan({ text: 'Chapter  2' });
+    vi.spyOn(heading, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 81, 120, 21));
+    viewport.indicateLocation({ pageIndex: 0 }, { label: 'Chapter 2' });
+    const marker = page.querySelector<HTMLElement>('.abyss-pdf-arrival');
+    expect(marker?.style.width).toBe('120px');
+    marker?.remove();
+    runtime.state.eventBus?.dispatch('textlayerrendered', { pageNumber: 1 });
+    expect(page.contains(marker ?? null)).toBe(true);
+    viewport.indicateLocation({ pageIndex: 0 }, { annotationId: 'absent' });
+    expect(marker?.isConnected).toBe(false);
+    expect(page.querySelectorAll('.abyss-pdf-arrival')).toHaveLength(1);
+    const section = page
+      .createDiv({ cls: 'annotationLayer' })
+      .createDiv({ attr: { 'data-annotation-id': 'absent' } });
+    vi.spyOn(section, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 51, 60, 8));
+    dispatchAnnotationLayer(runtime, 1);
+    expect(page.querySelector<HTMLElement>('.abyss-pdf-arrival')?.style.width).toBe('60px');
+    await viewport.destroy();
+    expect(page.querySelector('.abyss-pdf-arrival')).toBeNull();
+  });
+
+  it('omits deleted ink from later layer snapshots and restores it on undo', async () => {
+    const deleted = new Set<string>();
+    const { events, runtime, host, viewport, eventBus, viewer } = await annotationBarrierFixture(
+      [['389R', 'retained']],
+      deleted,
+    );
+    const ink = host.querySelector<HTMLElement>('[data-annotation-id="389R"]');
+    if (ink === null) throw new Error('Missing ink');
+    ink.className = 'inkAnnotation';
+    ink.hidden = true;
+    deleted.add('389R');
+    viewport.annotationEditor?.notifyNativeMutation();
+    eventBus.dispatch('annotationeditormodechanged', { source: viewer, mode: 0 });
+    dispatchAnnotationLayer(runtime, 1);
+    await nextFrame();
+    expect(events).toContainEqual({
+      type: 'annotation-change',
+      change: { operation: 'remove', nativeId: '389R' },
+    });
+    events.length = 0;
+    dispatchAnnotationLayer(runtime, 1);
+    expect(events).toContainEqual({
+      type: 'annotation-snapshot',
+      annotations: [expect.objectContaining({ nativeId: 'retained' })],
+    });
+    deleted.clear();
+    ink.hidden = false;
+    dispatchAnnotationLayer(runtime, 1);
+    const snapshots = events.filter((event) => event.type === 'annotation-snapshot');
+    expect(snapshots[snapshots.length - 1]?.annotations).toContainEqual(
+      expect.objectContaining({ nativeId: '389R', type: 'ink' }),
+    );
   });
 
   it('publishes one stable mounted snapshot after a multi-page annotation mode exit', async () => {

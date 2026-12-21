@@ -56,6 +56,16 @@ export class AnnotationTransferService {
     return buildTargetIndependentTransfer(annotation, file, this.options.template());
   }
 
+  async copyAnnotationQuote(annotation: DocumentAnnotation, file: TFile): Promise<void> {
+    if (annotation.selectedText === null) return;
+    try {
+      await this.options.clipboard.writeText(annotation.selectedText);
+      this.lastFailureKey = null;
+    } catch (cause) {
+      this.reportFailure('copy', annotation, file, cause);
+    }
+  }
+
   async copyAnnotationLink(annotation: DocumentAnnotation, file: TFile): Promise<void> {
     try {
       const link = vaultAbsoluteAnnotationLink(file, buildAnnotationHref(annotation), false);

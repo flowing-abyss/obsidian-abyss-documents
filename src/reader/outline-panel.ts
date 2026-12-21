@@ -86,7 +86,7 @@ export class OutlinePanel {
 
   constructor(
     host: HTMLElement,
-    private readonly onNavigate: (location: DocumentLocation) => void,
+    private readonly onNavigate: (location: DocumentLocation, label: string) => void,
   ) {
     const owner = ownerWindow(host);
     this.root = owner.createEl('section');
@@ -335,7 +335,7 @@ export class OutlinePanel {
       )
         return;
       this.setRovingIndex(this.rowIndex(listItem), true);
-      if (item.target !== null) this.onNavigate(item.target);
+      if (item.target !== null) this.onNavigate(item.target, item.label);
     });
     listItem.addEventListener('keydown', (event) => {
       if (event.target === listItem) this.onRowKeyDown(event, listItem, item);
@@ -366,7 +366,7 @@ export class OutlinePanel {
     const index = this.rowIndex(row);
     if (event.key === 'Enter' && item.target !== null) {
       event.preventDefault();
-      this.onNavigate(item.target);
+      this.onNavigate(item.target, item.label);
       return;
     }
     const rtl = isRTL(row);

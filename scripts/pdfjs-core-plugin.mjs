@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { adaptCoreOwner } from './pdfjs-owner-window.mjs';
 
 // PDF.js requires CSS round(), introduced in Chromium 125. Obsidian can run
 // current app code on an older installer, so its legacy core also needs this fallback.
@@ -47,7 +48,7 @@ export function adaptPdfjsCoreSource(source) {
         await cancellation?.catch(() => {});
       }`,
     );
-  return adaptPdfjsLayerDimensions(source).replace(body, wrapped);
+  return adaptCoreOwner(adaptPdfjsLayerDimensions(source).replace(body, wrapped));
 }
 
 export function createPdfjsCorePlugin() {

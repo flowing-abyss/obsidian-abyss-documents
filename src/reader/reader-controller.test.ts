@@ -109,7 +109,7 @@ function projectedAnnotationMatrix(controller: ReaderController) {
 
 function openAnnotationContext(target: Element): void {
   target.dispatchEvent(
-    new MouseEvent('contextmenu', { bubbles: true, button: 2, cancelable: true }),
+    new KeyboardEvent('keydown', { bubbles: true, key: 'F2', cancelable: true }),
   );
 }
 
@@ -898,7 +898,20 @@ describe('ReaderController', () => {
       '[data-annotation-id="visible"]',
     );
     if (card === null) throw new Error('Expected a visible card');
+    const indicateLocation = vi.fn();
+    Object.assign(created.value, { indicateLocation });
+    const old = annotationRecord('previous', 0, { kind: 'point', point: { x: 1, y: 2 } });
+    created.emitAnnotationFocus({
+      annotations: [old],
+      editable: true,
+      position: { x: 20, y: 200 },
+    });
+    expect(shell.created.annotationEditorOpen).toBe(true);
     card.click();
+    expect(shell.created.annotationEditorOpen).toBe(false);
+    expect(indicateLocation).toHaveBeenCalledWith(expect.objectContaining({ pageIndex: 0 }), {
+      annotationId: 'visible',
+    });
     openAnnotationContext(card);
     await vi.waitFor(() => {
       expect(created.focusAnnotation).toHaveBeenCalledOnce();

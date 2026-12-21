@@ -173,7 +173,7 @@ interface ReaderControllerServices {
   readonly saveFailureBoundary?: SaveFailureNoticeBoundary;
   readonly annotationTransfer?: Pick<
     AnnotationTransferService,
-    'build' | 'copyAnnotationLink' | 'insertAnnotationIntoActiveMarkdown'
+    'build' | 'copyAnnotationQuote' | 'copyAnnotationLink' | 'insertAnnotationIntoActiveMarkdown'
   >;
   readonly annotationExporter?: {
     run(source: TFile, records: readonly AnnotationExportRecord[]): Promise<TFile | null>;
@@ -2077,33 +2077,55 @@ export class ReaderController {
     }
   }
 
+  private annotationTransferCallbacks(session: DocumentSession): Partial<ReaderSidebarCallbacks> {
+    const transfer = this.services.annotationTransfer;
+    const file = this.currentFile;
+    if (transfer === undefined || file === null) return {};
+    return {
+      canCopyText: session.annotationCapabilities?.canCopyText === true,
+      onAnnotationCopy: (annotation, kind) => {
+        if (
+          this.session !== session ||
+          (kind === 'quote' && session.annotationCapabilities?.canCopyText !== true)
+        )
+          return;
+        const copy =
+          kind === 'quote'
+            ? transfer.copyAnnotationQuote(annotation, file)
+            : transfer.copyAnnotationLink(annotation, file);
+        copy.catch((cause: unknown) => {
+          this.reportAnnotationFailure('copy annotation', cause, {
+            annotation: annotationIdentity(annotation),
+          });
+        });
+      },
+      onAnnotationTransfer: (annotation, dataTransfer) => {
+        applyAnnotationTransfer(dataTransfer, transfer.build(annotation, file));
+      },
+      onAnnotationTransferFailure: (annotation, cause) => {
+        this.reportAnnotationFailure('drag PDF annotation', cause, {
+          annotation: annotationIdentity(annotation),
+        });
+      },
+    };
+  }
+
   private openSidebar(tab: ReaderSidebarTab): void {
     const shell = this.shell;
     const session = this.session;
     const viewport = this.viewport;
     if (shell === null || session === null || viewport === null) return;
     if (!shell.features.tabs.includes(tab)) return;
-    const transfer = this.services.annotationTransfer;
-    const file = this.currentFile;
-    const transferCallbacks: Partial<ReaderSidebarCallbacks> =
-      transfer === undefined || file === null
-        ? {}
-        : {
-            onAnnotationTransfer: (annotation, dataTransfer) => {
-              applyAnnotationTransfer(dataTransfer, transfer.build(annotation, file));
-            },
-            onAnnotationTransferFailure: (annotation, cause) => {
-              this.reportAnnotationFailure('drag PDF annotation', cause, {
-                annotation: annotationIdentity(annotation),
-              });
-            },
-          };
     const callbacks: ReaderSidebarCallbacks = {
       annotationReadOnly: !shell.features.writable,
       ...annotationColorLabels(this.annotationPalette()),
       onClose: () => undefined,
       onAnnotationNavigate: (location) => {
         this.navigateToLocation(location);
+      },
+      beforeAnnotationSelect: () => {
+        this.cancelAnnotationActivation();
+        return shell.closeAnnotationEditor();
       },
       onAnnotationSelect: (activation) => {
         this.selectedAnnotationNativeId = activation.nativeId;
@@ -2117,16 +2139,17 @@ export class ReaderController {
       onAnnotationActivate: (activation) => {
         this.activateAnnotation(viewport, activation);
       },
-      ...transferCallbacks,
+      ...this.annotationTransferCallbacks(session),
       onTabChange: (nextTab) => {
         if (nextTab === 'outline' && this.session === session && this.shell === shell)
           this.loadOutline(session, shell);
         if (nextTab === 'annotations' && this.session === session && this.shell === shell)
           this.loadAnnotations(session, shell);
       },
-      onOutlineNavigate: (location) => {
+      onOutlineNavigate: (location, label) => {
         this.navigateToLocation(location, {
           onArrive: () => {
+            viewport.indicateLocation?.(location, { label });
             this.updateReadingPosition(shell, location);
           },
         });
@@ -2456,6 +2479,15 @@ export class ReaderController {
             rowId: resolved?.rowId,
             signal: abort.signal,
           })
+          .then((result) => {
+            if (
+              result === 'editable' &&
+              !abort.signal.aborted &&
+              this.shell === shell &&
+              activation.action !== undefined
+            )
+              shell.applySidebarAction(activation.rowId, activation.action);
+          })
           .catch((cause: unknown) => {
             if (!abort.signal.aborted && !isAbortFailure(cause))
               this.reportAnnotationFailure('open PDF annotation', cause, {
@@ -2525,6 +2557,10 @@ export class ReaderController {
     activation: AnnotationPanelActivation,
     options: NavigationOptions,
   ): void {
+    const arrive = (): void => {
+      this.viewport?.indicateLocation?.(activation.location, { annotationId: activation.nativeId });
+      options.onArrive?.();
+    };
     const host = this.shell?.documentHost;
     const rect = annotationInteractionOf(this.viewport)?.resolveAnnotationAnchor?.(
       activation.nativeId,
@@ -2535,10 +2571,10 @@ export class ReaderController {
       isFullyVisible(rect, host)
     ) {
       this.cancelPendingAnnotationSelectionRetry();
-      options.onArrive?.();
+      arrive();
       return;
     }
-    this.navigateToLocation(activation.location, options);
+    this.navigateToLocation(activation.location, { ...options, onArrive: arrive });
   }
 
   private navigateToLocation(location: DocumentLocation, options: NavigationOptions = {}): void {

@@ -117,6 +117,20 @@ describe('mapPdfOutline', () => {
     expect(outline[0]?.target).toEqual({ pageIndex: 2 });
   });
 
+  it.each(['FitH', 'FitBH'])(
+    'keeps the vertical coordinate for %s outline targets',
+    async (name) => {
+      const outline = await mapPdfOutline(pdfDocument(), [
+        { title: 'Fit', dest: [2, { name }, 340], items: [] },
+      ]);
+      expect(outline[0]?.target).toEqual({
+        coordinateSpace: 'pdf-points-bottom-left',
+        pageIndex: 2,
+        y: 340,
+      });
+    },
+  );
+
   it('marks Outline XYZ coordinate space as bottom-left without changing finite coordinates', async () => {
     const outline = await mapPdfOutline(pdfDocument(), [
       { title: 'Position', dest: [2, { name: 'XYZ' }, 20, 49], items: [] },

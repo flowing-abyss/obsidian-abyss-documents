@@ -1,6 +1,7 @@
 import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, beforeEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
+import { chooseCardAction } from './annotation-menu.js';
 import {
   captureAnnotationSaveBaseline,
   isVerifiedAnnotationSaveSettled,
@@ -11,7 +12,7 @@ import { waitForPdfPageReady } from './pdf-ready.js';
 const pluginId = 'abyss-documents';
 const activeReaderSelector = '.workspace-leaf.mod-active [data-abyss-document]';
 const selectionEditorSelector =
-  '.workspace-leaf.mod-active .abyss-documents > [data-annotation-editor-popover]:not([hidden])';
+  '.workspace-leaf.mod-active .abyss-documents [data-annotation-editor-popover]:not([hidden])';
 const nativeEditorSelector = selectionEditorSelector;
 
 async function computedOutline(
@@ -1159,6 +1160,9 @@ async function createPersistedWritableAnnotation(fixture: PersistedWritableFixtu
     await dragFixtureTextWhileInspectingPalette({ endRatio: 0.42, startRatio: 0.12 });
     await $(fixture.editorSelector).waitForExist({ timeout: 10_000 });
     await expect($('[data-abyss-selection-preview]')).not.toExist();
+    await expect($(selectionEditorSelector)).toBeDisplayed();
+    await browser.keys(Key.Escape);
+    await expect($(selectionEditorSelector)).not.toBeDisplayed();
     await browser.keys(Key.Escape);
     await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'false');
     return;
@@ -1587,7 +1591,7 @@ async function installPersistedActivationTrace(fixture: PersistedWritableFixture
   );
 }
 
-async function assertPersistedActivationTrace(): Promise<void> {
+async function assertPersistedActivationTrace(sidebar: boolean): Promise<void> {
   await browser.waitUntil(
     async () =>
       browser.execute(() => {
@@ -1665,6 +1669,7 @@ async function assertPersistedActivationTrace(): Promise<void> {
       pageConnected: current.page.isConnected,
       pageDisconnects: current.pageDisconnects,
       pageRemounts: current.pageRemounts,
+      docked: current.popover.matches('[data-sidebar-panel="annotations"] > [data-docked]'),
       popoverConnected: current.popover.isConnected,
       popoverDisconnects: current.popoverDisconnects,
       popoverRemounts: current.popoverRemounts,
@@ -1696,7 +1701,9 @@ async function assertPersistedActivationTrace(): Promise<void> {
     pageDisconnects: 0,
     pageRemounts: 0,
     popoverConnected: true,
-    popoverDisconnects: 0,
+    docked: sidebar,
+    // The same hidden editor moves from the reader root to the sidebar once.
+    popoverDisconnects: sidebar ? 1 : 0,
     popoverRemounts: 0,
     prematureFocus: 0,
     readerDisconnects: 0,
@@ -1769,7 +1776,10 @@ async function assertFreshNeutralReader(fixture: PersistedWritableFixture): Prom
   );
 }
 
-async function assertEditablePersistedActivation(fixture: PersistedWritableFixture): Promise<void> {
+async function assertEditablePersistedActivation(
+  fixture: PersistedWritableFixture,
+  sidebar = false,
+): Promise<void> {
   try {
     await $(activeReaderDescendant(`${fixture.editorSelector}.selectedEditor`)).waitForExist({
       timeout: 20_000,
@@ -1847,7 +1857,7 @@ async function assertEditablePersistedActivation(fixture: PersistedWritableFixtu
   await popover.waitForDisplayed({ timeout: 5_000 });
   await expect(popover.$('.abyss-annotation-editor-palette')).toBeDisplayed();
   await expect(popover).not.toHaveText(expect.stringContaining('Read-only'));
-  await assertPersistedActivationTrace();
+  await assertPersistedActivationTrace(sidebar);
 }
 
 async function waitForPassivePersistedTarget(selector: string): Promise<string> {
@@ -3440,7 +3450,7 @@ describe('reader selection-first annotations', () => {
     }
   });
 
-  it('lets native Quick Highlight create one editor without opening the selection palette', async () => {
+  it('opens color and comment editing after creating exactly one quick highlight', async () => {
     await $('[data-annotation-tool="highlight"]').click();
     await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'true');
 
@@ -3451,7 +3461,10 @@ describe('reader selection-first annotations', () => {
       () => document.querySelectorAll('.highlightEditor').length,
     );
     expect(editorCount).toBe(1);
-    await expect($(selectionEditorSelector)).not.toBeDisplayed();
+    await expect($(`${selectionEditorSelector} textarea[aria-label="Comment"]`)).toBeDisplayed();
+    const palette = $$(`${selectionEditorSelector} [data-editor-color]`);
+    await expect(palette).toBeElementsArrayOfSize(8);
+    for (const swatch of await palette) await expect(swatch).toBeDisplayed();
   });
 
   it('saves both highlights across a reading profile change without losing the first editor', async () => {
@@ -3498,7 +3511,7 @@ describe('reader selection-first annotations', () => {
     await expect(selectionEditor).not.toBeDisplayed();
     hash = await waitForPdfBytesToChange(workingPath, hash);
 
-    await $('[data-control="quick-highlight-menu"]').click();
+    await $('[data-annotation-tool="highlight"]').click({ button: 'right' });
     await $(
       '//*[contains(@class, "menu-item-title") and contains(normalize-space(.), "Green")]',
     ).click();
@@ -3579,7 +3592,7 @@ describe('reader selection-first annotations', () => {
 
   it('uses one selected Quick Highlight color for two gestures then disarms with Escape', async () => {
     let hash = await vaultFileSha256(workingPath);
-    await $('[data-control="quick-highlight-menu"]').click();
+    await $('[data-annotation-tool="highlight"]').click({ button: 'right' });
     await $(
       '//*[contains(@class, "menu-item-title") and contains(normalize-space(.), "Green")]',
     ).click();
@@ -3595,6 +3608,8 @@ describe('reader selection-first annotations', () => {
       { timeout: 10_000, timeoutMsg: 'First Quick Highlight gesture was not singular.' },
     );
     await expect(quick).toHaveAttribute('aria-pressed', 'true');
+    await expect($(selectionEditorSelector)).toBeDisplayed();
+    await browser.keys(Key.Escape);
     hash = await waitForPdfBytesToChange(workingPath, hash);
     await selectFixtureText(2);
     await browser.waitUntil(
@@ -3602,6 +3617,8 @@ describe('reader selection-first annotations', () => {
         (await browser.execute(() => document.querySelectorAll('.highlightEditor').length)) === 2,
       { timeout: 10_000, timeoutMsg: 'Second Quick Highlight gesture was not singular.' },
     );
+    await expect($(selectionEditorSelector)).toBeDisplayed();
+    await browser.keys(Key.Escape);
     await expect($(selectionEditorSelector)).not.toBeDisplayed();
     await expect($('[data-abyss-selection-preview]')).not.toExist();
 
@@ -3684,14 +3701,20 @@ describe('reader selection-first annotations', () => {
       await $('.abyss-annotation-card').waitForExist({ timeout: 10_000 });
       await installPersistedActivationTrace(fixture);
       await $('.abyss-annotation-card').moveTo();
-      await $('[data-action="edit-annotation"]').click();
-      await assertEditablePersistedActivation(fixture);
+      await $('[data-action="annotation-actions"]').click();
+      await chooseCardAction('comment');
+      await assertEditablePersistedActivation(fixture, true);
       await expect($(`${nativeEditorSelector} [aria-label="Comment"]`)).toHaveValue(
         fixture.kind === 'freetext' ? 'Persisted FreeText caret caret' : comment,
       );
       const deletedId = await $('.abyss-annotation-card').getAttribute('data-annotation-id');
       expect(deletedId).not.toBeNull();
-      await $(nativeEditorSelector).$('[data-action="delete-annotation"]').click();
+      if (fixture.kind === 'ink') {
+        await browser.keys(Key.Escape);
+        await $('.abyss-annotation-card').click({ button: 'right' });
+        await chooseCardAction('delete');
+        await expect($('.abyss-annotation-card')).not.toExist();
+      } else await $(nativeEditorSelector).$('[data-action="delete-annotation"]').click();
       await waitForPdfBytesToChange(workingPath, hash);
 
       await reopenPdf(workingPath);
@@ -3748,7 +3771,8 @@ describe('reader selection-first annotations', () => {
       await expect($(nativeEditorSelector)).not.toBeDisplayed();
       await assertFreshNeutralReader(fixture);
       await $('.abyss-annotation-card').click({ button: 'right' });
-      await assertEditablePersistedActivation(fixture);
+      await chooseCardAction('comment');
+      await assertEditablePersistedActivation(fixture, true);
       await expect($(`${fixture.editorSelector}.selectedEditor`)).toExist();
     });
   }
@@ -3776,6 +3800,7 @@ describe('reader selection-first annotations', () => {
     await expect($('.highlightEditor')).toExist();
     const sidebarInvoker = $('[data-task9-existing-card]');
     await sidebarInvoker.click({ button: 'right' });
+    await chooseCardAction('comment');
     const popover = $(nativeEditorSelector);
     try {
       await popover.waitForDisplayed({ timeout: 5_000 });
@@ -3869,6 +3894,7 @@ describe('reader selection-first annotations', () => {
     await expect(sidebarInvoker).toBeFocused();
     hash = await waitForPdfBytesToChange(workingPath, hash);
     await $('.abyss-annotation-card').click({ button: 'right' });
+    await chooseCardAction('comment');
     await expect(popover).toBeDisplayed();
     await expect(comment).toHaveValue('Contextual comment #tag [[Link]]');
     await expect($$('.abyss-annotation-card')).toBeElementsArrayOfSize(1);
@@ -4014,6 +4040,7 @@ describe('reader selection-first annotations', () => {
       }
       const card = $(`.abyss-annotation-card[data-annotation-id=${JSON.stringify(annotationId)}]`);
       await card.click({ button: 'right' });
+      await chooseCardAction('comment');
       try {
         await expect($(nativeEditorSelector)).toBeDisplayed();
       } catch (cause) {

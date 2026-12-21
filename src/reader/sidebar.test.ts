@@ -69,7 +69,8 @@ describe('ReaderSidebar', () => {
   it('forwards exact annotation activation identity from the panel', () => {
     const onAnnotationActivate = vi.fn();
     const handlers = { ...callbacks(), onAnnotationActivate };
-    const sidebar = new ReaderSidebar(createDiv(), handlers);
+    const sidebar = new ReaderSidebar(createDiv(), handlers, { mobile: true });
+    sidebar.open('annotations');
     const item = {
       ...({} as DocumentAnnotation),
       identity: { kind: 'stable' as const, id: 'overlap-second' as never },
@@ -95,7 +96,7 @@ describe('ReaderSidebar', () => {
 
     sidebar.annotationsPanel?.root
       .querySelector<HTMLButtonElement>('.abyss-annotation-card')
-      ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2', bubbles: true, cancelable: true }));
 
     expect(onAnnotationActivate).toHaveBeenCalledWith({
       annotation: item,
@@ -103,6 +104,10 @@ describe('ReaderSidebar', () => {
       nativeId: 'native-overlap-second',
       rowId: 'stable-row',
     });
+    sidebar.annotationsPanel?.root
+      .querySelector<HTMLButtonElement>('.abyss-annotation-card')
+      ?.click();
+    expect(sidebar.isOpen).toBe(false);
   });
   it('forwards the optional drag callback into annotation cards', () => {
     const onAnnotationTransfer = vi.fn();

@@ -1,6 +1,7 @@
 import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
+import { chooseCardAction } from './annotation-menu.js';
 import {
   captureAnnotationSaveBaseline,
   isVerifiedAnnotationSaveSettled,
@@ -152,9 +153,7 @@ describe('PDF reader foundation on Android', () => {
     const compactToolbar = await browser.execute(() => {
       const toolbar = document.querySelector<HTMLElement>('.abyss-reader-toolbar');
       const highlight = toolbar?.querySelector<HTMLElement>('[data-annotation-tool="highlight"]');
-      const disclosure = toolbar?.querySelector<HTMLElement>(
-        '[data-control="quick-highlight-menu"]',
-      );
+      const overflowButton = toolbar?.querySelector<HTMLElement>('[data-control="overflow"]');
       const navigation = toolbar?.querySelector<HTMLElement>('.abyss-reader-toolbar-navigation');
       const zones = Array.from(
         toolbar?.querySelectorAll<HTMLElement>(':scope > [data-toolbar-zone]') ?? [],
@@ -162,13 +161,13 @@ describe('PDF reader foundation on Android', () => {
       if (
         toolbar === null ||
         highlight == null ||
-        disclosure == null ||
+        overflowButton == null ||
         navigation == null ||
         zones.length !== 3
       )
-        throw new Error('Mobile annotation split is missing.');
+        throw new Error('Mobile annotation tool is missing.');
       const mainBounds = highlight.getBoundingClientRect();
-      const disclosureBounds = disclosure.getBoundingClientRect();
+      const overflowButtonBounds = overflowButton.getBoundingClientRect();
       const navigationBounds = navigation.getBoundingClientRect();
       const toolbarBounds = toolbar.getBoundingClientRect();
       const toolbarStyle = getComputedStyle(toolbar);
@@ -184,16 +183,16 @@ describe('PDF reader foundation on Android', () => {
             toolbar.querySelector<HTMLElement>(`[data-control="${control}"]`)?.offsetParent !==
             null,
         ),
-        disclosureHeight: disclosureBounds.height,
-        disclosureWidth: disclosureBounds.width,
+        overflowButtonHeight: overflowButtonBounds.height,
+        overflowButtonWidth: overflowButtonBounds.width,
         mainHeight: mainBounds.height,
         mainWidth: mainBounds.width,
         navigationCenterDelta: Math.abs(
           navigationBounds.left + navigationBounds.width / 2 - toolbarContentMidpoint,
         ),
         noOverlap:
-          mainBounds.right <= disclosureBounds.left + 1 &&
-          Math.abs(mainBounds.top - disclosureBounds.top) < 1,
+          mainBounds.right <= overflowButtonBounds.left + 1 &&
+          Math.abs(mainBounds.top - overflowButtonBounds.top) < 1,
         overflow: toolbar.scrollWidth > toolbar.clientWidth,
         visibleTools: Array.from(toolbar.querySelectorAll<HTMLElement>('[data-annotation-tool]'))
           .filter((button) => button.offsetParent !== null)
@@ -211,8 +210,8 @@ describe('PDF reader foundation on Android', () => {
     expect(compactToolbar.navigationCenterDelta).toBeLessThanOrEqual(22);
     expect(compactToolbar.mainHeight).toBeGreaterThanOrEqual(44);
     expect(compactToolbar.mainWidth).toBeGreaterThanOrEqual(44);
-    expect(compactToolbar.disclosureHeight).toBeGreaterThanOrEqual(44);
-    expect(compactToolbar.disclosureWidth).toBeGreaterThanOrEqual(44);
+    expect(compactToolbar.overflowButtonHeight).toBeGreaterThanOrEqual(44);
+    expect(compactToolbar.overflowButtonWidth).toBeGreaterThanOrEqual(44);
 
     await $('[data-control="overflow"]').click();
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
@@ -352,6 +351,8 @@ describe('PDF reader foundation on Android', () => {
       return selectedText;
     });
     await $('.highlightEditor').waitForExist({ timeout: 10_000 });
+    await expect($('textarea[aria-label="Comment"]')).toBeDisplayed();
+    await $('[data-control="page-field"]').click();
     await waitForAnnotationSave(saveBaseline);
 
     await closeReaderLeaves();
@@ -456,6 +457,7 @@ describe('PDF reader foundation on Android', () => {
       ...(await nativeCenter('.abyss-annotation-card')),
       duration: 650,
     });
+    await chooseCardAction('comment');
     const selector = 'textarea[aria-label="Comment"]';
     await $(selector).waitForDisplayed();
     const targets = await browser.execute(() => {
@@ -578,13 +580,17 @@ describe('PDF reader foundation on Android', () => {
       const popover = $('[data-annotation-editor-popover]');
       await browser.execute(
         'mobile: clickGesture',
-        await nativeCenter('[data-mobile-context-target]'),
+        await nativeCenter('[data-mobile-context-target] [data-annotation-header]'),
       );
       await expect(popover).not.toBeDisplayed();
+      await expect($('[data-region="sidebar"]')).not.toBeDisplayed();
+      await $('[data-control="sidebar"]').click();
+      await $('[data-tab="annotations"]').click();
       await browser.execute('mobile: longClickGesture', {
         ...(await nativeCenter('[data-mobile-context-target]')),
         duration: 650,
       });
+      await chooseCardAction('view');
       await popover.waitForDisplayed({ timeout: 5_000 });
       const readOnlyGeometry = await browser.execute(() => {
         const editor = document.querySelector<HTMLElement>('[data-annotation-editor-popover]');

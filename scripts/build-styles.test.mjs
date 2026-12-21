@@ -426,7 +426,6 @@ describe('PDF.js style build', () => {
     expect(topLevelDeclarations(root, '.abyss-documents .abyss-reader-toolbar')).toMatchObject({
       display: 'grid',
       'grid-template-columns': 'minmax(max-content, 1fr) max-content minmax(max-content, 1fr)',
-      '--abyss-reader-split-menu-width': '24px',
       'overflow-x': 'hidden',
     });
     expect(topLevelDeclarations(root, ".abyss-documents [data-toolbar-zone='left']")).toMatchObject(
@@ -459,13 +458,13 @@ describe('PDF.js style build', () => {
     expect(
       mobileDeclarations(
         narrow,
-        ".abyss-documents .abyss-annotation-toolbar[data-annotation-mode='select'] > .abyss-reader-split-control:not(.abyss-reader-quick-control)",
+        ".abyss-documents .abyss-annotation-toolbar[data-annotation-mode='select'] > [aria-haspopup='menu']:not([data-annotation-tool='highlight'])",
       ),
     ).toMatchObject({ display: 'none' });
     expect(
       mobileDeclarations(
         narrow,
-        ".abyss-documents .abyss-annotation-toolbar:not([data-annotation-mode='select']) > .abyss-reader-split-control:not([data-active-split])",
+        ".abyss-documents .abyss-annotation-toolbar:not([data-annotation-mode='select']) > [aria-haspopup='menu']:not([aria-pressed='true'])",
       ),
     ).toMatchObject({ display: 'none' });
     expect(
@@ -475,27 +474,18 @@ describe('PDF.js style build', () => {
       'min-width': 'var(--abyss-touch)',
       'min-height': 'var(--abyss-touch)',
     });
-    const split = '.abyss-documents .abyss-reader-split-control';
-    expect(topLevelDeclarations(root, split)).toMatchObject({
-      'grid-template-columns':
-        'var(--abyss-reader-split-control-size) var(--abyss-reader-split-menu-width)',
-    });
-    for (const part of ['main', 'menu']) {
-      expect(topLevelDeclarations(root, `${split} .abyss-reader-split-${part}`)).toMatchObject({
-        height: 'var(--abyss-reader-split-control-size)',
-        'min-height': 'var(--abyss-reader-split-control-size)',
-      });
-    }
-    expect(topLevelDeclarations(root, `${split} .abyss-reader-split-menu`)).toMatchObject({
-      width: 'var(--abyss-reader-split-menu-width)',
-      'min-width': 'var(--abyss-reader-split-menu-width)',
+    expect(topLevelDeclarations(root, '.abyss-documents .abyss-reader-tool-color')).toMatchObject({
+      display: 'none',
     });
     expect(
+      topLevelDeclarations(
+        root,
+        ".abyss-documents .abyss-annotation-tool[aria-pressed='true'] .abyss-reader-tool-color",
+      ),
+    ).toMatchObject({ display: 'block', height: '3px' });
+    expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-reader-toolbar'),
-    ).toMatchObject({
-      '--abyss-reader-split-control-size': 'var(--abyss-touch)',
-      '--abyss-reader-split-menu-width': 'var(--abyss-touch)',
-    });
+    ).toMatchObject({ '--abyss-reader-toolbar-control-size': 'var(--abyss-touch)' });
     expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-annotation-card'),
     ).toMatchObject({
@@ -537,7 +527,7 @@ describe('PDF.js style build', () => {
     expect(
       mobileDeclarations(
         coarsePointer,
-        ".abyss-documents .abyss-annotation-toolbar[data-annotation-mode='select'] > .abyss-reader-split-control:not(.abyss-reader-quick-control)",
+        ".abyss-documents .abyss-annotation-toolbar[data-annotation-mode='select'] > [aria-haspopup='menu']:not([data-annotation-tool='highlight'])",
       ),
     ).toMatchObject({ display: 'none' });
     expect(

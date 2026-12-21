@@ -1,7 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ReaderMenu } from './menu-focus.js';
+import { bindMenuTriggerEvents, ReaderMenu } from './menu-focus.js';
 
 describe('ReaderMenu', () => {
+  it('suppresses a synthetic tap only on the active trigger until cleanup', () => {
+    const host = document.createElement('div');
+    const trigger = host.createEl('button');
+    const icon = trigger.createSpan();
+    const sibling = host.createEl('button');
+    let active: HTMLButtonElement | null = null;
+    const unbind = bindMenuTriggerEvents(host, () => active, vi.fn());
+    const touch = (element: HTMLElement): boolean =>
+      element.dispatchEvent(new Event('touchend', { bubbles: true, cancelable: true }));
+    try {
+      expect(touch(icon)).toBe(true);
+      active = trigger;
+      expect(touch(icon)).toBe(false);
+      expect(touch(sibling)).toBe(true);
+    } finally {
+      unbind();
+    }
+    expect(touch(icon)).toBe(true);
+  });
+
   it.each(['keydown', 'click', undefined])(
     'consumes only a keyboard close before notifying listeners (%s)',
     (type) => {

@@ -157,6 +157,10 @@ describe('annotation transfer and deep links', () => {
       template: () => '{{quote}} {{link}}',
       onFailure: ({ action }) => failures.push(action),
     });
+    await service.copyAnnotationQuote(annotation('12R'), file());
+    expect(writeText).toHaveBeenLastCalledWith('A ]]> useful quote');
+    await service.copyAnnotationQuote({ ...annotation('12R'), selectedText: null }, file());
+    expect(writeText).toHaveBeenCalledOnce();
     await service.copyAnnotationLink(annotation('12R'), file());
     service.insertAnnotationIntoActiveMarkdown(annotation('12R'), file());
     expect(writeText).toHaveBeenCalledWith(

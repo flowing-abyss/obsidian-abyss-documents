@@ -537,7 +537,7 @@ describe('OutlinePanel', () => {
     expect(panel.root.querySelectorAll('[role="treeitem"]')).toHaveLength(3);
     expect(panel.root.querySelectorAll('[role="group"]')).toHaveLength(1);
     panel.root.querySelector<HTMLElement>('[data-outline-id="chapter-1"]')?.click();
-    expect(navigate).toHaveBeenCalledWith({ pageIndex: 0 });
+    expect(navigate).toHaveBeenCalledWith({ pageIndex: 0 }, 'Chapter 1');
     navigate.mockClear();
     const unresolved = panel.root.querySelector<HTMLElement>('[data-outline-id="missing"]');
     expect(unresolved?.getAttribute('aria-disabled')).toBe('true');
@@ -590,12 +590,15 @@ describe('OutlinePanel', () => {
     panel.render(outline);
 
     panel.root.querySelector<HTMLElement>('[data-outline-id="section-1"]')?.click();
-    expect(navigate).toHaveBeenCalledWith({
-      coordinateSpace: 'pdf-points-bottom-left',
-      pageIndex: 2,
-      x: 12,
-      y: 24,
-    });
+    expect(navigate).toHaveBeenCalledWith(
+      {
+        coordinateSpace: 'pdf-points-bottom-left',
+        pageIndex: 2,
+        x: 12,
+        y: 24,
+      },
+      'Section 1',
+    );
 
     panel.render([]);
     expect(panel.root.textContent).toContain('No outline available.');
@@ -653,12 +656,15 @@ describe('OutlinePanel', () => {
       }),
     );
 
-    expect(navigate).toHaveBeenCalledWith({
-      coordinateSpace: 'pdf-points-bottom-left',
-      pageIndex: 2,
-      x: 12,
-      y: 24,
-    });
+    expect(navigate).toHaveBeenCalledWith(
+      {
+        coordinateSpace: 'pdf-points-bottom-left',
+        pageIndex: 2,
+        x: 12,
+        y: 24,
+      },
+      'Section 1',
+    );
     expect(section?.getAttribute('aria-current')).toBe('location');
     expect(
       panel.root.querySelector('[data-outline-id="chapter-1"]')?.hasAttribute('aria-current'),

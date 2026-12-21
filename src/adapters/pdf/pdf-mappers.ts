@@ -125,7 +125,14 @@ function locationFromDestination(
   pageIndex: number,
   destination: readonly unknown[],
 ): DocumentLocation {
-  if (destinationMode(destination) !== 'XYZ') return { pageIndex };
+  const mode = destinationMode(destination);
+  if (mode === 'FitH' || mode === 'FitBH') {
+    const top = coordinate(destination[2]);
+    return top === undefined
+      ? { pageIndex }
+      : { pageIndex, coordinateSpace: 'pdf-points-bottom-left', y: top };
+  }
+  if (mode !== 'XYZ') return { pageIndex };
   const x = coordinate(destination[2]);
   const y = coordinate(destination[3]);
   if (x === undefined && y === undefined) return { pageIndex };

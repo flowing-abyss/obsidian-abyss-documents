@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { adaptViewerOwner } from './pdfjs-owner-window.mjs';
 
 const PDFJS_VIEWER_SPECIFIER = 'pdfjs-dist/legacy/web/pdf_viewer.mjs';
 const PDFJS_GLOBAL_REFERENCE = 'globalThis.pdfjsLib';
@@ -27,7 +28,7 @@ export function createPdfjsViewerPlugin() {
         path: fileURLToPath(import.meta.resolve(PDFJS_VIEWER_SPECIFIER)),
       }));
       build.onLoad({ filter: /.*/, namespace: 'bound-pdfjs-viewer' }, ({ path: viewerPath }) => ({
-        contents: bindPdfjsViewerSource(readFileSync(viewerPath, 'utf8')),
+        contents: adaptViewerOwner(bindPdfjsViewerSource(readFileSync(viewerPath, 'utf8'))),
         loader: 'js',
         resolveDir: path.dirname(viewerPath),
       }));

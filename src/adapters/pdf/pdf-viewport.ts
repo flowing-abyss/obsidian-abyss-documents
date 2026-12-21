@@ -4,6 +4,7 @@ import type {
   AnnotationTargets,
   DocumentLocation,
   DocumentViewport,
+  NavigationTarget,
   PdfPageRect,
   SearchHit,
   ViewportAnnotationSnapshot,
@@ -100,6 +101,7 @@ interface RetryablePdfPageView {
 
 interface PdfPageViewGeometry {
   readonly viewport: {
+    convertToViewportPoint?(x: number, y: number): readonly [number, number];
     convertToPdfPoint(x: number, y: number): readonly [number, number];
     readonly rawDims: {
       readonly pageHeight: number;
@@ -314,6 +316,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private selectionSnapshotUnsubscribe: (() => void) | null = null;
   private annotationMutationUnsubscribe: (() => void) | null = null;
   private root: HTMLDivElement | null = null;
+  private arrival: { page: number; refresh: () => void; clear: () => void } | null = null;
   private viewerElement: HTMLDivElement | null = null;
   private destroyPromise: Promise<void> | null = null;
   private searchAbort: AbortController | null = null;
@@ -436,7 +439,87 @@ export class PdfDocumentViewport implements DocumentViewport {
     });
   }
 
+  indicateLocation(location: DocumentLocation, target: NavigationTarget): void {
+    this.arrival?.clear();
+    const root = this.root;
+    if (root === null || this.destroyPromise !== null) return;
+    const marker = root.doc.createElement('div');
+    marker.className = 'abyss-pdf-arrival';
+    marker.setAttribute('aria-hidden', 'true');
+    const refresh = (): void => {
+      const page = this.pageElement(location.pageIndex + 1);
+      if (page === null) return;
+      if (marker.parentElement !== page) page.append(marker);
+      const rect =
+        'label' in target
+          ? headingBounds(page, target.label)
+          : this.arrivalAnnotation(page, target.annotationId);
+      this.positionArrival(marker, page, location, rect);
+    };
+    refresh();
+    const fade = root.win.setTimeout(() => {
+      marker.addClass('is-fading');
+    }, 700);
+    const remove = root.win.setTimeout(() => {
+      this.arrival?.clear();
+    }, 1100);
+    this.arrival = {
+      page: location.pageIndex + 1,
+      refresh,
+      clear: () => {
+        root.win.clearTimeout(fade);
+        root.win.clearTimeout(remove);
+        marker.remove();
+        this.arrival = null;
+      },
+    };
+  }
+
+  private arrivalAnnotation(page: HTMLElement, id: string): DOMRect | null {
+    const rect = this.annotationEditorInstance?.resolveAnnotationAnchor(id);
+    if (rect !== undefined && rect !== null && rect.width > 0 && rect.height > 0) return rect;
+    for (const node of page.querySelectorAll<HTMLElement>(
+      '.annotationLayer [data-annotation-id]',
+    )) {
+      if (node.hidden === false && node.dataset['annotationId'] === id)
+        return node.getBoundingClientRect();
+    }
+    return null;
+  }
+
+  private refreshArrival(pageNumber: number): void {
+    if (this.arrival?.page === pageNumber) this.arrival.refresh();
+  }
+
+  private positionArrival(
+    marker: HTMLElement,
+    page: HTMLElement,
+    location: DocumentLocation,
+    rect?: DOMRect | null,
+  ): void {
+    const bounds = page.getBoundingClientRect();
+    if (rect !== undefined && rect !== null && rect.width > 0 && rect.height > 0) {
+      marker.style.left = `${String(rect.left - bounds.left - page.clientLeft)}px`;
+      marker.style.top = `${String(rect.bottom - bounds.top - page.clientTop)}px`;
+      marker.style.width = `${String(rect.width)}px`;
+      return;
+    }
+    this.positionDestination(marker, location);
+  }
+
+  private positionDestination(marker: HTMLElement, location: DocumentLocation): void {
+    const view = this.viewer?.getPageView(location.pageIndex) as unknown as
+      PdfPageViewGeometry | undefined;
+    const viewport = view?.viewport;
+    if (viewport === undefined || location.y === undefined) return;
+    const top = viewport.rawDims.pageY + viewport.rawDims.pageHeight;
+    const y = location.coordinateSpace === 'page-points-top-left' ? top - location.y : location.y;
+    const point = viewport.convertToViewportPoint?.(location.x ?? viewport.rawDims.pageX, y);
+    if (point !== undefined) marker.style.top = `${String(Math.max(0, point[1]))}px`;
+  }
+
   async goTo(location: DocumentLocation): Promise<void> {
+    this.arrival?.clear();
     const revision = ++this.navigationRequestRevision;
     const lifecycleRevision = this.navigationLifecycleRevision;
     this.requireMounted(this.linkService);
@@ -679,6 +762,7 @@ export class PdfDocumentViewport implements DocumentViewport {
         eventBus.dispatch('findbarclose', { source: this });
       });
     }
+    this.arrival?.clear();
     this.listeners.clear();
 
     attempt(() => {
@@ -824,6 +908,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       const pageNumber = positiveInteger(record(event)?.['pageNumber']);
       if (pageNumber !== null)
         this.selectionObserverInstance?.handleTextLayerRendered(pageNumber - 1);
+      if (pageNumber !== null) this.refreshArrival(pageNumber);
       incrementReaderCounter('firstTextLayers');
       markReaderPerformanceOnce('first-text-layer');
       markReaderPerformance('text-layer');
@@ -833,6 +918,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       if (pageNumber === null) return;
       const page = this.pageElement(pageNumber);
       if (page !== null) replacePdfAnnotationImageSources(page, annotationImageData);
+      this.refreshArrival(pageNumber);
       this.publishAnnotationLayerSnapshot(event, pageNumber - 1);
       this.events.emit({ type: 'annotation-layer-rendered', pageIndex: pageNumber - 1 });
     });
@@ -1076,6 +1162,12 @@ export class PdfDocumentViewport implements DocumentViewport {
     const binding = this.annotationEditorInstance?.resolveNativeEditor(context.internalId) ?? null;
     const nativeId = annotationNodeNativeId(node, binding?.id, context.internalId);
     if (nativeId.length === 0) return null;
+    // PDF.js keeps deleted originals mounted so undo can show them again.
+    if (
+      node.hasAttribute('data-annotation-id') &&
+      this.annotationEditorInstance?.isDeletedAnnotationElement(nativeId) === true
+    )
+      return null;
     return this.createMountedAnnotationSnapshot(node, context, nativeId, binding);
   }
 
@@ -1196,6 +1288,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     const data = record(event);
     const pageNumber = positiveInteger(data?.['pageNumber']);
     if (pageNumber === null) return;
+    this.refreshArrival(pageNumber);
     this.annotationPaint.rendered(pageNumber);
     const error = data?.['error'];
     if (error !== undefined && error !== null) {
@@ -1932,3 +2025,13 @@ export const createPdfDocumentViewport: PdfViewportFactory = (
   textSearch,
   context,
 ) => new PdfDocumentViewport(pdf, pdfjsViewer, textSearch, context);
+
+function headingBounds(page: HTMLElement, label: string): DOMRect | null {
+  const normalize = (text: string): string => text.replace(/\s+/gu, ' ').trim().toLowerCase();
+  const heading = normalize(label);
+  if (heading.length === 0) return null;
+  for (const node of page.querySelectorAll<HTMLElement>('.textLayer span')) {
+    if (normalize(node.textContent) === heading) return node.getBoundingClientRect();
+  }
+  return null;
+}

@@ -49,9 +49,9 @@ describe('AnnotationToolbar', () => {
       color: '#ffd400',
     });
     toolbar.setTool('highlight');
-    expect(host.querySelectorAll('[data-active-split]')).toHaveLength(1);
+    expect(host.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1);
     expect(
-      host.querySelector('[data-active-split] [data-annotation-tool="highlight"]'),
+      host.querySelector('[aria-pressed="true"][data-annotation-tool="highlight"]'),
     ).not.toBeNull();
     expect(
       host.querySelector('[data-annotation-tool="highlight"]')?.getAttribute('aria-pressed'),
@@ -87,32 +87,16 @@ describe('AnnotationToolbar', () => {
     host.remove();
   });
 
-  it('renders Highlight Ink and Text as separate accessible split controls', () => {
+  it('offers one accessible menu trigger per tool without disclosure buttons', () => {
     const host = document.body.createDiv();
     const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
-
-    const splits = ['highlight', 'ink', 'freetext'].map((tool) => {
-      const primary = host.querySelector<HTMLButtonElement>(`[data-annotation-tool="${tool}"]`);
-      const owner = primary?.closest<HTMLElement>('.abyss-reader-split-control');
-      return {
-        disclosure: owner?.querySelector<HTMLButtonElement>('.abyss-reader-split-menu'),
-        primary,
-        role: owner?.getAttribute('role'),
-      };
-    });
-
-    expect(
-      splits.map(({ disclosure, primary, role }) => ({
-        disclosureHasMenu: disclosure?.getAttribute('aria-haspopup'),
-        primaryIsDisclosure: disclosure === primary,
-        role,
-      })),
-    ).toEqual([
-      { disclosureHasMenu: 'menu', primaryIsDisclosure: false, role: 'group' },
-      { disclosureHasMenu: 'menu', primaryIsDisclosure: false, role: 'group' },
-      { disclosureHasMenu: 'menu', primaryIsDisclosure: false, role: 'group' },
-    ]);
-
+    expect(host.querySelectorAll('button')).toHaveLength(4);
+    for (const trigger of host.querySelectorAll('button:not([data-annotation-tool="select"])')) {
+      expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+      expect(trigger.getAttribute('aria-keyshortcuts')).toContain('ArrowDown');
+      trigger.dispatchEvent(new MouseEvent('contextmenu'));
+      expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    }
     toolbar.destroy();
     host.remove();
   });
@@ -124,14 +108,7 @@ describe('AnnotationToolbar', () => {
 
     expect(toolbar.root.dataset['annotationMode']).toBe('select');
     expect(highlight?.getAttribute('aria-label')).toContain('Sticky Highlight');
-    expect(highlight?.closest('[role="group"]')?.getAttribute('aria-label')).toBe(
-      'Sticky Highlight',
-    );
-    expect(
-      toolbar.root
-        .querySelector('[data-control="quick-highlight-menu"]')
-        ?.getAttribute('aria-label'),
-    ).toContain('Sticky Highlight colors');
+    expect(highlight?.getAttribute('aria-description')).toContain('colors');
     expect(highlight?.getAttribute('aria-pressed')).toBe('false');
 
     toolbar.setTool('highlight');
@@ -179,7 +156,9 @@ describe('AnnotationToolbar', () => {
     const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
     expect(host.querySelector('.abyss-annotation-colors')).toBeNull();
     expect(host.querySelector('[data-annotation-color]')).toBeNull();
-    host.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]')?.click();
+    host
+      .querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     redChoice.click?.();
     expect(onIntent).toHaveBeenCalledTimes(1);
     expect(onIntent).toHaveBeenCalledWith({
@@ -224,7 +203,9 @@ describe('AnnotationToolbar', () => {
     const onIntent = vi.fn();
     const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
 
-    host.querySelector<HTMLButtonElement>('[data-control="ink-color-menu"]')?.click();
+    host
+      .querySelector<HTMLButtonElement>('[data-annotation-tool="ink"]')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     choices.find(({ title }) => title === 'Red')?.click();
     expect(onIntent).toHaveBeenLastCalledWith({
       type: 'set-annotation-color',
@@ -280,20 +261,31 @@ describe('AnnotationToolbar', () => {
     const addItem = vi.spyOn(Menu.prototype, 'addItem');
     const host = document.body.createDiv();
     const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
-    const trigger = host.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]');
+    const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (trigger === null) throw new Error('Expected Quick Highlight menu.');
     const OwnerPointerEvent = (trigger.win as Window & { PointerEvent: typeof PointerEvent })
       .PointerEvent;
     const OwnerMouseEvent = (trigger.win as Window & { MouseEvent: typeof MouseEvent }).MouseEvent;
 
-    const touchEnd = (): boolean =>
-      trigger.dispatchEvent(new Event('touchend', { bubbles: true, cancelable: true }));
-    expect(touchEnd()).toBe(true);
     trigger.dispatchEvent(
-      new OwnerPointerEvent('pointerup', { bubbles: true, pointerType: 'touch' }),
+      new OwnerPointerEvent('pointerdown', {
+        bubbles: true,
+        pointerType: 'touch',
+        pointerId: 1,
+        isPrimary: true,
+      }),
+    );
+    trigger.dispatchEvent(new OwnerMouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    trigger.dispatchEvent(
+      new OwnerPointerEvent('pointerup', {
+        bubbles: true,
+        pointerType: 'touch',
+        pointerId: 1,
+        isPrimary: true,
+      }),
     );
     expect(addItem).toHaveBeenCalledTimes(palette.length);
-    expect(touchEnd()).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
     trigger.dispatchEvent(new OwnerMouseEvent('click', { bubbles: true, detail: 1 }));
     expect(addItem).toHaveBeenCalledTimes(palette.length);
 
@@ -301,18 +293,18 @@ describe('AnnotationToolbar', () => {
     host.remove();
   });
 
-  it('closes the active palette when its disclosure is activated again', () => {
+  it('closes the active palette when its shortcut is used again', () => {
     const addItem = vi.spyOn(Menu.prototype, 'addItem');
     const close = vi.spyOn(Menu.prototype, 'hide');
     const host = document.body.createDiv();
     const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
-    const trigger = host.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]');
+    const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (trigger === null) throw new Error('Expected Quick Highlight menu.');
 
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
 
     expect(close).toHaveBeenCalledOnce();
     expect(addItem).toHaveBeenCalledTimes(palette.length);
@@ -326,15 +318,13 @@ describe('AnnotationToolbar', () => {
     const host = document.body.createDiv();
     const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
     try {
-      const trigger = host.querySelector<HTMLButtonElement>(
-        '[data-control="quick-highlight-menu"]',
-      );
+      const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
       if (trigger === null) throw new Error('Expected Quick Highlight menu.');
       const escape = (): boolean =>
         trigger.dispatchEvent(
           new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }),
         );
-      trigger.click();
+      trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
       trigger.focus();
       expect(escape()).toBe(false);
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
@@ -349,7 +339,7 @@ describe('AnnotationToolbar', () => {
     const addItem = vi.spyOn(Menu.prototype, 'addItem');
     const host = document.body.createDiv();
     const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
-    const trigger = host.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]');
+    const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (trigger === null) throw new Error('Expected Quick Highlight menu.');
 
     const ignored = new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' });
@@ -571,7 +561,7 @@ describe('AnnotationToolbar', () => {
       ).every((button) => button.disabled),
     ).toBe(true);
     expect(
-      Array.from(host.querySelectorAll<HTMLButtonElement>('.abyss-reader-split-menu')).every(
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[aria-haspopup=menu]')).every(
         (button) => button.disabled,
       ),
     ).toBe(true);
@@ -593,32 +583,32 @@ describe('AnnotationToolbar', () => {
     const menu = captureMenuHide();
     const host = document.body.createDiv();
     const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
-    const trigger = host.querySelector<HTMLButtonElement>('[data-control="quick-highlight-menu"]');
+    const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (trigger === null) throw new Error('Expected Quick Highlight menu.');
     const outside = document.body.createEl('button', { text: 'Outside control', type: 'button' });
 
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     outside.focus();
     menu.hide();
     vi.advanceTimersToNextFrame();
     expect(document.activeElement).toBe(outside);
 
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     outside.focus();
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     vi.advanceTimersToNextFrame();
     expect(document.activeElement).toBe(outside);
     menu.hide();
     vi.advanceTimersToNextFrame();
 
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     outside.remove();
     trigger.blur();
     menu.hide();
     vi.advanceTimersToNextFrame();
     expect(document.activeElement).toBe(trigger);
 
-    trigger.click();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     trigger.remove();
     menu.hide();
     vi.advanceTimersToNextFrame();

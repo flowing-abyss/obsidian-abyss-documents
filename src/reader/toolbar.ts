@@ -7,7 +7,7 @@ import {
   type ReadingProfileId,
 } from '../document-core/reading.js';
 import type { AnnotationToolbar } from './annotation-toolbar.js';
-import { createIconButton } from './icon-button.js';
+import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { ALL_READER_FEATURES, type ReaderFeatures } from './reader-features.js';
 import { ReaderMenus } from './reader-menus.js';
 import { PROFILE_OPTIONS } from './reading-profiles.js';
@@ -58,6 +58,7 @@ export class ReaderToolbar {
   private currentLayout: ReaderLayout = DEFAULT_READER_LAYOUT;
   private currentPageIndex = 0;
   private currentProfile: ReadingProfileId = 'default';
+  private preferredFit: ReaderScale = 'page-width';
   private currentScale: ReaderScale = 'page-width';
   private destroyed = false;
   private pageCount = 0;
@@ -248,25 +249,18 @@ export class ReaderToolbar {
   }
 
   private createFitControl(parent: HTMLElement): void {
-    const split = parent.createDiv({
-      cls: ['abyss-reader-split-control', 'abyss-reader-fit-control'],
-      attr: {
-        'aria-label': 'Fit width',
-        'data-control-group': 'fit',
-        role: 'group',
+    const fit = this.iconButton('fit', 'Fit width', 'scan-line', parent);
+    fit.addClass('abyss-reader-fit-control');
+    fit.setAttribute('aria-description', 'Right-click, hold or press Down for fit options');
+    this.menus.bindPrimary(
+      fit,
+      (menu) => {
+        this.addFitChoices(menu);
       },
-    });
-    const fit = this.iconButton('fit', 'Fit width', 'scan-line', split);
-    fit.addClass('abyss-reader-split-main');
-    const populate = (menu: Menu): void => {
-      this.addFitChoices(menu);
-    };
-    this.menus.bindPrimary(fit, populate, () => {
-      this.onIntent({ type: 'set-scale', scale: 'page-width' });
-    });
-    const fitMenu = this.iconButton('fit-menu', 'Fit options', 'chevron-down', split);
-    fitMenu.addClass('abyss-reader-split-menu');
-    this.menus.bind(fitMenu, populate);
+      () => {
+        this.onIntent({ type: 'set-scale', scale: this.preferredFit });
+      },
+    );
   }
 
   private iconButton(
@@ -356,6 +350,9 @@ export class ReaderToolbar {
           .setTitle(choice.label)
           .setChecked(choice.value === this.currentScale)
           .onClick(() => {
+            this.preferredFit = choice.value;
+            const button = this.zoom.querySelector<HTMLButtonElement>('[data-control="fit"]');
+            if (button !== null) updateIconButtonLabel(button, choice.label);
             this.onIntent({ type: 'set-scale', scale: choice.value });
           });
       });
@@ -366,7 +363,27 @@ export class ReaderToolbar {
     if (this.available.zoom && this.isCompact()) this.addCompactZoomChoices(menu);
     if (this.available.writable && this.isNarrowAnnotationToolbar())
       this.annotations?.addCompactChoices(menu);
+    this.addFitShortcut(menu);
+    if (this.available.writable) this.annotations?.addColorChoice(menu);
+    if (this.available.writable || this.available.zoom) menu.addSeparator();
     this.addReadingChoices(menu);
+  }
+
+  private addFitShortcut(menu: Menu): void {
+    if (this.available.zoom && !this.isCompact()) {
+      menu.addItem((item) =>
+        item
+          .setTitle('Fit options…')
+          .setIcon('scan-line')
+          .onClick(() => {
+            const button = this.zoom.querySelector<HTMLButtonElement>('[data-control="fit"]');
+            if (!this.destroyed && button !== null)
+              this.menus.show(button, (choices) => {
+                this.addFitChoices(choices);
+              });
+          }),
+      );
+    }
   }
 
   private addReadingChoices(menu: Menu): void {

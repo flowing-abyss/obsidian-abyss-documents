@@ -44,8 +44,6 @@
 
 .abyss-documents .abyss-reader-toolbar {
   --abyss-reader-toolbar-control-size: var(--abyss-control);
-  --abyss-reader-split-control-size: var(--abyss-control);
-  --abyss-reader-split-menu-width: 24px;
 
   display: grid;
   min-width: 0;
@@ -157,54 +155,27 @@
   border: 0;
 }
 
-.abyss-documents .abyss-reader-split-control {
-  display: inline-grid;
-  height: var(--abyss-reader-split-control-size);
-  flex: 0 0 auto;
-  grid-template-columns: var(--abyss-reader-split-control-size) var(--abyss-reader-split-menu-width);
-}
-
-.abyss-documents .abyss-reader-split-control .abyss-reader-split-main {
-  width: var(--abyss-reader-split-control-size);
-  min-width: var(--abyss-reader-split-control-size);
-  min-height: var(--abyss-reader-split-control-size);
-  height: var(--abyss-reader-split-control-size);
-  border-radius: var(--abyss-control-radius) 0 0 var(--abyss-control-radius);
-}
-
-.abyss-documents .abyss-reader-split-control .abyss-reader-split-menu {
-  width: var(--abyss-reader-split-menu-width);
-  min-width: var(--abyss-reader-split-menu-width);
-  min-height: var(--abyss-reader-split-control-size);
-  height: var(--abyss-reader-split-control-size);
-  padding-inline: 0;
-  border-radius: 0 var(--abyss-control-radius) var(--abyss-control-radius) 0;
-}
-
-.abyss-documents .abyss-reader-split-menu :where(.svg-icon) {
-  width: 14px;
-  height: 14px;
-}
-
 .abyss-documents .abyss-annotation-tool[aria-pressed='true'] {
   background: var(--abyss-hover);
   color: var(--text-accent);
 }
 
-.abyss-documents .abyss-annotation-toolbar .abyss-reader-split-main {
+.abyss-documents .abyss-annotation-tool {
   position: relative;
 }
 
 .abyss-documents .abyss-reader-tool-color {
+  display: none;
+}
+
+.abyss-documents .abyss-annotation-tool[aria-pressed='true'] .abyss-reader-tool-color {
+  display: block;
   position: absolute;
-  inset-inline-end: 0.25rem;
-  inset-block-start: 0.15rem;
-  width: 0.4rem;
-  height: 0.4rem;
-  border: var(--border-width) solid var(--background-primary);
-  border-radius: 50%;
-  background: var(--abyss-annotation-tool-color, #ffd400);
-  box-shadow: 0 0 0 var(--border-width) var(--background-modifier-border);
+  inset-inline: 25%;
+  inset-block-end: 2px;
+  height: 3px;
+  border-radius: var(--radius-s);
+  background: var(--abyss-annotation-tool-color);
 }
 
 .abyss-documents.abyss-documents-menu-color {
@@ -236,6 +207,20 @@
   border-radius: var(--radius-m);
   background: var(--background-primary);
   box-shadow: var(--shadow-s);
+}
+
+.abyss-documents .abyss-annotation-editor-popover[data-docked] {
+  position: static;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  align-self: center;
+  max-height: 50%;
+  flex: 0 1 auto;
+  border: 0;
+  border-top: var(--abyss-divider);
+  border-radius: 0;
+  box-shadow: none;
 }
 
 .abyss-documents .abyss-annotation-editor-popover[hidden],
@@ -744,10 +729,11 @@
   flex: 0 0 auto;
   min-height: var(--abyss-annotation-color-chip-height);
   align-items: center;
-  gap: var(--size-2-1);
-  padding: 2px var(--size-2-2);
-  border: var(--abyss-divider);
-  border-radius: var(--radius-l);
+  gap: var(--size-2-2);
+  padding: 2px var(--size-4-2);
+  border: var(--border-width) solid transparent;
+  box-shadow: none;
+  border-radius: var(--abyss-control-radius);
   background: transparent;
   color: var(--text-muted);
   font-size: var(--abyss-caption);
@@ -762,14 +748,14 @@
   text-overflow: ellipsis;
 }
 
-.abyss-documents .abyss-annotation-color-chip:hover,
-.abyss-documents .abyss-annotation-color-chip[aria-pressed='true'] {
-  border-color: color-mix(
-    in srgb,
-    var(--abyss-annotation-color) 58%,
-    var(--background-modifier-border)
-  );
+.abyss-documents .abyss-annotation-color-chip:hover {
   background: var(--abyss-hover);
+  color: var(--text-normal);
+}
+
+.abyss-documents .abyss-annotation-color-chip[aria-pressed='true'] {
+  background: var(--background-modifier-hover);
+  border-color: var(--background-modifier-border);
   color: var(--text-normal);
 }
 
@@ -788,11 +774,7 @@
 }
 
 .abyss-documents .abyss-annotation-color-chip-count {
-  min-width: 1.35em;
-  padding-inline: 0.35em;
-  border-radius: var(--radius-l);
-  background: var(--abyss-hover);
-  color: var(--text-normal);
+  min-width: 1ch;
   font-variant-numeric: tabular-nums;
   text-align: center;
 }
@@ -867,7 +849,6 @@
 
 .abyss-documents .abyss-annotation-card-row.is-selected {
   background: var(--nav-item-background-active, var(--abyss-hover));
-  box-shadow: inset var(--abyss-indicator-x) 0 0 var(--text-accent);
 }
 
 .abyss-documents .abyss-annotation-card:focus-visible {
@@ -887,18 +868,6 @@
   opacity: 0;
   pointer-events: none;
   visibility: hidden;
-}
-
-.abyss-documents .abyss-annotation-card-edit::after {
-  position: absolute;
-  inset-block-start: 2px;
-  inset-inline-end: 2px;
-  width: 6px;
-  height: 6px;
-  border: var(--border-width) solid var(--background-primary);
-  border-radius: 50%;
-  background: var(--abyss-annotation-color, transparent);
-  content: '';
 }
 
 .abyss-documents
@@ -953,6 +922,18 @@
   color: var(--text-muted);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.abyss-documents .abyss-annotation-ink {
+  width: 3.5rem;
+  height: 1.25rem;
+  margin-inline-start: var(--size-4-1);
+  overflow: visible;
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2px;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .abyss-documents .abyss-annotation-card-swatch {
@@ -1125,18 +1106,36 @@
   display: none !important;
 }
 
+.abyss-documents .abyss-pdf-arrival {
+  position: absolute;
+  z-index: 4;
+  inset-block-start: 2px;
+  inset-inline-start: 4%;
+  width: 92%;
+  height: 3px;
+  border-radius: var(--radius-s);
+  pointer-events: none;
+  background: var(--interactive-accent);
+  opacity: 0.85;
+  transition: opacity 360ms ease-out;
+}
+
+.abyss-documents .abyss-pdf-arrival.is-fading {
+  opacity: 0;
+}
+
 .abyss-documents .textLayer .abyss-pdf-selection-preview {
   position: absolute;
   z-index: 1;
   inset: 0;
   pointer-events: none;
+  opacity: 0.22;
 }
 
 .abyss-documents .textLayer [data-abyss-selection-preview-rect] {
   position: absolute;
   border-radius: 1px;
-  background: color-mix(in srgb, AccentColor, transparent 50%);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, AccentColor, transparent 66%);
+  background: AccentColor;
 }
 
 .abyss-documents
@@ -1222,13 +1221,13 @@
 
   .abyss-documents
     .abyss-annotation-toolbar[data-annotation-mode='select']
-    > .abyss-reader-split-control:not(.abyss-reader-quick-control) {
+    > [aria-haspopup='menu']:not([data-annotation-tool='highlight']) {
     display: none;
   }
 
   .abyss-documents
     .abyss-annotation-toolbar:not([data-annotation-mode='select'])
-    > .abyss-reader-split-control:not([data-active-split]) {
+    > [aria-haspopup='menu']:not([aria-pressed='true']) {
     display: none;
   }
 }
@@ -1252,8 +1251,6 @@
 @media (pointer: coarse) {
   .abyss-documents .abyss-reader-toolbar {
     --abyss-reader-toolbar-control-size: var(--abyss-touch);
-    --abyss-reader-split-control-size: var(--abyss-touch);
-    --abyss-reader-split-menu-width: var(--abyss-touch);
   }
 
   /* Four targets share each row in very narrow tablet splits. */
@@ -1263,7 +1260,7 @@
     }
   }
 
-  /* Keep room for eight targets at both the minimum size and enlarged text. */
+  /* Keep room for seven targets at both the minimum size and enlarged text. */
   @container abyss-reader (inline-size < 376px) or (inline-size < 23.5rem) {
     .abyss-documents [data-toolbar-zone='right'] {
       grid-column: 1 / -1;
@@ -1294,6 +1291,9 @@
   }
 
   .abyss-documents .abyss-annotation-card-edit {
+    visibility: visible;
+    pointer-events: auto;
+    opacity: 1;
     inset-block-start: 0;
     width: 44px;
     min-width: 44px;
@@ -1359,13 +1359,13 @@
 
   .abyss-documents
     .abyss-annotation-toolbar[data-annotation-mode='select']
-    > .abyss-reader-split-control:not(.abyss-reader-quick-control) {
+    > [aria-haspopup='menu']:not([data-annotation-tool='highlight']) {
     display: none;
   }
 
   .abyss-documents
     .abyss-annotation-toolbar:not([data-annotation-mode='select'])
-    > .abyss-reader-split-control:not([data-active-split]) {
+    > [aria-haspopup='menu']:not([aria-pressed='true']) {
     display: none;
   }
 

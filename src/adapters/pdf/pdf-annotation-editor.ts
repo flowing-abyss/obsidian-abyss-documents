@@ -115,6 +115,7 @@ interface PdfAnnotationUiManager {
   endCurrentEditing(): void;
   readonly firstSelectedEditor?: PdfNativeEditorReference | undefined;
   readonly hasSelection: boolean;
+  isDeletedAnnotationElement?(id: string): boolean;
   getEditor(id: string): PdfNativeEditorReference | undefined;
   getLayer(pageIndex: number):
     | {
@@ -1646,6 +1647,10 @@ export class PdfAnnotationEditor {
     return this.contextualEditSession?.closing ?? null;
   }
 
+  isDeletedAnnotationElement(id: string): boolean {
+    return this.manager?.isDeletedAnnotationElement?.(id) ?? false;
+  }
+
   resolveNativeEditor(internalId: string): {
     readonly color: string | null;
     readonly id: string;
@@ -2074,6 +2079,15 @@ export class PdfAnnotationEditor {
     void closing.catch(() => {
       if (this.pendingContextualClose === closing) this.pendingContextualClose = null;
     });
+    // PDF.js HighlightEditor.unselect restores the document caret. Do that
+    // during pointerdown, before a search field takes it, even when teardown
+    // waits for two paint frames. The close already owns reentrant deselection.
+    if (
+      contextual.finishClosePaint !== undefined &&
+      contextual.mode === this.dependencies.annotationEditorType.HIGHLIGHT &&
+      this.isRequestedEditorSelected(contextual)
+    )
+      contextual.manager.unselectAll();
     await closing;
   }
 

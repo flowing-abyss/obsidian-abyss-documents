@@ -37,6 +37,7 @@ export class ReaderMenus extends Component {
 
   bindPrimary(trigger: HTMLButtonElement, populate: MenuContent, activate: () => void): void {
     prepareMenuTrigger(trigger);
+    trigger.setAttribute('aria-keyshortcuts', 'ArrowDown Shift+F10');
     const show = (): void => {
       this.show(trigger, populate);
     };
@@ -64,7 +65,7 @@ export class ReaderMenus extends Component {
     });
   }
 
-  private show(trigger: HTMLButtonElement, populate: MenuContent, event?: MouseEvent): void {
+  show(trigger: HTMLButtonElement, populate: MenuContent, event?: MouseEvent): void {
     if (trigger.disabled) return;
     const menu = this.createMenu(trigger);
     if (menu === null) return;
@@ -72,7 +73,16 @@ export class ReaderMenus extends Component {
     if (event !== undefined) menu.showAtMouseEvent(event);
     else {
       const bounds = trigger.getBoundingClientRect();
-      menu.showAtPosition({ x: bounds.left, y: bounds.bottom }, trigger.doc);
+      menu.showAtPosition(
+        {
+          x: bounds.left,
+          y: bounds.bottom,
+          width: bounds.width,
+          overlap: true,
+          left: trigger.dataset['control'] === 'overflow',
+        },
+        trigger.doc,
+      );
     }
   }
 
@@ -158,8 +168,8 @@ function isLongPressPointer(event: PointerEvent): boolean {
   return event.pointerType !== 'mouse' && event.isPrimary && event.button === 0;
 }
 
-/** @internal Shared gesture state for the reader toolbar's split controls. */
-class LongPressMenuGesture {
+/** @internal Shared gesture state for the reader toolbar's configurable controls. */
+export class LongPressMenuGesture {
   private clickSuppressionTimer: number | null = null;
   private pointerId: number | null = null;
   private startX = 0;
@@ -174,6 +184,9 @@ class LongPressMenuGesture {
   ) {}
 
   readonly onPointerDown = (event: PointerEvent): void => {
+    // A real mouse press starts a new gesture. A synthetic click after a
+    // touch or pen hold has no mouse pointerdown of its own.
+    if (this.pointerId === null && event.pointerType === 'mouse') this.clearClickSuppression();
     if (!isLongPressPointer(event)) return;
     this.clearTimer();
     this.pointerId = event.pointerId;

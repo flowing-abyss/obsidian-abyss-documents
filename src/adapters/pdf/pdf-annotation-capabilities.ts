@@ -32,12 +32,14 @@ interface PdfAnnotationTypeCapabilities {
 }
 
 export interface PdfAnnotationCapabilities {
+  readonly canCopyText?: boolean;
   readonly editing: DocumentEditingCapabilities;
   readonly readOnlyReason: PdfDocumentReadOnlyReason | null;
   readonly types: Readonly<Record<PdfAnnotationType, PdfAnnotationTypeCapabilities>>;
 }
 
 interface PermissionFlags {
+  readonly COPY?: number;
   readonly MODIFY_CONTENTS: number;
 }
 
@@ -70,6 +72,9 @@ export async function loadPdfAnnotationCapabilities(
   const coreNative = readOnlyReason === null ? CORE_AVAILABLE : coreUnavailableFrom(readOnlyReason);
 
   return Object.freeze({
+    canCopyText:
+      permissions === null ||
+      (permissionFlags.COPY !== undefined && permissions.has(permissionFlags.COPY)),
     editing: Object.freeze({
       mutation: coreNative,
       create: Object.freeze({

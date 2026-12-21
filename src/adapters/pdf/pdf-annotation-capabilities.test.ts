@@ -154,6 +154,21 @@ describe('loadPdfAnnotationCapabilities', () => {
     expect(capabilities.editing.mutation).toEqual({ available: true });
   });
 
+  it('separates permission to copy from permission to write', async () => {
+    const flags = { MODIFY_CONTENTS, COPY: 16 };
+    const noCopy = await loadPdfAnnotationCapabilities(
+      pdf({ permissions: new Set([MODIFY_CONTENTS]) }),
+      flags,
+    );
+    expect(noCopy.canCopyText).toBe(false);
+    const readOnly = await loadPdfAnnotationCapabilities(
+      pdf({ permissions: new Set([16]) }),
+      flags,
+    );
+    expect(readOnly.canCopyText).toBe(true);
+    expect(readOnly.editing.mutation.available).toBe(false);
+  });
+
   it('keeps an empty PDF.js permission set read-only', async () => {
     const capabilities = await loadPdfAnnotationCapabilities(pdf({ permissions: new Set() }), {
       MODIFY_CONTENTS,
