@@ -98,6 +98,31 @@ function controller() {
 }
 
 describe('AbyssDocumentView', () => {
+  it('debounces vault updates only for the open file and cancels them on unload', async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = controller();
+      const refresh = vi.fn(async () => {});
+      const { file, view } = viewFixture({ ...fixture.reader, refreshChangedFile: refresh });
+      view.load();
+      await view.setState({ file: file.path }, { history: false });
+      const vault = view.app.vault;
+      vault.trigger('modify', { path: 'other.pdf' });
+      await vi.advanceTimersByTimeAsync(500);
+      expect(refresh).not.toHaveBeenCalled();
+      vault.trigger('modify', file);
+      vault.trigger('modify', file);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(refresh).toHaveBeenCalledExactlyOnceWith(file);
+      vault.trigger('modify', file);
+      await view.onUnloadFile(file);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(refresh).toHaveBeenCalledOnce();
+      view.unload();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('exposes only the typed read-only save lifecycle through the public view boundary', () => {
     const reader = controller();
     const fixture = viewFixture(reader.reader);

@@ -15,6 +15,35 @@ function loadPinnedFixture(source, context = {}) {
 }
 
 describe('PDF.js rendering with the main window hidden', () => {
+  it('commits managed handwriting without selecting it or scrolling to its bounds', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf(
+      '  onceAdded(focus) {',
+      source.indexOf('class DrawingEditor extends'),
+    );
+    const end = source.indexOf('  remove() {', start);
+    const Pen = loadPinnedFixture(
+      `(class InkEditor { #mustBeCommitted=true; ${source.slice(start, end)} })`,
+    );
+    for (const managed of [true, false]) {
+      const parent = {
+        addUndoableEditor: vi.fn(),
+        setSelected: vi.fn(),
+        abyssInk: managed ? {} : null,
+      };
+      const editor = Object.assign(new Pen(), {
+        parent,
+        commit: vi.fn(),
+        div: { focus: vi.fn() },
+        isOnScreen: true,
+      });
+      editor.onceAdded(true);
+      expect(parent.addUndoableEditor).toHaveBeenCalledOnce();
+      expect(editor.commit).toHaveBeenCalledOnce();
+      expect(parent.setSelected).toHaveBeenCalledTimes(managed ? 0 : 1);
+      expect(editor.div.focus).toHaveBeenCalledTimes(managed ? 0 : 1);
+    }
+  });
   it('guards ink hooks and scopes drawing listeners to the layer owner', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     expect(source).toContain('parent.div.ownerDocument.defaultView.addEventListener("pointerup"');

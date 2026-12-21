@@ -25,6 +25,7 @@ export interface ReaderViewController {
   annotationSaveLifecycleSnapshot(): AnnotationSaveLifecycleSnapshot | null;
   setAnnotationLoadTestFault?(fault: AnnotationLoadTestFault | null): void;
   open(file: TFile, host: HTMLElement): Promise<void>;
+  refreshChangedFile?(file: TFile): Promise<void>;
   close(): Promise<void>;
   supportsTab?(tab: 'outline' | 'search'): boolean;
   showOutline(): void;
@@ -55,6 +56,7 @@ export class AbyssDocumentView extends FileView {
   constructor(leaf: WorkspaceLeaf, services: AbyssDocumentViewServices) {
     super(leaf);
     this.controller = services.createController();
+    this.watchFileChanges();
     this.scope = new Scope(this.app.scope);
     this.scope.register(['Mod'], 'f', () => {
       if (!this.supportsTab('search')) return true;
@@ -86,6 +88,34 @@ export class AbyssDocumentView extends FileView {
         });
       }
     });
+  }
+
+  private watchFileChanges(): void {
+    let cancel: (() => void) | undefined;
+    this.register(() => cancel?.());
+    this.registerEvent(
+      this.app.vault.on('modify', (changed) => {
+        const file = this.file;
+        if (file?.path !== changed.path) return;
+        cancel?.();
+        const generation = this.loadGeneration;
+        const win = ownerWindow(this.contentEl);
+        const timer = win.setTimeout(() => {
+          cancel = undefined;
+          if (this.loadGeneration !== generation || this.file !== file) return;
+          const refresh = this.controller.refreshChangedFile?.(file);
+          refresh?.catch((cause: unknown) => {
+            console.error('[abyss-documents] Failed to process document update', {
+              path: file.path,
+              cause,
+            });
+          });
+        }, 300);
+        cancel = () => {
+          win.clearTimeout(timer);
+        };
+      }),
+    );
   }
 
   override getViewType(): string {

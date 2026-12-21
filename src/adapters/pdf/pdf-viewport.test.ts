@@ -3220,6 +3220,11 @@ describe('PdfDocumentViewport', () => {
         location: { coordinateSpace: 'pdf-points-bottom-left', pageIndex: 1, y },
       })),
     );
+    const location = fixture.viewport.resumeLocation;
+    if (location === null) throw new Error('Expected the visible location');
+    eventBus.dispatch('pagesinit', {});
+    await fixture.viewport.goTo(location);
+    expect(fixture.runtime.state.linkService?.positions).toEqual([[2, 0, 210]]);
   });
 
   it('lets only the latest deferred top-left navigation reach PDF.js', async () => {

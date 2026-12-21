@@ -161,6 +161,11 @@ export class DocumentSaveCoordinator {
     });
   }
 
+  // Vault modify events may arrive before verification and the peer broadcast.
+  async whenIdle(path: string): Promise<void> {
+    await this.tails.get(normalizeDocumentPath(path));
+  }
+
   register(path: string, listener: VerifiedReloadListener): () => void {
     const key = normalizeDocumentPath(path);
     const listeners = this.listeners.get(key) ?? new Set<VerifiedReloadListener>();

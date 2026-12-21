@@ -1280,6 +1280,12 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.requireMounted(this.eventBus).on(name, guarded);
   }
 
+  get resumeLocation(): DocumentLocation | null {
+    const location = this.lastReadingPosition;
+    if (location?.y === undefined) return null;
+    return { ...location, y: location.y + SCROLL_ROUNDING_TOLERANCE_POINTS };
+  }
+
   private onViewAreaChanged(event: unknown): void {
     const location = record(record(event)?.['location']);
     const pageNumber = positiveInteger(location?.['pageNumber']);

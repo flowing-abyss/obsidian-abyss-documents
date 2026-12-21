@@ -7,8 +7,8 @@ import {
 } from '../settings.js';
 import { ChoiceModal } from './choice-modal.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
-import { ReaderMenus } from './reader-menus.js';
 import { DEFAULT_CUSTOM_PROFILE } from './reading-profiles.js';
+import { SortableRows } from './sortable-rows.js';
 
 interface Preferences {
   readonly palette: readonly AnnotationPaletteEntry[];
@@ -33,7 +33,8 @@ interface ColorRow {
   color: HTMLInputElement;
   name: HTMLInputElement;
   meaning: HTMLInputElement;
-  options: HTMLButtonElement;
+  handle: HTMLButtonElement;
+  remove: HTMLButtonElement;
 }
 
 function paletteChange(rows: readonly ColorRow[]): ReturnType<Draft> {
@@ -48,92 +49,54 @@ function paletteChange(rows: readonly ColorRow[]): ReturnType<Draft> {
   return { palette: entries };
 }
 
-function paletteRows(
-  grid: HTMLElement,
-  add: HTMLButtonElement,
-  menus: ReaderMenus,
-): {
-  append: (entry: AnnotationPaletteEntry) => ColorRow;
-  renumber: () => void;
-  rows: readonly ColorRow[];
-} {
-  const rows: ColorRow[] = [];
+function labelRows(rows: readonly ColorRow[]): void {
+  rows.forEach(({ color, name, meaning, handle, remove }, i) => {
+    color.setAttribute('aria-label', `Color ${i + 1}`);
+    name.setAttribute('aria-label', `Name ${i + 1}`);
+    meaning.setAttribute('aria-label', `Meaning ${i + 1}`);
+    updateIconButtonLabel(handle, `Reorder color ${i + 1}`);
+    updateIconButtonLabel(remove, `Remove color ${i + 1}`);
+  });
+}
 
-  function append(entry: AnnotationPaletteEntry): ColorRow {
-    const element = grid.createDiv({ cls: 'abyss-color-row' });
-    const color = field(element, 'Color', entry.color, 'color');
-    const name = field(element, 'Name', entry.name);
-    const meaning = field(element, 'Meaning', entry.meaning);
-    const options = createIconButton(element, { icon: 'ellipsis', label: 'Color options' });
-    const row = { element, color, name, meaning, options };
-    rows.push(row);
-    menus.bind(options, (menu) => {
-      const index = rows.indexOf(row);
-      menu.addItem((item) =>
-        item
-          .setTitle('Move up')
-          .setIcon('arrow-up')
-          .setDisabled(index === 0)
-          .onClick(() => {
-            move(index, -1);
-          }),
-      );
-      menu.addItem((item) =>
-        item
-          .setTitle('Move down')
-          .setIcon('arrow-down')
-          .setDisabled(index === rows.length - 1)
-          .onClick(() => {
-            move(index, 1);
-          }),
-      );
-      menu.addSeparator();
-      menu.addItem((item) =>
-        item
-          .setTitle('Remove color')
-          .setIcon('trash-2')
-          .onClick(() => {
-            rows.splice(index, 1);
-            element.remove();
-            renumber();
-            (rows[index]?.options ?? rows[index - 1]?.options ?? add).focus();
-          }),
-      );
-    });
-    return row;
-  }
-
-  function move(index: number, delta: -1 | 1): void {
-    const row = rows[index];
-    const other = rows[index + delta];
-    if (row === undefined || other === undefined) return;
-    rows[index] = other;
-    rows[index + delta] = row;
-    if (delta === -1) other.element.before(row.element);
-    else other.element.after(row.element);
-    renumber();
-    row.options.focus();
-  }
-
-  function renumber(): void {
-    rows.forEach(({ color, name, meaning, options }, i) => {
-      color.setAttribute('aria-label', `Color ${i + 1}`);
-      name.setAttribute('aria-label', `Name ${i + 1}`);
-      meaning.setAttribute('aria-label', `Meaning ${i + 1}`);
-      updateIconButtonLabel(options, `Options for color ${i + 1}`);
-    });
-  }
-
-  return { append, renumber, rows };
+function createColorRow(grid: HTMLElement, entry: AnnotationPaletteEntry): ColorRow {
+  // The SDK mounts its drag preview outside the modal. Carry the scoped
+  // tokens and the width container with it.
+  const entryEl = grid.createDiv({
+    cls: 'abyss-documents abyss-color-entry',
+    attr: { role: 'listitem' },
+  });
+  const element = entryEl.createDiv({ cls: 'abyss-color-row' });
+  const handle = createIconButton(element, {
+    icon: 'grip-vertical',
+    label: 'Reorder',
+    control: 'reorder-color',
+  });
+  handle.setAttribute('aria-keyshortcuts', 'Space Enter ArrowUp ArrowDown Home End Escape');
+  handle.setAttribute('aria-pressed', 'false');
+  const swatch = element.createDiv({ cls: 'abyss-color-picker' });
+  const color = field(swatch, 'Color', entry.color, 'color');
+  const paint = (): void => {
+    swatch.setCssProps({ '--abyss-swatch': color.value });
+  };
+  color.oninput = paint;
+  paint();
+  const name = field(element, 'Name', entry.name);
+  const meaning = field(element, 'Meaning', entry.meaning);
+  name.placeholder = 'Name';
+  meaning.placeholder = 'Meaning';
+  const remove = createIconButton(element, { icon: 'x', label: 'Remove', control: 'remove-color' });
+  return { element: entryEl, handle, color, name, meaning, remove };
 }
 
 function paletteDraft(
   host: HTMLElement,
   palette: readonly AnnotationPaletteEntry[],
-  menus: ReaderMenus,
+  bind: (order: SortableRows) => void,
 ): Draft {
   const grid = host.createDiv({ cls: 'abyss-color-grid' });
-  const header = grid.createDiv({ cls: 'abyss-color-header' });
+  const header = grid.createDiv({ cls: 'abyss-color-header', attr: { 'aria-hidden': 'true' } });
+  header.createSpan();
   header.createSpan({ text: 'Color' });
   header.createSpan({ text: 'Name' });
   header.createSpan({ text: 'Meaning (optional)' });
@@ -143,9 +106,35 @@ function paletteDraft(
     text: 'Add color',
     attr: { 'data-action': 'add-color' },
   });
-  const { rows, append, renumber } = paletteRows(grid, add, menus);
+  const list = grid.createDiv({
+    cls: 'abyss-color-list',
+    attr: { role: 'list', 'aria-label': 'Annotation colors' },
+  });
+  const rows: ColorRow[] = [];
+  function refresh(): void {
+    labelRows(rows);
+    const original = rows.slice();
+    bind(
+      new SortableRows(list, original, (indices) => {
+        rows.splice(0, rows.length, ...indices.flatMap((i) => original[i] ?? []));
+        labelRows(rows);
+      }),
+    );
+  }
+  function append(entry: AnnotationPaletteEntry): ColorRow {
+    const row = createColorRow(list, entry);
+    rows.push(row);
+    row.remove.onclick = () => {
+      const index = rows.indexOf(row);
+      rows.splice(index, 1);
+      row.element.remove();
+      refresh();
+      (rows[index]?.remove ?? rows[index - 1]?.remove ?? add).focus();
+    };
+    return row;
+  }
   palette.forEach(append);
-  renumber();
+  refresh();
   add.onclick = () => {
     const used = new Set(rows.map(({ color }) => color.value));
     let rgb = 0x40b8a5;
@@ -155,7 +144,7 @@ function paletteDraft(
       name: `Color ${rows.length + 1}`,
       meaning: '',
     });
-    renumber();
+    refresh();
     row.name.focus();
     row.name.select();
   };
@@ -200,12 +189,12 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
     super(app, false);
   }
 
-  private menus: ReaderMenus | null = null;
+  private order: SortableRows | null = null;
   private committing = false;
   private dismissed = false;
 
   override onClose(): void {
-    this.menus?.unload();
+    this.order?.unload();
     if (this.committing) {
       // A write already handed to the vault cannot be cancelled by Back or Escape.
       this.dismissed = true;
@@ -232,13 +221,15 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
 
   private render(data: Preferences): void {
     const host = this.contentEl;
-    this.menus?.unload();
+    this.order?.unload();
     host.empty();
     const palette = this.section === 'palette';
     let draft: Draft;
     if (palette) {
-      this.menus = new ReaderMenus(host);
-      draft = paletteDraft(host, data.palette, this.menus);
+      draft = paletteDraft(host, data.palette, (order) => {
+        this.order?.unload();
+        this.order = order;
+      });
     } else draft = customDraft(host, data.custom);
     const error = host.createDiv({ cls: 'abyss-preference-error', attr: { role: 'alert' } });
     const reset = this.button('Reset', 'reset', () => {

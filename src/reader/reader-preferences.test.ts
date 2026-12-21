@@ -1,7 +1,5 @@
-import { Menu } from 'obsidian';
 import { App, Notice } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
-import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 import { DEFAULT_PALETTE } from '../settings.js';
 import { ReaderPreferencesModal } from './reader-preferences.js';
 
@@ -26,30 +24,27 @@ function setup(section: 'palette' | 'custom' = 'palette') {
 }
 describe('reader preferences', () => {
   it('adds, reorders and removes colors without losing unsaved input or focus', async () => {
-    const items = captureMenuItems();
-    const hide = vi.spyOn(Menu.prototype, 'onHide');
     const { modal, save, click, field } = setup();
-    function choose(row: number, label: string): void {
-      items.length = 0;
-      const button = field(`Options for color ${row}`);
-      button.click();
-      const entry = items.find((item) => item.title === label);
-      expect(entry?.disabled).toBe(false);
-      entry?.click();
-      hide.mock.lastCall?.[0]();
+    function move(row: number, direction: string): void {
+      const handle = field(`Reorder color ${row}`);
+      handle.focus();
+      for (const key of [' ', direction, ' '])
+        handle.dispatchEvent(
+          new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+        );
     }
     click('add-color');
     expect(field('Color 9').value).toMatch(/^#[a-f0-9]{6}$/u);
     field('Color 9').value = '#123456';
     field('Name 9').value = 'Ocean';
     field('Meaning 9').value = 'Reference';
-    choose(9, 'Move up');
+    move(9, 'ArrowUp');
     expect(field('Name 8').value).toBe('Ocean');
-    expect(document.activeElement).toBe(field('Options for color 8'));
-    choose(1, 'Move down');
+    expect(document.activeElement).toBe(field('Reorder color 8'));
+    move(1, 'ArrowDown');
     expect(field('Name 2').value).toBe('Yellow');
-    choose(2, 'Remove color');
-    choose(8, 'Remove color');
+    field('Remove color 2').click();
+    field('Remove color 8').click();
     expect(save).not.toHaveBeenCalled();
     click('save');
     await expect(modal.waitForChoice()).resolves.toBe(true);
@@ -61,15 +56,9 @@ describe('reader preferences', () => {
     });
   });
   it('permits replacing the entire palette and resets its contents and order', async () => {
-    const items = captureMenuItems();
     const { modal, field, click, save } = setup();
-    for (let i = 0; i < DEFAULT_PALETTE.length; i++) {
-      items.length = 0;
-      field('Options for color 1').click();
-      expect(items[0]?.disabled).toBe(true);
-      items.find((item) => item.title === 'Remove color')?.click();
-    }
-    expect(items[1]?.disabled).toBe(true);
+    for (let i = 0; i < DEFAULT_PALETTE.length; i++) field('Remove color 1').click();
+    expect(document.activeElement?.getAttribute('data-action')).toBe('add-color');
     click('save');
     expect(save).not.toHaveBeenCalled();
     expect(modal.contentEl.querySelector('[role=alert]')?.textContent).toContain('at least one');
@@ -81,9 +70,91 @@ describe('reader preferences', () => {
     await expect(modal.waitForChoice()).resolves.toBe(true);
     expect(save).toHaveBeenCalledWith({ palette: DEFAULT_PALETTE });
   });
+  it.each(['mouse', 'touch'])('moves a row by its grip using %s', async (pointerType) => {
+    const { modal, field, click, save } = setup();
+    const rows = modal.contentEl.querySelectorAll<HTMLElement>('.abyss-color-entry');
+    for (const row of rows) {
+      vi.spyOn(row, 'getBoundingClientRect').mockImplementation(
+        () =>
+          new DOMRect(
+            0,
+            Array.from(modal.contentEl.querySelectorAll('.abyss-color-entry')).indexOf(row) * 40,
+            320,
+            36,
+          ),
+      );
+    }
+    const grip = field('Reorder color 1');
+    const send = (type: string, clientY: number) =>
+      grip.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          isPrimary: true,
+          pointerType,
+          pointerId: 4,
+          clientX: 12,
+          clientY,
+          button: 0,
+          buttons: type === 'pointerup' ? 0 : 1,
+        }),
+      );
+    send('pointerdown', 16);
+    send('pointermove', 29);
+    send('pointermove', 99);
+    send('pointerup', 99);
+    expect(field('Name 3').value).toBe('Yellow');
+    // A drag is followed by a synthesized click, which the SDK consumes.
+    grip.click();
+    click('save');
+    expect(save).toHaveBeenCalledOnce();
+    await modal.waitForChoice();
+    expect(save).toHaveBeenCalledWith({
+      palette: [
+        DEFAULT_PALETTE[1],
+        DEFAULT_PALETTE[2],
+        DEFAULT_PALETTE[0],
+        ...DEFAULT_PALETTE.slice(3),
+      ],
+    });
+  });
+  it('lets Tab leave an idle grip and restores the draft when focus leaves during a move', () => {
+    const { modal, field, click } = setup();
+    const grip = field('Reorder color 1');
+    const key = (value: string) =>
+      grip.dispatchEvent(
+        new KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true }),
+      );
+    grip.focus();
+    expect(key('Tab')).toBe(true);
+    key(' ');
+    key('ArrowDown');
+    const cancel = modal.contentEl.querySelector<HTMLButtonElement>('[data-action=cancel]');
+    cancel?.focus();
+    expect(modal.contentEl.querySelector('[data-moving]')).toBeNull();
+    expect(field('Name 1').value).toBe('Yellow');
+    expect(document.activeElement).toBe(cancel);
+    click('cancel');
+  });
+  it('cancels a keyboard pickup and ignores gestures on text fields', () => {
+    const { field, click, modal } = setup();
+    const button = field('Reorder color 1');
+    button.focus();
+    for (const key of ['Enter', 'End', 'Escape'])
+      button.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    expect(field('Color 1').value).toBe('#ffd400');
+    expect(modal.contentEl.querySelector('[data-moving]')).toBeNull();
+    field('Name 1').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    expect(modal.contentEl.querySelector('[data-dragging]')).toBeNull();
+    click('cancel');
+  });
   it('edits both the swatch and its meaning without mutating defaults', async () => {
     const { modal, save, click, field } = setup();
     field('Color 1').value = '#ffee00';
+    field('Color 1').dispatchEvent(new Event('input', { bubbles: true }));
+    expect(field('Color 1').parentElement?.style.getPropertyValue('--abyss-swatch')).toBe(
+      '#ffee00',
+    );
     field('Name 1').value = '  Gold ';
     field('Meaning 1').value = ' Revisit ';
     expect(save).not.toHaveBeenCalled();

@@ -23,11 +23,12 @@ export function createIconButton(
     type: 'button',
   });
   setIcon(button, options.icon);
-  setTooltip(button, options.label, { delay: 250 });
+  if (['ellipsis', 'grip-vertical', 'x'].includes(options.icon)) button.dataset['noTooltip'] = '';
+  else setTooltip(button, options.label, { delay: 250 });
   return button;
 }
 
 export function updateIconButtonLabel(button: HTMLButtonElement, label: string): void {
   button.setAttribute('aria-label', label);
-  setTooltip(button, label, { delay: 250 });
+  if (!button.hasAttribute('data-no-tooltip')) setTooltip(button, label, { delay: 250 });
 }

@@ -130,6 +130,8 @@ export interface AnnotationTargets {
 export type NavigationTarget = { readonly label: string };
 
 export interface DocumentViewport {
+  /** Exact re-entry point when the reading line includes a tolerance for outline tracking. */
+  readonly resumeLocation?: DocumentLocation | null;
   indicateLocation?(location: DocumentLocation, target: NavigationTarget): void;
   readonly annotationTargets?: AnnotationTargets;
   readonly annotationEditor?: AnnotationEditor | null;

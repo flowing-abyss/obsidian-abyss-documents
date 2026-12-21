@@ -170,7 +170,7 @@ interface ReaderControllerServices {
   readonly annotationCache?: AnnotationCache;
   readonly profileService?: ReadingProfileService;
   readonly saveCoordinator?: Pick<DocumentSaveCoordinator, 'save'> &
-    Partial<Pick<DocumentSaveCoordinator, 'inspectRecovery' | 'recover' | 'register'>>;
+    Partial<Pick<DocumentSaveCoordinator, 'inspectRecovery' | 'recover' | 'register' | 'whenIdle'>>;
   readonly resolveSaveConflict?: (path: string) => Promise<SaveConflictAction>;
   readonly confirmSaveRecovery?: (path: string, current: BaseToken) => Promise<boolean>;
   readonly saveFailureBoundary?: SaveFailureNoticeBoundary;
@@ -252,6 +252,14 @@ type WritableAnnotationTool = Exclude<AnnotationTool, 'select'>;
 
 const ANNOTATION_SELECTION_RETRY_LIMIT = 3;
 const ANNOTATION_SELECTION_RETRY_TIMEOUT_MS = 2_000;
+
+interface ReaderResumeState {
+  readonly location: DocumentLocation;
+  readonly scale: ReaderScale;
+  readonly tab: ReaderSidebarTab | undefined;
+  readonly query: string;
+  readonly focused: boolean;
+}
 
 interface CleanPeerReloadContext {
   readonly file: TFile;
@@ -376,6 +384,7 @@ export class ReaderController {
   );
   private readonly saveFailureOwner = {};
   private currentFile: TFile | null = null;
+  private refreshAfterEditor = false;
   private currentHost: HTMLElement | null = null;
   private lifecycleFlushActive = false;
   private manualSaveOverrideDepth = 0;
@@ -584,7 +593,12 @@ export class ReaderController {
     }
   }
 
-  private async mountCurrent(file: TFile, host: HTMLElement, signal: AbortSignal): Promise<void> {
+  private async mountCurrent(
+    file: TFile,
+    host: HTMLElement,
+    signal: AbortSignal,
+    prepared?: DocumentSession,
+  ): Promise<void> {
     const shell = this.createShell(
       host,
       (intent) => {
@@ -598,7 +612,7 @@ export class ReaderController {
     let viewport: DocumentViewport | null = null;
     let unsubscribeViewport: (() => void) | null = null;
     try {
-      session = await this.registry.open(file, signal);
+      session = prepared ?? (await this.registry.open(file, signal));
       this.throwIfCancelled(file, signal);
       viewport = await session.createViewport();
       this.throwIfCancelled(file, signal);
@@ -773,6 +787,11 @@ export class ReaderController {
       this.shell?.onAnnotationEditorClose(() => {
         const resume = async (): Promise<void> => {
           await interaction?.waitForNativeEditorNeutralization();
+          if (this.autosave !== scheduler) return;
+          if (this.refreshAfterEditor && this.currentFile !== null) {
+            this.refreshAfterEditor = false;
+            await this.refreshChangedFile(this.currentFile);
+          }
           if (this.autosave === scheduler) await scheduler.resumeAutomaticSave();
         };
         resume().catch(() => undefined);
@@ -1385,6 +1404,96 @@ export class ReaderController {
     await this.reloadExternalFile(file, host);
   }
 
+  // Wait outside the lifecycle queue. A writer may itself be waiting for
+  // a verified peer reload on this queue.
+  async refreshChangedFile(file: TFile): Promise<void> {
+    const generation = this.lifecycleRequestGeneration;
+    await this.saveCoordinator?.whenIdle?.(file.path);
+    await this.enqueue(async () => {
+      if (generation !== this.lifecycleRequestGeneration || this.currentFile !== file) return;
+      const host = this.currentHost;
+      if (host === null || !this.canRefreshFile(file)) return;
+      const abort = new AbortController();
+      this.activeOpen = abort;
+      try {
+        await this.replaceChangedFile(file, host, abort.signal);
+      } catch (cause) {
+        if (!abort.signal.aborted) this.reportExternalReloadFailure(file, host, cause);
+      } finally {
+        if (this.activeOpen === abort) this.activeOpen = null;
+      }
+    });
+  }
+
+  private canRefreshFile(file: TFile): boolean {
+    const token = this.nativeSaveSession?.baseToken;
+    if (token?.mtime === file.stat.mtime && token.byteSize === file.stat.size) return false;
+    if (this.shell?.annotationEditorOpen === true) {
+      this.refreshAfterEditor = true;
+      return false;
+    }
+    return !this.hasLocalWork();
+  }
+
+  private hasLocalWork(): boolean {
+    return (
+      this.nativeSaveSession?.isDirty === true ||
+      this.autosave?.lifecycleSnapshot().inFlight === true ||
+      this.shell?.annotationEditorPendingChanges === true ||
+      annotationInteractionOf(this.viewport)?.hasUncommittedInteraction === true
+    );
+  }
+
+  private async replaceChangedFile(
+    file: TFile,
+    host: HTMLElement,
+    signal: AbortSignal,
+  ): Promise<void> {
+    // Parse the incoming copy while the last usable version is still mounted.
+    // A sync provider can deliver a partial file or another revision mid-read.
+    const { mtime, size } = file.stat;
+    const candidate = await this.registry.open(file, signal);
+    let adopted = false;
+    try {
+      if (
+        signal.aborted ||
+        mtime !== file.stat.mtime ||
+        size !== file.stat.size ||
+        !this.canRefreshFile(file)
+      )
+        return;
+      const state = this.captureResumeState();
+      await this.releaseCurrent(true);
+      this.throwIfCancelled(file, signal);
+      adopted = true;
+      await this.mountCurrent(file, host, signal, candidate);
+      this.restoreReader(state);
+    } finally {
+      if (!adopted) await candidate.close();
+    }
+  }
+
+  private captureResumeState(): ReaderResumeState {
+    const shell = this.shell;
+    if (shell === null) throw new Error('Cannot resume an unmounted reader.');
+    const sidebar = shell.sidebar;
+    return {
+      location: this.viewport?.resumeLocation ?? this.readingPosition,
+      scale: shell.toolbar.scale,
+      tab: sidebar?.isOpen === true ? sidebar.activeTab : undefined,
+      query: sidebar?.searchPanel?.input.value ?? '',
+      focused: shell.root.contains(shell.root.doc.activeElement),
+    };
+  }
+
+  private restoreReader(state: ReaderResumeState): void {
+    if (state.tab !== undefined) this.openSidebar(state.tab, state.focused);
+    if (state.query.length > 0) this.shell?.sidebar?.searchPanel?.restoreQuery(state.query);
+    if (state.scale !== 'page-width') this.setScale(state.scale);
+    this.navigateToLocation(state.location);
+    if (state.focused && state.tab === undefined) this.viewport?.focus();
+  }
+
   private async reloadCleanPeerAfterVerifiedSave(
     session: DocumentSession,
     native: NativeEditableSaveSession,
@@ -1400,7 +1509,9 @@ export class ReaderController {
       const abortController = new AbortController();
       this.activeOpen = abortController;
       try {
+        const state = this.captureResumeState();
         await this.openOnce(file, host, abortController, true);
+        this.restoreReader(state);
       } catch (cause) {
         if (
           this.lifecycleRequestGeneration !== lifecycleGeneration ||
@@ -1421,8 +1532,7 @@ export class ReaderController {
       this.autosave === scheduler &&
       this.currentFile === file &&
       this.currentHost === host &&
-      !native.isDirty &&
-      this.shell?.annotationEditorPendingChanges !== true
+      !this.hasLocalWork()
     );
   }
 
@@ -1446,7 +1556,11 @@ export class ReaderController {
       path: file.path,
       reason,
       retryAction: () => {
-        this.reloadExternalFile(file, host).catch((retryCause: unknown) => {
+        const retry =
+          this.currentFile === file
+            ? this.refreshChangedFile(file)
+            : this.reloadExternalFile(file, host);
+        retry.catch((retryCause: unknown) => {
           console.error('[abyss-documents] Failed to retry updated PDF reload', {
             path: file.path,
             cause: retryCause,
@@ -1680,6 +1794,7 @@ export class ReaderController {
     this.annotationToolRequestRevision += 1;
     this.annotationProjectionRevision += 1;
     this.currentAnnotationTool = 'select';
+    this.refreshAfterEditor = false;
     this.currentFile = null;
     this.currentHost = null;
   }
@@ -2174,7 +2289,7 @@ export class ReaderController {
     };
   }
 
-  private openSidebar(tab: ReaderSidebarTab): void {
+  private openSidebar(tab: ReaderSidebarTab, focus = true): void {
     const shell = this.shell;
     const session = this.session;
     const viewport = this.viewport;
@@ -2231,7 +2346,7 @@ export class ReaderController {
         viewport.search?.(this.currentSearchQuery);
       },
     };
-    shell.openSidebar(tab, callbacks);
+    shell.openSidebar(tab, callbacks, focus);
     this.syncSidebar(shell, session, tab);
   }
 

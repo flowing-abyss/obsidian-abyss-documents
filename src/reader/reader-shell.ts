@@ -436,7 +436,11 @@ export class ReaderShell implements AnnotationInteractionHost {
     return cleanup;
   }
 
-  openSidebar(tab: ReaderSidebarTab, callbacks: ReaderSidebarCallbacks): ReaderSidebar {
+  openSidebar(
+    tab: ReaderSidebarTab,
+    callbacks: ReaderSidebarCallbacks,
+    focus = true,
+  ): ReaderSidebar {
     if (this.sidebarValue?.isOpen !== true) this.captureSidebarInvoker();
     this.sidebarValue ??= new ReaderSidebar(
       this.body,
@@ -461,7 +465,7 @@ export class ReaderShell implements AnnotationInteractionHost {
     );
     if (this.sidebarValue.root.nextElementSibling !== this.documentHost)
       this.body.insertBefore(this.sidebarValue.root, this.documentHost);
-    this.sidebarValue.open(tab);
+    this.sidebarValue.open(tab, focus);
     this.setSidebarPressed(true);
     this.announce(`${sidebarLabel(tab)} sidebar opened`);
     return this.sidebarValue;

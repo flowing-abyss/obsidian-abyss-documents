@@ -63,6 +63,11 @@ export class SearchPanel {
     this.render();
   }
 
+  restoreQuery(query: string): void {
+    replaceFieldValue(this.input, query);
+    this.startSearch();
+  }
+
   private startSearch(): void {
     this.results = { query: this.input.value.trim(), hits: [], complete: false };
     this.selectedIndex = -1;

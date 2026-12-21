@@ -10,6 +10,16 @@ vi.mock('obsidian', async (importOriginal) => {
 });
 
 describe('createIconButton', () => {
+  it('keeps obvious controls named without a hover popup, including dynamic labels', () => {
+    mocks.setTooltip.mockClear();
+    for (const icon of ['ellipsis', 'grip-vertical', 'x'] as const) {
+      const button = createIconButton(createDiv(), { icon, label: 'Options' });
+      updateIconButtonLabel(button, 'Updated');
+      expect(button.getAttribute('aria-label')).toBe('Updated');
+      expect(button.hasAttribute('data-no-tooltip')).toBe(true);
+    }
+    expect(mocks.setTooltip).not.toHaveBeenCalled();
+  });
   it('uses setTooltip and matching aria labels', () => {
     const host = createDiv();
 

@@ -245,6 +245,10 @@ export class ReaderToolbar {
     this.currentProfile = profile;
   }
 
+  get scale(): ReaderScale {
+    return this.currentScale;
+  }
+
   setScale(scale: ReaderScale): void {
     this.currentScale = scale;
   }
@@ -554,11 +558,12 @@ export class ReaderToolbar {
     }
     if (this.imagesInverted !== undefined) {
       const { title, preview } = this.previewTitle('inversion', 'Invert images');
-      setIcon(preview, 'image');
+      menu.addSeparator();
+      setIcon(preview, this.imagesInverted ? 'toggle-right' : 'toggle-left');
       menu.addItem((item) =>
         item
           .setTitle(title)
-          .setSection('abyss-documents-appearance')
+          .setSection('abyss-documents-images')
           .setChecked(this.imagesInverted === true)
           .onClick(() => {
             this.onIntent({ type: 'toggle-image-inversion' });

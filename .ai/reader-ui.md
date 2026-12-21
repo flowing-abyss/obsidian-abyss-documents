@@ -65,7 +65,13 @@ The toolbar builds native Obsidian menu titles with a decorative, scoped preview
 
 New documents start in original colors with a single page and continuous scrolling. The plugin remembers explicit layout, appearance and image inversion choices by document fingerprint. Schema 3 also stores the custom paper and text colors and an ordered palette of distinct named colors with optional meanings. The default palette contains eight entries. Require at least one entry on save. Preserve annotations using removed colors and show those filters after the configured colors. Unrecognized data starts from defaults. Load never writes. The first successful preference change saves the current schema. No preferences are read from PDF annotations.
 
+Use `SortableRows` for palette drafts. Bind the SDK's `createReorder` to the grip only and keep the original inputs mounted. The SDK places the drag preview in the window body, so its root needs its own `.abyss-documents` scope and width container. Test a dragged row as well as a stationary row. Space or Enter picks up and drops a row, arrows move it and Escape cancels. Preserve accessible button names even when suppressing visual tooltips on familiar controls.
+
 Save a modal draft as one queued patch against the latest snapshot. Reset updates the draft only. A successful write refreshes open readers without reapplying layout or rewriting existing annotations. Preserve the active native Ink or Text color until the user changes it. Cover cancel, delayed save, failure and retry. Keep palette configuration in Reader and pass concrete colors to adapters.
+
+Observe changes to the open file through the view's vault events. Coalesce bursts, wait for the file's save queue outside the reader lifecycle queue, and ignore the acknowledged revision. Parse an incoming file before releasing the current session. Recheck for local work and a superseding change after the asynchronous read. Keep drafts and active gestures local. The write boundary resolves conflicting saves. Restore the viewport's resume location, zoom and sidebar without focusing an inactive reader. The adapter owns the difference between a resume location and an outline tracking line.
+
+Keep committed Ink in the active tool during autosave. A transient selection on pen lift or a mode change for serialization can scroll or repaint every visible layer. Test several strokes separated by a save, then verify the persisted `/InkList`.
 
 Use `adjacentPage` for keyboard, toolbar and touch navigation. Before a key turns a page, move focus from the disposable text layer to the persistent viewport. Observe short, single-finger edge taps in paged mode only. Let scrolling, zooming, selection, editing and interactive targets take precedence.
 

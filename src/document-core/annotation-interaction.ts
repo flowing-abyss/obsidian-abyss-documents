@@ -70,6 +70,8 @@ export type SelectionAction =
   | { readonly kind: 'comment'; readonly color: string; readonly seed: string };
 
 export interface AnnotationInteraction {
+  /** An unfinished gesture or native edit that hasn't reached the mutation ledger. */
+  readonly hasUncommittedInteraction?: boolean;
   abortInteraction?(message: string): Promise<void>;
   suspendInteractions?(): Promise<void>;
   commitNativeTextEdit?(): void;

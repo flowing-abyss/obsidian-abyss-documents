@@ -49,6 +49,18 @@ async function nextAnimationFrame(owner: Window): Promise<void> {
 }
 
 describe('ReaderToolbar', () => {
+  it('places image inversion outside the theme choices with a visible toggle state', () => {
+    const items = captureMenuItems();
+    const { host, toolbar, intents } = fixture();
+    toolbar.imagesInverted = false;
+    host.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    const action = items.find((item) => item.title === 'Invert images');
+    expect(action?.section).toBe('abyss-documents-images');
+    expect(action?.checked).toBe(false);
+    action?.click();
+    expect(intents).toEqual([{ type: 'toggle-image-inversion' }]);
+    toolbar.destroy();
+  });
   it('keeps only available items in More when the adapter only supports appearance', () => {
     const entries = captureMenuItems();
     const { host, toolbar } = fixture();

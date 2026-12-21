@@ -159,8 +159,13 @@ describe('DocumentSaveCoordinator', () => {
     await vi.waitFor(() => {
       expect(write).toHaveBeenCalledOnce();
     });
+    const idle = vi.fn();
+    const completion = coordinator.whenIdle('Books/Guide.pdf').then(idle);
+    await coordinator.whenIdle('Other.pdf');
+    expect(idle).not.toHaveBeenCalled();
     gate.resolve();
-    await Promise.all([saveA, saveB]);
+    await Promise.all([saveA, saveB, completion]);
+    expect(idle).toHaveBeenCalledOnce();
 
     expect(maxActive).toBe(1);
     expect(sessionA.commit).toHaveBeenCalledOnce();

@@ -147,12 +147,13 @@ export class ReaderSidebar {
     return this.tabs.map((tab) => tab.label);
   }
 
-  open(tab: ReaderSidebarTab): void {
+  open(tab: ReaderSidebarTab, focus = true): void {
     if (!this.tabButtons.has(tab)) return;
     this.isOpen = true;
     this.root.hidden = false;
     this.root.removeAttribute('aria-hidden');
     this.activateTab(tab);
+    if (!focus) return;
     if (tab === 'search') this.searchPanel?.focus();
     else this.tabButtons.get(tab)?.focus({ preventScroll: true });
   }

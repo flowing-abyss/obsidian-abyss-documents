@@ -500,6 +500,11 @@ describe('reader compact toolbar', () => {
           ? `[data-annotation-tool=${JSON.stringify(annotationTool)}]`
           : `[data-control=${JSON.stringify(control)}]`;
       await $(selector).moveTo();
+      if (control === 'overflow') {
+        await expect($(selector)).toHaveAttribute('data-no-tooltip', '');
+        expect(await countDisplayedExactTooltips(label)).toBe(0);
+        continue;
+      }
       await browser.waitUntil(async () => (await countDisplayedExactTooltips(label)) > 0, {
         interval: 50,
         timeout: 1_500,

@@ -60,6 +60,12 @@ $&`,
     if(original)annotation.updateEdited({points:original.paths.points,rect:original.rect,thickness:original.thickness});
   }`,
   );
+  // Managed strokes are committed immediately. A transient selection here
+  // would focus the new editor and scroll the page between pen lifts.
+  replace(
+    '      this.parent.setSelected(this);\n      if (focus && this.isOnScreen) {',
+    '      if (this instanceof InkEditor && this.parent?.abyssInk) return;\n$&',
+  );
   const outline =
     'DrawingEditor.#currentDraw.getOutlines(pageWidth * scale, pageHeight * scale, scale, this._INNER_MARGIN)';
   replace(`drawOutlines: ${outline}`, 'drawOutlines');

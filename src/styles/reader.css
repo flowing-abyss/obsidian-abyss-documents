@@ -28,6 +28,11 @@
   --no-tooltip: false;
 }
 
+.abyss-documents [data-no-tooltip],
+.abyss-documents.abyss-documents-settings {
+  --no-tooltip: true;
+}
+
 .abyss-documents [data-region='toolbar'] {
   flex: 0 0 auto;
 }

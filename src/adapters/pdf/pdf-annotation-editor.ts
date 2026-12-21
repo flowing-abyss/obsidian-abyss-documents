@@ -2514,6 +2514,16 @@ export class PdfAnnotationEditor {
     );
   }
 
+  get hasUncommittedInteraction(): boolean {
+    return (
+      this.pendingInk !== null ||
+      this.pendingSelectionTransaction !== null ||
+      this.activeActivation !== null ||
+      this.saving ||
+      this.dependencies.annotationRoot.querySelector('[contenteditable=true]:focus-within') !== null
+    );
+  }
+
   private get pendingInk(): Promise<void> | null {
     return this.manager?.abyssInk?.pending ?? null;
   }
@@ -2565,7 +2575,10 @@ export class PdfAnnotationEditor {
     if (typeof currentMode !== 'number') {
       throw new DOMException('The PDF annotation editor mode is unavailable.', 'InvalidStateError');
     }
-    if (currentMode !== this.dependencies.annotationEditorType.NONE) {
+    // Switching out of Ink invalidates every visible editable page. Completed
+    // strokes are already in storage and prepareSave waits for pointer release.
+    const { NONE, INK } = this.dependencies.annotationEditorType;
+    if (currentMode !== NONE && currentMode !== INK) {
       await this.changeMode(this.dependencies.annotationEditorType.NONE);
     }
     this.requireCurrentSave(manager, revision, signal);

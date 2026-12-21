@@ -252,6 +252,7 @@ describe('PDF reader foundation on Android', () => {
         );
       return {
         appearance: actionable('abyss-documents-appearance'),
+        images: actionable('abyss-documents-images'),
         actions: actionable('abyss-documents-actions'),
         layout: actionable('abyss-documents-layout'),
       };
@@ -269,8 +270,8 @@ describe('PDF reader foundation on Android', () => {
       'Sepia',
       'Dark',
       'Custom…',
-      'Invert images',
     ]);
+    expect(essentialMoreItems.images.map((item) => item.label)).toEqual(['Invert images']);
     expect(essentialMoreItems.actions.map((item) => item.label)).toEqual([
       'Annotation colors…',
       'Export annotations…',
@@ -278,6 +279,7 @@ describe('PDF reader foundation on Android', () => {
     const essentialItems = [
       ...essentialMoreItems.layout,
       ...essentialMoreItems.appearance,
+      ...essentialMoreItems.images,
       ...essentialMoreItems.actions,
     ];
     expect(essentialItems.every((item) => item.ariaDisabled === null && item.clickable)).toBe(true);

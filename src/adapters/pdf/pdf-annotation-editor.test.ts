@@ -7110,13 +7110,13 @@ describe('PdfAnnotationEditor save boundary', () => {
     expect(fixtureValue.viewer.annotationEditorMode).toBe(15);
   });
 
-  it('pauses the selected native tool only while PDF.js captures bytes and restores it afterward', async () => {
+  it('pauses the selected FreeText tool only while PDF.js captures bytes and restores it afterward', async () => {
     const fixtureValue = fixture();
     fixtureValue.eventBus.dispatch('annotationeditoruimanager', {
       source: fixtureValue.viewer,
       uiManager: manager(),
     });
-    await fixtureValue.editor.setTool('ink');
+    await fixtureValue.editor.setTool('freetext');
     fixtureValue.modeRequests.splice(0);
     fixtureValue.saveDocument.mockImplementation(async () => {
       expect(fixtureValue.viewer.annotationEditorMode).toBe(0);
@@ -7125,8 +7125,34 @@ describe('PdfAnnotationEditor save boundary', () => {
 
     await fixtureValue.editor.save(new AbortController().signal);
 
-    expect(fixtureValue.viewer.annotationEditorMode).toBe(15);
-    expect(fixtureValue.modeRequests).toEqual([{ mode: 0 }, { mode: 15 }]);
+    expect(fixtureValue.viewer.annotationEditorMode).toBe(3);
+    expect(fixtureValue.modeRequests).toEqual([{ mode: 0 }, { mode: 3 }]);
+  });
+
+  it('keeps Ink mounted through autosave and applies only the final queued tool', async () => {
+    const current = fixture();
+    const pending = deferred<Uint8Array<ArrayBuffer>>();
+    current.eventBus.dispatch('annotationeditoruimanager', {
+      source: current.viewer,
+      uiManager: manager(),
+    });
+    await current.editor.setTool('ink');
+    current.modeRequests.splice(0);
+    await current.editor.save(new AbortController().signal);
+    expect(current.modeRequests).toEqual([]);
+    current.saveDocument.mockReturnValue(pending.promise);
+    const saving = current.editor.save(new AbortController().signal);
+    await vi.waitFor(() => {
+      expect(current.saveDocument).toHaveBeenCalledTimes(2);
+    });
+    expect(current.viewer.annotationEditorMode).toBe(15);
+    expect(current.editor.hasUncommittedInteraction).toBe(true);
+    const first = current.editor.setTool('highlight');
+    const latest = current.editor.setTool('freetext');
+    pending.resolve(new Uint8Array([37, 80, 68, 70]));
+    await Promise.all([saving, first, latest]);
+    expect(current.editor.hasUncommittedInteraction).toBe(false);
+    expect(current.modeRequests).toEqual([{ mode: 3 }]);
   });
 
   it.each([

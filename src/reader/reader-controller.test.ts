@@ -7317,6 +7317,88 @@ describe('ReaderController', () => {
     });
   });
 
+  it('refreshes an externally edited file at the same location, zoom and sidebar query', async () => {
+    const [pdf] = files('Books/Updated.pdf');
+    if (pdf === undefined) throw new Error('Expected file');
+    const old = viewport();
+    const next = viewport();
+    const previous = session(pdf.path, old);
+    const adapter = adapterFor(pdf.path, previous);
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapter.value]),
+      shell.createShell,
+    );
+    const host = createDiv();
+    await controller.open(pdf, host);
+    const location = { pageIndex: 2, coordinateSpace: 'pdf-points-bottom-left', y: 411 } as const;
+    old.emit({ type: 'reading-position', location });
+    shell.send({ type: 'set-scale', scale: 1.5 });
+    controller.searchDocument();
+    const sidebar = () => shell.created.sidebar;
+    const input = sidebar()?.searchPanel?.input;
+    if (input === undefined) throw new Error('Expected input');
+    input.value = 'Example';
+    input.dispatchEvent(new Event('input'));
+    adapter.open.mockResolvedValueOnce(session(pdf.path, next).value);
+    pdf.stat.mtime += 10;
+    await controller.refreshChangedFile(pdf);
+    expect(previous.close).toHaveBeenCalledOnce();
+    expect(next.setScale).toHaveBeenCalledWith(1.5);
+    expect(next.goTo).toHaveBeenCalledWith(location);
+    expect(sidebar()?.activeTab).toBe('search');
+    expect(sidebar()?.searchPanel?.input.value).toBe('Example');
+    expect(next.search).toHaveBeenCalledWith('Example');
+    await controller.close();
+    await controller.refreshChangedFile(pdf);
+    expect(adapter.open).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not discard the current document on partial sync or edits made while opening a new revision', async () => {
+    const [pdf] = files('Books/Editing.pdf');
+    if (pdf === undefined) throw new Error('Expected file');
+    const first = session(pdf.path);
+    const adapter = adapterFor(pdf.path, first);
+    const source = {
+      baseToken: { sha256: 'a'.repeat(64), byteSize: pdf.stat.size, mtime: pdf.stat.mtime },
+      pendingRevision: 1,
+      isDirty: false,
+      prepare: vi.fn(),
+      commit: vi.fn(),
+      destroy: vi.fn(),
+    };
+    Object.assign(first.value, { createNativeEditableSession: () => source });
+    const wait = vi.fn(async () => {});
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapter.value]),
+      undefined,
+      undefined,
+      { saveCoordinator: { save: vi.fn(), whenIdle: wait } },
+    );
+    const host = createDiv();
+    await controller.open(pdf, host);
+    await controller.refreshChangedFile(pdf);
+    expect(wait).toHaveBeenCalledWith(pdf.path);
+    expect(adapter.open).toHaveBeenCalledOnce();
+    pdf.stat.mtime += 20;
+    adapter.open.mockRejectedValueOnce(new Error('Incomplete file'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await controller.refreshChangedFile(pdf);
+    expect(host.dataset['saveConflict']).toBe('true');
+    expect(first.close).not.toHaveBeenCalled();
+    const updated = session(pdf.path);
+    adapter.open.mockImplementationOnce(async () => {
+      source.isDirty = true;
+      return updated.value;
+    });
+    await controller.refreshChangedFile(pdf);
+    expect(updated.close).toHaveBeenCalledOnce();
+    await controller.refreshChangedFile(pdf);
+    expect(first.close).not.toHaveBeenCalled();
+    expect(adapter.open).toHaveBeenCalledTimes(3);
+    source.isDirty = false;
+    await controller.close();
+  });
   it('keeps dirty edits conflicted and reloads a clean peer after explicit recovery broadcasts', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
@@ -7436,6 +7518,9 @@ describe('ReaderController', () => {
     comment.value = 'Buffered but not yet native';
     comment.dispatchEvent(new Event('input', { bubbles: true }));
     expect(shell.created.annotationEditorPendingChanges).toBe(true);
+    await controller.refreshChangedFile(pdf);
+    expect(comment.value).toBe('Buffered but not yet native');
+    expect(createdAdapter.open).toHaveBeenCalledOnce();
 
     await broadcast({ sha256: 'b'.repeat(64), byteSize: 5, mtime: 20 }, 1, {
       pendingRevision: 0,
