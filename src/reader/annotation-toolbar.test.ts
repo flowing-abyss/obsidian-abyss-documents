@@ -177,6 +177,8 @@ describe('AnnotationToolbar', () => {
 
   it('routes an independent color with each writable tool intent', () => {
     const choices: Array<{ click: () => void; title: string }> = [];
+    const marks: string[] = [];
+    const separator = vi.spyOn(Menu.prototype, 'addSeparator');
     vi.spyOn(Menu.prototype, 'addItem').mockImplementation(function (
       this: Menu,
       callback: Parameters<Menu['addItem']>[0],
@@ -195,6 +197,8 @@ describe('AnnotationToolbar', () => {
         },
         setTitle(title: DocumentFragment | string) {
           choice.title = typeof title === 'string' ? title : title.textContent;
+          if (typeof title !== 'string' && title.querySelector('.abyss-palette-mark') !== null)
+            marks.push(choice.title);
           return item;
         },
       };
@@ -210,6 +214,8 @@ describe('AnnotationToolbar', () => {
     host
       .querySelector<HTMLButtonElement>('[data-annotation-tool="ink"]')
       ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    expect(marks).toEqual(['Yellow, Key idea', 'Red', 'Eraser']);
+    expect(separator).toHaveBeenCalledOnce();
     choices.find(({ title }) => title === 'Eraser')?.click();
     expect(onIntent).toHaveBeenLastCalledWith(
       expect.objectContaining({ tool: 'ink', erase: true }),

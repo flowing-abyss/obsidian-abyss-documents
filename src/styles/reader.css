@@ -177,15 +177,30 @@
   background: var(--abyss-annotation-tool-color);
 }
 
-.abyss-documents.abyss-documents-menu-color {
-  display: inline-block;
-  width: 0.75rem;
-  height: 0.75rem;
+.abyss-documents.abyss-palette-mark {
+  display: inline-flex;
+  width: 1em;
+  height: 1em;
+  align-items: center;
+  justify-content: center;
   margin-inline-end: var(--size-4-2);
+  vertical-align: -0.15em;
+  color: var(--text-muted);
+}
+
+.abyss-documents.abyss-palette-mark .svg-icon {
+  width: 100%;
+  height: 100%;
+}
+
+.abyss-documents.abyss-documents-menu-color::before {
+  content: '';
+  box-sizing: border-box;
+  width: 0.8em;
+  height: 0.8em;
   border: var(--abyss-divider);
   border-radius: 50%;
   background: var(--abyss-documents-menu-color);
-  vertical-align: -0.0625rem;
 }
 
 .abyss-documents .abyss-annotation-editor-popover {
@@ -955,7 +970,7 @@
 .abyss-documents .abyss-annotation-card-quote {
   padding-inline-start: var(--size-2-2);
   border-inline-start: 2px solid var(--abyss-annotation-color, var(--background-modifier-border));
-  color: var(--text-muted);
+  color: var(--text-normal);
   font-size: var(--abyss-label);
   line-height: 1.35;
   -webkit-line-clamp: 2;
@@ -987,6 +1002,8 @@
 
 .abyss-documents .abyss-annotation-card [data-add-comment] {
   color: var(--text-muted);
+  color: color-mix(in srgb, var(--text-muted) 78%, var(--text-faint));
+  font-weight: var(--font-normal);
   font-size: var(--abyss-caption);
 }
 

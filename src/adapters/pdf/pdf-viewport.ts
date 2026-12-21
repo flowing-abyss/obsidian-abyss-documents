@@ -137,8 +137,7 @@ interface AnnotationActivationTarget {
 
 interface FindRequest {
   readonly query: string;
-  readonly findPrevious: boolean;
-  readonly type: '' | 'again';
+  readonly hit: SearchHit;
   readonly signal: AbortSignal;
 }
 
@@ -451,12 +450,13 @@ export class PdfDocumentViewport implements DocumentViewport {
       const page = this.pageElement(location.pageIndex + 1);
       if (page === null) return;
       if (marker.parentElement !== page) page.append(marker);
-      const rect =
-        'label' in target
-          ? headingBounds(page, target.label, this.destinationY(location))
-          : this.arrivalAnnotation(page, target.annotationId);
-      marker.hidden = 'label' in target && rect === null;
-      if (!marker.hidden) this.positionArrival(marker, page, location, rect);
+      const rect = headingBounds(page, target.label, this.destinationY(location));
+      marker.hidden = rect === null;
+      if (rect === null) return;
+      const bounds = page.getBoundingClientRect();
+      marker.style.left = `${String(rect.left - bounds.left - page.clientLeft)}px`;
+      marker.style.top = `${String(rect.bottom - bounds.top - page.clientTop + 2)}px`;
+      marker.style.width = `${String(rect.width)}px`;
     };
     refresh();
     const fade = root.win.setTimeout(() => {
@@ -477,37 +477,8 @@ export class PdfDocumentViewport implements DocumentViewport {
     };
   }
 
-  private arrivalAnnotation(page: HTMLElement, id: string): DOMRect | null {
-    const rect = this.annotationEditorInstance?.resolveAnnotationAnchor(id);
-    if (rect !== undefined && rect !== null && rect.width > 0 && rect.height > 0) return rect;
-    for (const node of page.querySelectorAll<HTMLElement>(
-      '.annotationLayer [data-annotation-id]',
-    )) {
-      if (node.hidden === false && node.dataset['annotationId'] === id)
-        return node.getBoundingClientRect();
-    }
-    return null;
-  }
-
   private refreshArrival(pageNumber: number): void {
     if (this.arrival?.page === pageNumber) this.arrival.refresh();
-  }
-
-  private positionArrival(
-    marker: HTMLElement,
-    page: HTMLElement,
-    location: DocumentLocation,
-    rect?: DOMRect | null,
-  ): void {
-    const bounds = page.getBoundingClientRect();
-    if (rect !== undefined && rect !== null && rect.width > 0 && rect.height > 0) {
-      marker.style.left = `${String(rect.left - bounds.left - page.clientLeft)}px`;
-      marker.style.top = `${String(rect.bottom - bounds.top - page.clientTop + 2)}px`;
-      marker.style.width = `${String(rect.width)}px`;
-      return;
-    }
-    const y = this.destinationY(location);
-    if (y !== undefined) marker.style.top = `${String(y)}px`;
   }
 
   private destinationY(location: DocumentLocation): number | undefined {
@@ -523,6 +494,7 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   async goTo(location: DocumentLocation): Promise<void> {
     this.arrival?.clear();
+    this.selectionAbort?.abort();
     const revision = ++this.navigationRequestRevision;
     const lifecycleRevision = this.navigationLifecycleRevision;
     this.requireMounted(this.linkService);
@@ -624,6 +596,7 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   searchAgain(direction: 'next' | 'previous'): void {
     if (this.lastQuery.length === 0 || this.eventBus === null) return;
+    this.selectionAbort?.abort();
     this.dispatchFind(this.lastQuery, direction === 'previous', 'again');
   }
 
@@ -633,30 +606,45 @@ export class PdfDocumentViewport implements DocumentViewport {
       throw new DOMException('Cannot select a search hit without a query.', 'InvalidStateError');
     }
     const eventBus = this.requireMounted(this.eventBus);
-    const linkService = this.requireMounted(this.linkService);
     const findController = this.requireMounted(this.findController);
     this.selectionAbort?.abort();
     const abortController = new AbortController();
     this.selectionAbort = abortController;
     try {
-      linkService.page = hit.pageIndex + 1;
+      this.arrival?.clear();
+      const { signal } = abortController;
       await this.dispatchFindAndWait(eventBus, findController, {
         query: normalizedQuery,
-        findPrevious: false,
-        type: '',
-        signal: abortController.signal,
+        hit,
+        signal,
       });
-      for (let matchIndex = 0; matchIndex < hit.matchIndex; matchIndex += 1) {
-        await this.dispatchFindAndWait(eventBus, findController, {
-          query: normalizedQuery,
-          findPrevious: false,
-          type: 'again',
-          signal: abortController.signal,
-        });
-      }
+      signal.throwIfAborted();
+      await this.revealSearchHit(findController, hit, signal);
     } finally {
       if (this.selectionAbort === abortController) this.selectionAbort = null;
     }
+  }
+
+  private async revealSearchHit(
+    findController: PdfFindController,
+    hit: SearchHit,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const selected = this.pageElement(hit.pageIndex + 1)?.querySelector<HTMLElement>(
+      '.textLayer .highlight.selected',
+    );
+    if (typeof selected?.scrollIntoView === 'function') {
+      selected.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      return;
+    }
+    const offsets = findController.pageMatches?.[hit.pageIndex] as readonly number[] | undefined;
+    const offset = offsets?.[hit.matchIndex];
+    if (offset === undefined) throw new Error('The PDF match has no text position.');
+    const point = await this.textSearch.matchPoint(hit.pageIndex, offset, signal);
+    signal.throwIfAborted();
+    this.requireMounted(this.linkService).goToXY(hit.pageIndex + 1, point.x, point.y, {
+      center: 'both',
+    });
   }
 
   onEvent(listener: (event: ViewportEvent) => void): () => void {
@@ -921,7 +909,6 @@ export class PdfDocumentViewport implements DocumentViewport {
       if (pageNumber === null) return;
       const page = this.pageElement(pageNumber);
       if (page !== null) replacePdfAnnotationImageSources(page, annotationImageData);
-      this.refreshArrival(pageNumber);
       this.publishAnnotationLayerSnapshot(event, pageNumber - 1);
       this.events.emit({ type: 'annotation-layer-rendered', pageIndex: pageNumber - 1 });
     });
@@ -2002,10 +1989,12 @@ export class PdfDocumentViewport implements DocumentViewport {
     );
   }
 
-  private dispatchFind(query: string, findPrevious: boolean, type: '' | 'again'): void {
+  private dispatchFind(query: string, findPrevious: boolean, type: '' | 'again' | SearchHit): void {
     this.eventBus?.dispatch('find', {
       source: this,
-      type,
+      ...(typeof type === 'string'
+        ? { type }
+        : { type: 'abyss-hit', pageIndex: type.pageIndex, matchIndex: type.matchIndex }),
       query,
       caseSensitive: false,
       entireWord: false,
@@ -2053,7 +2042,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       eventBus.on('updatefindcontrolstate', onState);
       request.signal.addEventListener('abort', onAbort, { once: true });
       if (request.signal.aborted) onAbort();
-      else this.dispatchFind(request.query, request.findPrevious, request.type);
+      else this.dispatchFind(request.query, false, request.hit);
     });
   }
 

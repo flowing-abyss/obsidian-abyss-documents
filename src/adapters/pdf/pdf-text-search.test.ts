@@ -61,6 +61,36 @@ function pdfWithPages(
 }
 
 describe('PdfTextSearch', () => {
+  it('locates the match inside its PDF run without counting artificial line breaks', async () => {
+    const fixture = pdfWithPages([
+      {
+        ...content(),
+        items: [
+          { type: 'beginMarkedContent' },
+          { str: 'Row', hasEOL: true, transform: [1, 0, 0, 1, 18, 710], width: 30, dir: 'ltr' },
+          { str: 'next', hasEOL: false, transform: [12, 0, 0, 12, 30, 120], width: 40, dir: 'ltr' },
+          { str: 'text', hasEOL: true, transform: [0, 12, -12, 0, 25, 180], width: 40, dir: 'rtl' },
+          {
+            str: '縦書き',
+            hasEOL: true,
+            transform: [12, 0, 0, 12, 30, 450],
+            height: 30,
+            dir: 'ttb',
+          },
+        ] as PdfTextContent['items'],
+      },
+    ]);
+    const search = new PdfTextSearch(fixture.pdf);
+    const signal = new AbortController().signal;
+    expect(await search.matchPoint(0, 5, signal)).toEqual({ x: 50, y: 120 });
+    expect(await search.matchPoint(0, 8, signal)).toEqual({ x: 25, y: 210 });
+    expect(await search.matchPoint(0, 12, signal)).toEqual({ x: 30, y: 440 });
+    await expect(search.matchPoint(0, 14, signal)).rejects.toThrow('text position');
+    await expect(search.matchPoint(0, 1, AbortSignal.abort())).rejects.toMatchObject({
+      name: 'AbortError',
+    });
+  });
+
   it('rejects an already-aborted empty query without emitting or extracting', async () => {
     const fixture = pdfWithPages([content('alpha')]);
     const search = new PdfTextSearch(fixture.pdf);

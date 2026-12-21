@@ -311,6 +311,7 @@ function viewerRuntime(findOptions: ViewerRuntimeOptions = {}) {
   class FakeFindController {
     readonly documents: Array<PDFDocumentProxy | null> = [];
     readonly selections: Array<{ matchIndex: number; pageIndex: number; query: string }> = [];
+    readonly pageMatches: number[][] = [];
     private pending: number | null = null;
     private matchIndex = -1;
 
@@ -330,19 +331,20 @@ function viewerRuntime(findOptions: ViewerRuntimeOptions = {}) {
     private onFind(event: unknown): void {
       const data = event as Record<string, unknown>;
       const query = typeof data['query'] === 'string' ? data['query'] : '';
-      if (data['type'] === '') {
+      if (data['type'] === '' || data['type'] === 'abyss-hit') {
         if (this.pending !== null) window.clearTimeout(this.pending);
-        this.matchIndex = 0;
+        this.matchIndex = Number(data['matchIndex'] ?? 0);
       } else if (data['type'] === 'again')
         this.matchIndex += data['findPrevious'] === true ? -1 : 1;
       if (findOptions.suppressFindState === true) return;
       const selection = {
         matchIndex: this.matchIndex,
-        pageIndex: this.options.linkService.page - 1,
+        pageIndex: Number(data['pageIndex'] ?? this.options.linkService.page - 1),
         query,
       };
       this.pending = window.setTimeout(() => {
         this.selections.push(selection);
+        this.pageMatches[selection.pageIndex] ??= [0, 3, 10];
         this.options.eventBus.dispatch('updatefindcontrolstate', {
           source: this,
           state: findOptions.findState ?? 0,
@@ -1064,15 +1066,13 @@ describe('PdfDocumentViewport', () => {
     marker?.remove();
     runtime.state.eventBus?.dispatch('textlayerrendered', { pageNumber: 1 });
     expect(page.contains(marker ?? null)).toBe(true);
-    viewport.indicateLocation({ pageIndex: 0 }, { annotationId: 'absent' });
+    viewport.indicateLocation({ pageIndex: 0 }, { label: 'New chapter' });
     expect(marker?.isConnected).toBe(false);
     expect(page.querySelectorAll('.abyss-pdf-arrival')).toHaveLength(1);
-    const section = page
-      .createDiv({ cls: 'annotationLayer' })
-      .createDiv({ attr: { 'data-annotation-id': 'absent' } });
-    vi.spyOn(section, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 51, 60, 8));
-    dispatchAnnotationLayer(runtime, 1);
-    expect(page.querySelector<HTMLElement>('.abyss-pdf-arrival')?.style.width).toBe('60px');
+    expect(page.querySelector<HTMLElement>('.abyss-pdf-arrival')?.hidden).toBe(true);
+    heading.textContent = 'New chapter';
+    runtime.state.eventBus?.dispatch('textlayerrendered', { pageNumber: 1 });
+    expect(page.querySelector<HTMLElement>('.abyss-pdf-arrival')?.style.width).toBe('120px');
     await viewport.destroy();
     expect(page.querySelector('.abyss-pdf-arrival')).toBeNull();
   });
@@ -4275,7 +4275,27 @@ describe('PdfDocumentViewport', () => {
     });
   });
 
-  it('selects a delayed non-adjacent page-local occurrence through public find events', async () => {
+  it('uses the rendered match without sending any page or coordinate navigation', async () => {
+    const { host, viewport, runtime } = await mountedViewport(2);
+    const page = host.querySelector<HTMLElement>('[data-page-number="2"]');
+    if (page === null) throw new Error('Missing page');
+    const selected = page.createDiv({ cls: 'textLayer' }).createSpan({ cls: 'highlight selected' });
+    const scroll = vi.fn();
+    selected.scrollIntoView = scroll;
+    await viewport.selectSearchHit(
+      { id: 'hit', pageIndex: 1, matchIndex: 1, preview: 'needle', previewMatches: [] },
+      'needle',
+    );
+    expect(runtime.state.linkService?.page).toBe(1);
+    expect(runtime.state.linkService?.positions).toEqual([]);
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({
+      block: 'center',
+      inline: 'nearest',
+      behavior: 'instant',
+    });
+  });
+
+  it('jumps to the selected occurrence on a cold page without first visiting the page top', async () => {
     vi.useFakeTimers();
     const fixture = await mountedViewport(6, { findDelay: 25 });
 
@@ -4289,22 +4309,20 @@ describe('PdfDocumentViewport', () => {
       },
       '  needle  ',
     );
+    expect(fixture.runtime.state.linkService?.page).toBe(1);
     await vi.runAllTimersAsync();
     await selecting;
 
     expect(fixture.runtime.state.linkService?.page).toBe(5);
+    expect(fixture.runtime.state.linkService?.positions).toHaveLength(1);
     expect(fixture.runtime.state.findController?.selections).toEqual([
-      { matchIndex: 0, pageIndex: 4, query: 'needle' },
-      { matchIndex: 1, pageIndex: 4, query: 'needle' },
       { matchIndex: 2, pageIndex: 4, query: 'needle' },
     ]);
     const commands = fixture.runtime.state.eventBus?.dispatched.filter(
       ({ name }) => name === 'find',
     );
     expect(commands?.map(({ data }) => [data['type'], data['query']])).toEqual([
-      ['', 'needle'],
-      ['again', 'needle'],
-      ['again', 'needle'],
+      ['abyss-hit', 'needle'],
     ]);
     expect(commands?.every(({ data }) => data['highlightAll'] === true)).toBe(true);
     vi.useRealTimers();
@@ -4342,10 +4360,37 @@ describe('PdfDocumentViewport', () => {
     await expect(second).resolves.toBeUndefined();
     expect(fixture.runtime.state.linkService?.page).toBe(6);
     expect(fixture.runtime.state.findController?.selections).toEqual([
-      { matchIndex: 0, pageIndex: 5, query: 'needle' },
       { matchIndex: 1, pageIndex: 5, query: 'needle' },
     ]);
     vi.useRealTimers();
+  });
+
+  it('does not send a delayed text position after the user navigates away', async () => {
+    const { viewport, search, runtime } = await mountedViewport(2);
+    const point = deferred<{ x: number; y: number }>();
+    const pending = vi.spyOn(search, 'matchPoint').mockReturnValue(point.promise);
+    const selecting = viewport.selectSearchHit(
+      { id: 'hit', pageIndex: 1, matchIndex: 0, preview: 'needle', previewMatches: [] },
+      'needle',
+    );
+    await vi.waitFor(() => {
+      expect(pending).toHaveBeenCalledOnce();
+    });
+    await viewport.goTo({ pageIndex: 0 });
+    point.resolve({ x: 20, y: 90 });
+    await expect(selecting).rejects.toMatchObject({ name: 'AbortError' });
+    expect(runtime.state.linkService?.positions).toEqual([]);
+  });
+
+  it('reports an unavailable match position without jumping to the page top', async () => {
+    const { viewport, runtime } = await mountedViewport(2);
+    await expect(
+      viewport.selectSearchHit(
+        { id: 'missing', pageIndex: 1, matchIndex: 4, preview: 'needle', previewMatches: [] },
+        'needle',
+      ),
+    ).rejects.toThrow('text position');
+    expect(runtime.state.linkService?.page).toBe(1);
   });
 
   it('times out a selection without leaking its public event listener', async () => {

@@ -42,6 +42,26 @@ describe('mapPdfOpenFailure', () => {
 });
 
 describe('mapPdfOutline', () => {
+  it('repairs a concatenated bookmark title without shortening normal repetitions', async () => {
+    const titles = [
+      'Пиши своими словамиПиши своими словами',
+      'No No',
+      'III',
+      '2020',
+      'Bora Bora',
+      'TestTest',
+    ];
+    const outline = await mapPdfOutline(
+      pdfDocument(),
+      titles.map((title) => ({
+        title,
+        dest: [0, { name: 'XYZ' }, 50, 720],
+        items: [],
+      })),
+    );
+    expect(outline.map((item) => item.label)).toEqual(['Пиши своими словами', ...titles.slice(1)]);
+  });
+
   it('recognizes legacy numeric abort codes with a non-string name', () => {
     expect(isPdfAbortFailure({ name: 42, code: 20 })).toBe(true);
   });

@@ -395,6 +395,13 @@ describe('PDF.js style build', () => {
     expect(header).toMatchObject({ width: '100%' });
     expect(text).toMatchObject({ width: '100%' });
     expect(header).not.toHaveProperty('padding-inline-end');
+    const prompt = topLevelDeclarations(
+      root,
+      '.abyss-documents .abyss-annotation-card [data-add-comment]',
+    );
+    const quote = topLevelDeclarations(root, '.abyss-documents .abyss-annotation-card-quote');
+    expect(prompt.color).not.toBe(quote.color);
+    expect(prompt['font-size']).toBe('var(--abyss-caption)');
     expect(await readFile('styles.css', 'utf8')).not.toContain('--abyss-annotation-action-width');
   });
 

@@ -1,7 +1,22 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { bindPdfjsViewerSource } from './pdfjs-viewer-plugin.mjs';
+import { bindPdfjsSearch, bindPdfjsViewerSource } from './pdfjs-viewer-plugin.mjs';
 
 describe('bindPdfjsViewerSource', () => {
+  it('keeps targeted find on the cached match index without native page scrolling', () => {
+    const source = readFileSync(
+      new URL(import.meta.resolve('pdfjs-dist/legacy/web/pdf_viewer.mjs')),
+      'utf8',
+    );
+    const bound = bindPdfjsSearch(source);
+    expect(bound).toContain('case "abyss-hit":');
+    expect(bound).toContain('this._scrollMatches = this.#state.type !== "abyss-hit"');
+    expect(bound).toContain('this._offset.matchIdx = matchIndex');
+    expect(() => bindPdfjsSearch(source.replace('  #matchesReady(matches) {', ''))).toThrow(
+      /find binding/u,
+    );
+  });
+
   it('binds the packaged viewer to the packaged core instead of the Obsidian global', () => {
     const source = 'const { version } = globalThis.pdfjsLib;\nexport { version };\n';
 

@@ -175,6 +175,60 @@ async function extractWorkerText(workerSource) {
     .join(' ');
 }
 
+async function verifyTargetedSearch(runtime, eventBus) {
+  const { PDFFindController, FindState } = runtime.pdfjsViewer;
+  const writes = [];
+  const find = new PDFFindController({
+    eventBus,
+    linkService: {
+      pagesCount: 2,
+      get page() {
+        return 1;
+      },
+      set page(page) {
+        writes.push(page);
+      },
+    },
+  });
+  find.setDocument({
+    getPage: async () => ({
+      getTextContent: async () => ({
+        items: [{ str: 'test', hasEOL: true }, { str: 'more test and test' }],
+      }),
+    }),
+  });
+  async function select(pageIndex, matchIndex) {
+    return new Promise((resolve) => {
+      const onState = ({ source, state }) => {
+        if (source !== find || state === FindState.PENDING) return;
+        eventBus.off('updatefindcontrolstate', onState);
+        resolve(state);
+      };
+      eventBus.on('updatefindcontrolstate', onState);
+      eventBus.dispatch('find', {
+        type: 'abyss-hit',
+        query: 'test',
+        highlightAll: true,
+        matchDiacritics: true,
+        pageIndex,
+        matchIndex,
+      });
+    });
+  }
+  assert.equal(await select(1, 2), FindState.FOUND);
+  assert.equal(find.selected.pageIdx, 1);
+  assert.equal(find.selected.matchIdx, 2);
+  assert.equal(find.pageMatches[1][2], 18);
+  const matches = find.pageMatches[1];
+  assert.equal(await select(0, 1), FindState.FOUND);
+  assert.equal(find.selected.pageIdx, 0);
+  assert.equal(find.selected.matchIdx, 1);
+  assert.equal(find.pageMatches[1], matches);
+  assert.equal(await select(0, 3), FindState.NOT_FOUND);
+  assert.deepEqual(writes, []);
+  find.setDocument(null);
+}
+
 async function verifyBrowserCompatibility() {
   const { dom, runtime, workerSource } = await loadPackagedRuntime();
   try {
@@ -191,6 +245,7 @@ async function verifyBrowserCompatibility() {
     eventBus.off('pagesinit', listener);
     eventBus.dispatch('pagesinit', {});
     assert.equal(calls, 1);
+    await verifyTargetedSearch(runtime, eventBus);
     assert.match(await extractWorkerText(workerSource), /Native annotation qualification/u);
   } finally {
     dom.window.close();

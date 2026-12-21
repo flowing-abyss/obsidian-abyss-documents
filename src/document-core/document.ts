@@ -125,7 +125,7 @@ export interface AnnotationTargets {
   readonly isFocusSink: (element: Element) => boolean;
 }
 
-export type NavigationTarget = { readonly label: string } | { readonly annotationId: string };
+export type NavigationTarget = { readonly label: string };
 
 export interface DocumentViewport {
   indicateLocation?(location: DocumentLocation, target: NavigationTarget): void;

@@ -909,9 +909,7 @@ describe('ReaderController', () => {
     expect(shell.created.annotationEditorOpen).toBe(true);
     card.click();
     expect(shell.created.annotationEditorOpen).toBe(false);
-    expect(indicateLocation).toHaveBeenCalledWith(expect.objectContaining({ pageIndex: 0 }), {
-      annotationId: 'visible',
-    });
+    expect(indicateLocation).not.toHaveBeenCalled();
     openAnnotationContext(card);
     await vi.waitFor(() => {
       expect(created.focusAnnotation).toHaveBeenCalledOnce();
@@ -920,6 +918,8 @@ describe('ReaderController', () => {
     resolveAnnotationAnchor.mockReturnValue(new DOMRect(100, 495, 120, 10));
     card.click();
     expect(created.goTo).toHaveBeenCalledOnce();
+    await waitForAnimationFrame();
+    expect(indicateLocation).not.toHaveBeenCalled();
     await controller.close();
   });
 

@@ -1,4 +1,5 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
+import type { TextItem } from 'pdfjs-dist/types/src/display/api.js';
 import type {
   PreviewMatchRange,
   SearchHit,
@@ -341,6 +342,21 @@ function waitFor<T>(promise: Promise<T>, signals: readonly AbortSignal[]): Promi
   });
 }
 
+function pointInRun(item: TextItem, offset: number): { x: number; y: number } {
+  const matrix = item.transform;
+  const a = Number(matrix[0]);
+  const b = Number(matrix[1]);
+  const vertical = item.dir === 'ttb';
+  const fraction = offset / item.str.length;
+  const along = item.dir === 'rtl' ? 1 - fraction : fraction;
+  const step =
+    ((vertical ? item.height : item.width) * along) / Math.max(Math.hypot(a, b), Number.EPSILON);
+  return {
+    x: Number(matrix[4]) + (vertical ? b : a) * step,
+    y: Number(matrix[5]) + (vertical ? -a : b) * step,
+  };
+}
+
 export class PdfTextSearch {
   private readonly extractedText = new Map<number, string>();
   private readonly lifecycle = new AbortController();
@@ -391,6 +407,29 @@ export class PdfTextSearch {
     const complete = immutableResults(query, hits, true);
     emit(complete);
     return complete;
+  }
+
+  // PDF.js match offsets index text runs without the synthetic EOL characters.
+  // Read geometry on demand only for pages with no rendered match.
+  async matchPoint(
+    pageIndex: number,
+    offset: number,
+    signal: AbortSignal,
+  ): Promise<{ x: number; y: number }> {
+    signal.throwIfAborted();
+    const signals = [signal, this.lifecycle.signal];
+    const page = await waitFor(this.pdf.getPage(pageIndex + 1), signals);
+    const content = await waitFor(page.getTextContent({ disableNormalization: true }), signals);
+    let remaining = offset;
+    for (const item of content.items) {
+      if (!('str' in item)) continue;
+      if (remaining >= item.str.length) {
+        remaining -= item.str.length;
+        continue;
+      }
+      return pointInRun(item, remaining);
+    }
+    throw new Error('The PDF match has no text position.');
   }
 
   dispose(): void {

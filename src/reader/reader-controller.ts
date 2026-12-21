@@ -2585,13 +2585,6 @@ export class ReaderController {
     activation: AnnotationPanelActivation,
     options: NavigationOptions,
   ): void {
-    const arrive = (): void => {
-      if (options.retainAnnotationActivation !== true)
-        this.viewport?.indicateLocation?.(activation.location, {
-          annotationId: activation.nativeId,
-        });
-      options.onArrive?.();
-    };
     const host = this.shell?.documentHost;
     const rect = annotationInteractionOf(this.viewport)?.resolveAnnotationAnchor?.(
       activation.nativeId,
@@ -2602,10 +2595,10 @@ export class ReaderController {
       isFullyVisible(rect, host)
     ) {
       this.cancelPendingAnnotationSelectionRetry();
-      arrive();
+      options.onArrive?.();
       return;
     }
-    this.navigateToLocation(activation.location, { ...options, onArrive: arrive });
+    this.navigateToLocation(activation.location, options);
   }
 
   private navigateToLocation(location: DocumentLocation, options: NavigationOptions = {}): void {

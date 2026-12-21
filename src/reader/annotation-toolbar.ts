@@ -225,21 +225,6 @@ export class AnnotationToolbar {
   }
 
   private populatePalette(menu: Menu, tool: WritableAnnotationTool): void {
-    if (tool === 'ink' && this.supportsEraser)
-      menu.addItem((item) =>
-        item
-          .setTitle('Eraser')
-          .setIcon('eraser')
-          .setChecked(this.erasing)
-          .onClick(() => {
-            this.onIntent({
-              type: 'set-annotation-tool',
-              tool: 'ink',
-              erase: true,
-              color: this.toolColors.ink,
-            });
-          }),
-      );
     for (const entry of this.palette) {
       menu.addItem((item) => {
         item
@@ -253,18 +238,40 @@ export class AnnotationToolbar {
           });
       });
     }
+    if (tool === 'ink' && this.supportsEraser) {
+      if (this.palette.length > 0) menu.addSeparator();
+      menu.addItem((item) =>
+        item
+          .setTitle(this.paletteMenuTitle())
+          .setChecked(this.erasing)
+          .onClick(() => {
+            this.onIntent({
+              type: 'set-annotation-tool',
+              tool: 'ink',
+              erase: true,
+              color: this.toolColors.ink,
+            });
+          }),
+      );
+    }
   }
 
-  private paletteMenuTitle(entry: AnnotationPaletteEntry): DocumentFragment {
+  private paletteMenuTitle(entry?: AnnotationPaletteEntry): DocumentFragment {
     const owner = ownerWindow(this.root);
     const title = owner.createFragment();
-    const swatch = owner.createSpan();
-    swatch.className = 'abyss-documents abyss-documents-menu-color';
-    swatch.setCssProps({ '--abyss-documents-menu-color': entry.color });
-    swatch.setAttribute('aria-hidden', 'true');
+    const mark = owner.createSpan();
+    mark.className = 'abyss-documents abyss-palette-mark';
+    mark.setAttribute('aria-hidden', 'true');
     const label = owner.createSpan();
-    label.textContent = paletteLabel(entry);
-    title.append(swatch, label);
+    if (entry === undefined) {
+      setIcon(mark, 'eraser');
+      label.textContent = 'Eraser';
+    } else {
+      mark.addClass('abyss-documents-menu-color');
+      mark.setCssProps({ '--abyss-documents-menu-color': entry.color });
+      label.textContent = paletteLabel(entry);
+    }
+    title.append(mark, label);
     return title;
   }
 

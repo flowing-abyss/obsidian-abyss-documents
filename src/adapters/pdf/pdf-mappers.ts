@@ -144,6 +144,14 @@ function locationFromDestination(
   };
 }
 
+// Some PDF producers concatenate two identical multi-word bookmark titles.
+function outlineLabel(title: string): string {
+  const half = title.slice(0, title.length / 2);
+  return half === title.slice(half.length) && /\S\s+\S/u.test(half) && half === half.trim()
+    ? half
+    : title;
+}
+
 async function mapOutlineItem(
   pdf: PDFDocumentProxy,
   item: PdfOutlineNode,
@@ -157,7 +165,7 @@ async function mapOutlineItem(
   ]);
   return Object.freeze({
     id,
-    label: item.title,
+    label: outlineLabel(item.title),
     target,
     children: Object.freeze(children),
   });
