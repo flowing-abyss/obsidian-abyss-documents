@@ -1,4 +1,3 @@
-import type { AnnotationPaletteEntry } from '../settings.js';
 import type { DocumentAnnotation } from './annotations.js';
 export interface SelectionRect {
   readonly left: number;
@@ -97,7 +96,6 @@ export interface AnnotationInteraction {
   releaseSelection?(token: string): boolean;
   resolveAnnotationAnchor?(stableId: string): DOMRect | null;
   resolveSelectionAnchor?(token: string): DOMRect | null;
-  setPalette?(palette: readonly AnnotationPaletteEntry[]): void;
   setQuickHighlight(state: { readonly enabled: boolean; readonly color: string }): Promise<void>;
   updateAnnotations(update: AnnotationUpdate): boolean;
 }

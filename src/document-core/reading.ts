@@ -1,8 +1,8 @@
 export type ReaderScale = number | 'page-width' | 'page-fit' | 'page-height';
 
-export type ReaderPages = 'single' | 'facing';
+type ReaderPages = 'single' | 'facing';
 
-export type ReaderScrolling = 'continuous' | 'page-by-page';
+type ReaderScrolling = 'continuous' | 'page-by-page';
 
 export interface ReaderLayout {
   readonly pages: ReaderPages;
@@ -33,3 +33,23 @@ export interface ResolvedReadingColors {
 }
 
 export type ReadingAppearance = ResolvedReadingColors | ResolvedReadingProfile;
+
+export function isReadingProfileId(value: unknown): value is ReadingProfileId {
+  return (
+    value === 'default' ||
+    value === 'follow-obsidian' ||
+    value === 'light' ||
+    value === 'sepia' ||
+    value === 'dark' ||
+    value === 'custom'
+  );
+}
+
+export function isReaderLayout(value: unknown): value is ReaderLayout {
+  if (typeof value !== 'object' || value === null) return false;
+  const layout = value as Partial<ReaderLayout>;
+  return (
+    (layout.pages === 'single' || layout.pages === 'facing') &&
+    (layout.scrolling === 'continuous' || layout.scrolling === 'page-by-page')
+  );
+}

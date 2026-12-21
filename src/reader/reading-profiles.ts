@@ -17,7 +17,7 @@ export type ObsidianTheme = 'dark' | 'light';
 
 type BuiltinProfileId = Exclude<ReadingProfileId, 'custom' | 'default' | 'follow-obsidian'>;
 
-const DEFAULT_CUSTOM_PROFILE: ResolvedReadingColors = {
+export const DEFAULT_CUSTOM_PROFILE: ResolvedReadingColors = {
   background: '#202020',
   foreground: '#dddddd',
   brightness: 1,
@@ -92,7 +92,7 @@ function colorsFor(
   return BUILTIN_PROFILES[profile];
 }
 
-export function normalizeCustomReadingColors(colors: ResolvedReadingColors): ResolvedReadingColors {
+function normalizeCustomReadingColors(colors: ResolvedReadingColors): ResolvedReadingColors {
   return {
     background: colors.background,
     foreground: colors.foreground,

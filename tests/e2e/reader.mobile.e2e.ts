@@ -252,13 +252,14 @@ describe('PDF reader foundation on Android', () => {
         );
       return {
         appearance: actionable('abyss-documents-appearance'),
-        export: actionable('abyss-documents-actions'),
+        actions: actionable('abyss-documents-actions'),
         layout: actionable('abyss-documents-layout'),
       };
     });
     expect(essentialMoreItems.layout.map((item) => item.label)).toEqual([
       'Single page',
       'Two pages',
+      'Page by page',
       'Continuous scrolling',
     ]);
     expect(essentialMoreItems.appearance.map((item) => item.label)).toEqual([
@@ -267,13 +268,16 @@ describe('PDF reader foundation on Android', () => {
       'Light',
       'Sepia',
       'Dark',
-      'Custom',
+      'Custom…',
     ]);
-    expect(essentialMoreItems.export.map((item) => item.label)).toEqual(['Export annotations…']);
+    expect(essentialMoreItems.actions.map((item) => item.label)).toEqual([
+      'Annotation colors…',
+      'Export annotations…',
+    ]);
     const essentialItems = [
       ...essentialMoreItems.layout,
       ...essentialMoreItems.appearance,
-      ...essentialMoreItems.export,
+      ...essentialMoreItems.actions,
     ];
     expect(essentialItems.every((item) => item.ariaDisabled === null && item.clickable)).toBe(true);
     for (const { label } of essentialItems) {

@@ -205,6 +205,19 @@ describe('PdfTextSearch', () => {
     expect(rtl.hits[1]?.previewMatches).toEqual(rtl.hits[0]?.previewMatches);
   });
 
+  it.each(['слой', 'café'])(
+    'preserves a line break after %s and both occurrence indices',
+    async (word) => {
+      const { pdf } = pdfWithPages([content({ str: word, hasEOL: true }, `текст ${word} текст`)]);
+      const search = new PdfTextSearch(pdf);
+      const matches = await search.search(`${word} текст`, AbortSignal.timeout(1000), () => {});
+      expect(matches.hits.map((hit) => hit.matchIndex)).toEqual([0, 1]);
+      expect(
+        (await search.search(`${word}текст`, AbortSignal.timeout(1000), () => {})).hits,
+      ).toHaveLength(0);
+    },
+  );
+
   it('mirrors PDF.js EOL, punctuation, and NFKC occurrence ranges', async () => {
     const fixture = pdfWithPages([
       content({ str: 'first', hasEOL: true }, 'second … first second'),

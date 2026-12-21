@@ -197,7 +197,7 @@ async function verifyTargetedSearch(runtime, eventBus) {
       }),
     }),
   });
-  async function select(pageIndex, matchIndex) {
+  async function select(pageIndex, matchIndex, type = 'abyss-hit') {
     return new Promise((resolve) => {
       const onState = ({ source, state }) => {
         if (source !== find || state === FindState.PENDING) return;
@@ -206,7 +206,7 @@ async function verifyTargetedSearch(runtime, eventBus) {
       };
       eventBus.on('updatefindcontrolstate', onState);
       eventBus.dispatch('find', {
-        type: 'abyss-hit',
+        type,
         query: 'test',
         highlightAll: true,
         matchDiacritics: true,
@@ -215,6 +215,9 @@ async function verifyTargetedSearch(runtime, eventBus) {
       });
     });
   }
+  // The delayed preview must not override a navigation performed while typing.
+  assert.equal(await select(0, 0, ''), FindState.FOUND);
+  assert.deepEqual(writes, []);
   assert.equal(await select(1, 2), FindState.FOUND);
   assert.equal(find.selected.pageIdx, 1);
   assert.equal(find.selected.matchIdx, 2);
@@ -226,6 +229,8 @@ async function verifyTargetedSearch(runtime, eventBus) {
   assert.equal(find.pageMatches[1], matches);
   assert.equal(await select(0, 3), FindState.NOT_FOUND);
   assert.deepEqual(writes, []);
+  assert.equal(await select(0, 0, 'again'), FindState.FOUND);
+  assert.deepEqual(writes, [1]);
   find.setDocument(null);
 }
 

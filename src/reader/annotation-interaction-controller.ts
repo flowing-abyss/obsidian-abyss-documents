@@ -98,7 +98,6 @@ export class AnnotationInteractionController {
   ) {
     this.palette = palette;
     this.activeColor = options.color ?? palette[0]?.color ?? DEFAULT_COLOR;
-    interaction.setPalette?.(palette);
     this.cleanups.push(
       interaction.onColor((color) => {
         this.handleColor(color);
@@ -193,7 +192,6 @@ export class AnnotationInteractionController {
   updatePalette(palette: readonly AnnotationPaletteEntry[]): void {
     if (this.destroyed) return;
     this.palette = palette;
-    this.interaction.setPalette?.(palette);
     this.reconcilePaletteColor(palette);
     if (this.activeAbort !== null) {
       if (this.stickyArmed || this.stickyArming) this.quickColorPending = true;

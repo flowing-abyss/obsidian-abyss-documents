@@ -18,7 +18,7 @@ import type { DocumentAnnotation } from './document-core/annotations.js';
 import type { DocumentSession, DocumentViewport } from './document-core/document.js';
 import { DocumentSaveCoordinator } from './document-core/save-coordinator.js';
 import AbyssDocumentsPlugin from './main.js';
-import { DEFAULT_DATA, type PluginDataV1, type PluginDataV2 } from './plugin-data.js';
+import { DEFAULT_DATA, type PluginData } from './plugin-data.js';
 import { readerPerformanceSnapshot } from './reader-performance.js';
 import {
   AbyssDocumentView,
@@ -26,11 +26,11 @@ import {
   type ReaderViewController,
 } from './reader/document-view.js';
 import { LinkSuggestionService } from './reader/link-suggestions.js';
+import { ReaderPreferencesModal } from './reader/reader-preferences.js';
 import type { ReaderShell } from './reader/reader-shell.js';
 import { BUILTIN_PROFILES } from './reader/reading-profiles.js';
 import { SaveConflictModal, type SaveConflictAction } from './reader/save-conflict-modal.js';
 import { SaveRecoveryModal } from './reader/save-recovery-modal.js';
-import { AbyssDocumentsSettingTab } from './settings-tab.js';
 
 const manifest: PluginManifest = {
   id: 'abyss-documents',
@@ -157,8 +157,8 @@ function capturedMenuItems() {
       setSection() {
         return item;
       },
-      setTitle(title: string) {
-        entry.title = title;
+      setTitle(title: string | DocumentFragment) {
+        entry.title = typeof title === 'string' ? title : title.textContent;
         return item;
       },
     };
@@ -169,10 +169,7 @@ function capturedMenuItems() {
   return entries;
 }
 
-async function loadedReader(
-  data: PluginDataV1 | PluginDataV2,
-  createdSession: ReturnType<typeof documentSession>,
-) {
+async function loadedReader(data: PluginData, createdSession: ReturnType<typeof documentSession>) {
   const app = App.createConfigured__({ files: { 'Books/Guide.pdf': '' } });
   const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
   vi.spyOn(plugin, 'loadData').mockResolvedValue(data);
@@ -265,7 +262,7 @@ describe('AbyssDocumentsPlugin', () => {
       onClose: vi.fn(),
       onDelete: vi.fn(),
       onUpdate: vi.fn(),
-      palette: DEFAULT_DATA.settings.annotations.palette,
+      palette: DEFAULT_DATA.palette,
       position: { x: 0, y: 0 },
       target: { annotation, kind: 'annotation' },
     });
@@ -321,7 +318,7 @@ describe('AbyssDocumentsPlugin', () => {
       'Books/Renamed.pdf',
     ]);
   });
-  it('loads version 1 data with a PDF-only view default', async () => {
+  it('loads defaults without eagerly creating a PDF runtime', async () => {
     const loadRuntime = vi.spyOn(PdfRuntimeLoader.prototype, 'load');
     const createObjectURL = vi.fn();
     const createWorker = vi.fn();
@@ -330,8 +327,7 @@ describe('AbyssDocumentsPlugin', () => {
     const plugin = createPlugin();
     await plugin.onload();
 
-    expect(plugin.data.settings.reading.defaultProfile).toBe('default');
-    expect(plugin.data.view.sidebar.open).toBe(false);
+    expect(plugin.data).toEqual(DEFAULT_DATA);
     expect(plugin).toHaveProperty('runtimeLoader', expect.any(PdfRuntimeLoader));
     expect(loadRuntime).not.toHaveBeenCalled();
     expect(createObjectURL).not.toHaveBeenCalled();
@@ -1037,66 +1033,14 @@ describe('AbyssDocumentsPlugin', () => {
     expect(openRecovery).toHaveBeenCalledOnce();
   });
 
-  it('registers one native settings tab', async () => {
-    const app = App.createConfigured__();
-    const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
-    const registerView = vi.spyOn(plugin, 'registerView');
-
-    await plugin.onload();
-
-    const settingTabs = (plugin as unknown as { settingTabs__: unknown[] }).settingTabs__;
-    expect(settingTabs).toHaveLength(1);
-    expect(settingTabs[0]).toBeInstanceOf(AbyssDocumentsSettingTab);
-    const creator = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE)?.[1];
-    if (creator === undefined) throw new Error('Expected the document view creator.');
-    const view = creator(WorkspaceLeaf.create2__(app).asOriginalType3__());
-    if (!(view instanceof AbyssDocumentView)) throw new Error('Expected an Abyss document view.');
-    const refresh = vi.spyOn(view, 'refreshReadingSettings').mockImplementation(() => undefined);
-    vi.spyOn(app.workspace, 'getLeavesOfType').mockReturnValue([
-      { view: {} },
-      { view },
-    ] as unknown as WorkspaceLeaf[]);
-    const onSettingsChanged = (
-      settingTabs[0] as {
-        onSettingsChanged(settings: PluginDataV2['settings']): void | Promise<void>;
-      }
-    ).onSettingsChanged.bind(settingTabs[0]);
-
-    await onSettingsChanged(plugin.data.settings);
-
-    expect(refresh).toHaveBeenCalledOnce();
-    expect(plugin.data).toBe(DEFAULT_DATA);
-  });
-
-  it('reports malformed recognized settings once while retaining valid V1 fields', async () => {
+  it('keeps preferences in the reader and leaves the plugin settings list empty', async () => {
     const plugin = createPlugin();
-    vi.spyOn(plugin, 'loadData').mockResolvedValue({
-      schemaVersion: 1,
-      settings: {
-        reading: { defaultProfile: 'bad', rememberPerDocument: false, custom: null },
-        debugLogging: false,
-      },
-      view: {
-        sidebar: { open: false },
-        selectedTab: 'outline',
-        sidebarWidth: 320,
-        profileByFingerprint: { valid: 'dark', invalid: 'bad' },
-      },
-    });
-    const notice = vi.spyOn(Notice.prototype, 'constructor__');
-    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-
+    const register = vi.spyOn(plugin, 'addSettingTab');
     await plugin.onload();
-
-    expect(plugin.data.view.profileByFingerprint).toEqual({ valid: 'dark' });
-    expect(notice).toHaveBeenCalledOnce();
-    expect(log).toHaveBeenCalledOnce();
-    expect(log.mock.calls[0]?.[0]).toBe('[abyss-documents] Failed to migrate some plugin settings');
-    const details = log.mock.calls[0]?.[1] as { readonly paths?: readonly string[] } | undefined;
-    expect(details?.paths).toContain('settings.reading.defaultProfile');
+    expect(register).not.toHaveBeenCalled();
   });
 
-  it('loads absent data silently with V2 defaults', async () => {
+  it('loads absent data silently with reader defaults', async () => {
     const plugin = createPlugin();
     vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
     const notice = vi.spyOn(Notice.prototype, 'constructor__');
@@ -1141,18 +1085,48 @@ describe('AbyssDocumentsPlugin', () => {
     expect(search(false)).toBe(false);
   });
 
+  it('applies a custom paper choice through the reader and refreshes other leaves', async () => {
+    const entries = capturedMenuItems();
+    const session = documentSession('theme');
+    vi.spyOn(ReaderPreferencesModal.prototype, 'open').mockImplementation(function (
+      this: ReaderPreferencesModal,
+    ) {
+      document.body.append(this.containerEl);
+      this.onOpen();
+    });
+    const reader = await loadedReader(DEFAULT_DATA, session);
+    const refresh = vi.spyOn(reader.view, 'refreshReadingSettings');
+    vi.spyOn(reader.plugin.app.workspace, 'getLeavesOfType').mockReturnValue([
+      { view: reader.view },
+      { view: {} },
+    ] as unknown as ReturnType<typeof reader.plugin.app.workspace.getLeavesOfType>);
+    reader.view.contentEl.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
+    expect(entries.find((item) => item.title === 'Annotation colors…')).toBeUndefined();
+    entries.find((item) => item.title === 'Custom…')?.click();
+    const paper = document.querySelector<HTMLInputElement>(
+      '.abyss-documents-settings [aria-label="Paper"]',
+    );
+    if (paper === null) throw new Error('Missing paper color');
+    paper.value = '#abcdef';
+    document
+      .querySelector<HTMLButtonElement>('.abyss-documents-settings [data-action="save"]')
+      ?.click();
+    await vi.waitFor(() => {
+      expect(reader.plugin.data.profileByFingerprint['theme']).toBe('custom');
+    });
+    expect(reader.plugin.data.custom.background).toBe('#abcdef');
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(session.setReadingColors).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pageColors: reader.plugin.data.custom }),
+    );
+    if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
+  });
+
   it('restores and saves per-document profiles through the loaded plugin data store', async () => {
     const fingerprint = 'stable-fingerprint';
-    const data: PluginDataV2 = {
+    const data: PluginData = {
       ...DEFAULT_DATA,
-      settings: {
-        ...DEFAULT_DATA.settings,
-        reading: { ...DEFAULT_DATA.settings.reading, rememberPerDocument: true },
-      },
-      view: {
-        ...DEFAULT_DATA.view,
-        profileByFingerprint: { [fingerprint]: 'dark' },
-      },
+      profileByFingerprint: { [fingerprint]: 'dark' },
     };
     const session = documentSession(fingerprint);
     const entries = capturedMenuItems();
@@ -1169,61 +1143,32 @@ describe('AbyssDocumentsPlugin', () => {
       expect(reader.saveData).toHaveBeenCalledOnce();
     });
 
-    expect(reader.plugin.data.view.profileByFingerprint).toEqual({ [fingerprint]: 'light' });
+    expect(reader.plugin.data.profileByFingerprint).toEqual({ [fingerprint]: 'light' });
     expect(reader.saveData.mock.calls[0]?.[0]).toMatchObject({
-      view: { profileByFingerprint: { [fingerprint]: 'light' } },
+      profileByFingerprint: { [fingerprint]: 'light' },
     });
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
 
-  it('uses the global profile and does not save when per-document memory is disabled', async () => {
-    const fingerprint = 'stable-fingerprint';
-    const data: PluginDataV2 = {
-      ...DEFAULT_DATA,
-      settings: {
-        ...DEFAULT_DATA.settings,
-        reading: {
-          ...DEFAULT_DATA.settings.reading,
-          defaultProfile: 'sepia',
-          rememberPerDocument: false,
-        },
-      },
-      view: {
-        ...DEFAULT_DATA.view,
-        profileByFingerprint: { [fingerprint]: 'dark' },
-      },
-    };
-    const session = documentSession(fingerprint);
-    const entries = capturedMenuItems();
-    const reader = await loadedReader(data, session);
-
-    expect(session.setReadingColors).toHaveBeenLastCalledWith(resolved(BUILTIN_PROFILES.sepia));
-    const profile = reader.view.contentEl.querySelector<HTMLButtonElement>(
-      '[data-control="overflow"]',
-    );
-    if (profile === null) throw new Error('Expected More options.');
-    profile.click();
-    entries.find((entry) => entry.title === 'Light')?.click();
-    await Promise.resolve();
-
-    expect(reader.saveData).not.toHaveBeenCalled();
-    expect(reader.plugin.data.view.profileByFingerprint).toEqual({ [fingerprint]: 'dark' });
-    if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
+  it('does not import global preferences or previous view data', async () => {
+    const plugin = createPlugin();
+    vi.spyOn(plugin, 'loadData').mockResolvedValue({
+      schemaVersion: 2,
+      settings: { reading: { defaultProfile: 'dark' } },
+      view: { profileByFingerprint: { test: 'dark' } },
+    });
+    const save = vi.spyOn(plugin, 'saveData');
+    await plugin.onload();
+    expect(plugin.data).toEqual(DEFAULT_DATA);
+    expect(save).not.toHaveBeenCalled();
   });
 
   it('restores and saves per-document layouts through the loaded plugin data store', async () => {
     const fingerprint = 'layout-fingerprint';
     const remembered = { pages: 'facing', scrolling: 'page-by-page' } as const;
-    const data: PluginDataV2 = {
+    const data: PluginData = {
       ...DEFAULT_DATA,
-      settings: {
-        ...DEFAULT_DATA.settings,
-        layout: { ...DEFAULT_DATA.settings.layout, rememberPerDocument: true },
-      },
-      view: {
-        ...DEFAULT_DATA.view,
-        layoutByFingerprint: { [fingerprint]: remembered },
-      },
+      layoutByFingerprint: { [fingerprint]: remembered },
     };
     const session = documentSession(fingerprint);
     const entries = capturedMenuItems();
@@ -1240,16 +1185,12 @@ describe('AbyssDocumentsPlugin', () => {
       expect(reader.saveData).toHaveBeenCalledOnce();
     });
 
-    expect(reader.plugin.data.view.layoutByFingerprint[fingerprint]).toEqual({
+    expect(reader.plugin.data.layoutByFingerprint[fingerprint]).toEqual({
       pages: 'single',
       scrolling: 'page-by-page',
     });
     expect(reader.saveData.mock.calls[0]?.[0]).toMatchObject({
-      view: {
-        layoutByFingerprint: {
-          [fingerprint]: { pages: 'single', scrolling: 'page-by-page' },
-        },
-      },
+      layoutByFingerprint: { [fingerprint]: { pages: 'single', scrolling: 'page-by-page' } },
     });
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });

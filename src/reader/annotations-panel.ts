@@ -399,6 +399,7 @@ export class AnnotationsPanel {
     if (this.selectedRowId === null) return;
     if (expectedRowId !== undefined && this.selectedRowId !== expectedRowId) return;
     this.selectedRowId = null;
+    this.list.querySelector('[data-add-comment]')?.remove();
     for (const card of Array.from(
       this.list.querySelectorAll<HTMLElement>('.abyss-annotation-card'),
     ))
@@ -727,6 +728,7 @@ export class AnnotationsPanel {
     this.updateCardButton(button, annotation, index, rowId);
     this.updateCardRow(row, annotation, index, rowId);
     if (button.parentElement !== row) row.prepend(button);
+    this.syncCommentAction(button);
     this.updateCardEditButton(row, annotation, rowId);
     return row;
   }
@@ -790,7 +792,7 @@ export class AnnotationsPanel {
       button.toggleAttribute('data-comment-editable', editable);
       button.replaceChildren(
         this.cardHeader(annotation),
-        ...[this.cardQuote(annotation), this.cardComment(annotation, editable)].filter(
+        ...[this.cardQuote(annotation), this.cardComment(annotation)].filter(
           (element): element is HTMLElement => element !== null,
         ),
       );
@@ -801,7 +803,7 @@ export class AnnotationsPanel {
     const target = event.target;
     if (
       target instanceof ownerWindow(this.root).Element &&
-      target.closest('[data-annotation-comment],[data-add-comment]') !== null
+      target.closest('[data-annotation-comment]') !== null
     ) {
       this.activateCard(button, cardPosition(button));
       return;
@@ -876,13 +878,34 @@ export class AnnotationsPanel {
     return text;
   }
 
-  private cardComment(annotation: DocumentAnnotation, editable: boolean): HTMLElement | null {
+  private syncCommentAction(button: HTMLButtonElement): void {
+    const existing = button.parentElement?.querySelector('[data-add-comment]');
+    if (
+      !button.hasAttribute('aria-current') ||
+      !button.hasAttribute('data-comment-editable') ||
+      button.querySelector('[data-annotation-comment]') !== null
+    ) {
+      existing?.remove();
+      return;
+    }
+    if (existing != null) return;
+    const action = ownerWindow(this.root).createEl('button');
+    action.type = 'button';
+    action.dataset['addComment'] = '';
+    action.textContent = 'Add comment…';
+    action.addEventListener('click', () => {
+      this.activateCard(button, cardPosition(button));
+    });
+    button.after(action);
+  }
+
+  private cardComment(annotation: DocumentAnnotation): HTMLElement | null {
     const comment = nonEmpty(annotation.comment);
-    if (comment === null && !editable) return null;
+    if (comment === null) return null;
     const note = ownerWindow(this.root).createSpan();
     note.className = 'abyss-annotation-card-text abyss-annotation-card-comment';
-    note.dataset[comment === null ? 'addComment' : 'annotationComment'] = '';
-    note.textContent = comment ?? 'Add comment…';
+    note.dataset['annotationComment'] = '';
+    note.textContent = comment;
     return note;
   }
 
@@ -1188,13 +1211,14 @@ export class AnnotationsPanel {
     this.clearResolutionFeedback();
     this.selectedRowId = rowId;
     for (const card of Array.from(
-      this.list.querySelectorAll<HTMLElement>('.abyss-annotation-card'),
+      this.list.querySelectorAll<HTMLButtonElement>('.abyss-annotation-card'),
     )) {
       setAttributeIfChanged(
         card,
         'aria-current',
         card.dataset['annotationRowId'] === rowId ? 'true' : null,
       );
+      this.syncCommentAction(card);
     }
     for (const row of Array.from(
       this.list.querySelectorAll<HTMLElement>('.abyss-annotation-card-row'),

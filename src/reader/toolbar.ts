@@ -1,20 +1,24 @@
 import { isComposing } from '@ui-sdk/core';
-import type { IconName, Menu } from 'obsidian';
+import { setIcon, type IconName, type Menu } from 'obsidian';
 import {
   DEFAULT_READER_LAYOUT,
   type ReaderLayout,
   type ReaderScale,
   type ReadingProfileId,
 } from '../document-core/reading.js';
+import type { AnnotationPaletteEntry, PageColors } from '../settings.js';
 import type { AnnotationToolbar } from './annotation-toolbar.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
+import { shouldRestoreMenuTriggerFocus } from './menu-focus.js';
+import { ownerWindow } from './owner-dom.js';
 import { ALL_READER_FEATURES, type ReaderFeatures } from './reader-features.js';
 import { ReaderMenus } from './reader-menus.js';
-import { PROFILE_OPTIONS } from './reading-profiles.js';
+import { PROFILE_OPTIONS, resolveReadingProfile } from './reading-profiles.js';
 import { RovingButtons } from './roving-buttons.js';
 import { applyInputHints } from './text-editing-guard.js';
 
 export type ReaderToolbarIntent =
+  | { readonly type: 'edit-preferences'; readonly section: 'palette' | 'custom' }
   | { readonly type: 'toggle-sidebar' }
   | { readonly type: 'go-to-page'; readonly pageIndex: number }
   | { readonly type: 'previous-page' }
@@ -55,6 +59,7 @@ export class ReaderToolbar {
   private readonly pageTotal: HTMLElement;
   private readonly previousButton: HTMLButtonElement;
 
+  private preferences?: { custom: PageColors; palette: readonly AnnotationPaletteEntry[] };
   private currentLayout: ReaderLayout = DEFAULT_READER_LAYOUT;
   private currentPageIndex = 0;
   private currentProfile: ReadingProfileId = 'default';
@@ -192,8 +197,30 @@ export class ReaderToolbar {
     this.focus?.refresh();
   }
 
+  restoreOptionsFocus(): void {
+    if (
+      !this.destroyed &&
+      this.overflow.isConnected &&
+      shouldRestoreMenuTriggerFocus(this.overflow)
+    )
+      this.overflow.focus({ preventScroll: true });
+  }
+
+  setPreferences(custom: PageColors, palette: readonly AnnotationPaletteEntry[]): void {
+    this.preferences = { custom, palette };
+    this.updateOverflow(this.available);
+  }
+
+  private canEditPalette(features: ReaderFeatures): boolean {
+    return features.writable && this.preferences !== undefined;
+  }
+
   private updateOverflow(features: ReaderFeatures): void {
-    const persistent = features.layout || features.appearance || features.exportAnnotations;
+    const persistent =
+      features.layout ||
+      features.appearance ||
+      features.exportAnnotations ||
+      this.canEditPalette(features);
     this.overflow.hidden = !(persistent || features.zoom || features.writable);
     if (persistent) delete this.overflow.dataset['overflow'];
     else if (features.zoom && features.writable) this.overflow.dataset['overflow'] = 'both';
@@ -372,10 +399,51 @@ export class ReaderToolbar {
       if (this.available.layout) menu.addSeparator();
       this.addAppearanceChoices(menu);
     }
-    if (this.available.exportAnnotations) {
-      if (this.available.layout || this.available.appearance) menu.addSeparator();
-      this.addExportChoice(menu);
+    this.addDocumentActions(menu);
+  }
+
+  private addDocumentActions(menu: Menu): void {
+    const palette = this.available.writable ? this.preferences?.palette : undefined;
+    if (palette === undefined && !this.available.exportAnnotations) return;
+    if (this.available.layout || this.available.appearance) menu.addSeparator();
+    if (palette !== undefined) {
+      menu.addItem((item) =>
+        item
+          .setTitle(this.paletteTitle(palette))
+          .setSection('abyss-documents-actions')
+          .onClick(() => {
+            this.onIntent({ type: 'edit-preferences', section: 'palette' });
+          }),
+      );
     }
+    if (this.available.exportAnnotations) this.addExportChoice(menu);
+  }
+
+  private paletteTitle(palette: readonly AnnotationPaletteEntry[]): DocumentFragment {
+    const { title, preview } = this.previewTitle('palette', 'Annotation colors…');
+    for (const entry of palette.slice(0, 4)) {
+      preview
+        .createSpan({ cls: 'abyss-option-dot' })
+        .setCssProps({ '--abyss-swatch': entry.color });
+    }
+    return title;
+  }
+
+  private previewTitle(
+    kind: string,
+    label: string,
+  ): { title: DocumentFragment; preview: HTMLElement } {
+    const owner = ownerWindow(this.root);
+    const title = owner.createFragment();
+    const row = owner.createSpan();
+    row.className = 'abyss-documents abyss-option';
+    const preview = row.createSpan({
+      cls: 'abyss-option-preview',
+      attr: { 'aria-hidden': 'true', 'data-preview': kind },
+    });
+    row.createSpan({ text: label });
+    title.append(row);
+    return { title, preview };
   }
 
   private addCompactZoomChoices(menu: Menu): void {
@@ -413,49 +481,52 @@ export class ReaderToolbar {
   }
 
   private addLayoutChoices(menu: Menu): void {
-    menu.addItem((item) =>
-      item.setTitle('Layout').setIsLabel(true).setSection('abyss-documents-layout'),
-    );
-    menu.addItem((item) => {
-      item
-        .setTitle('Single page')
-        .setSection('abyss-documents-layout')
-        .setChecked(this.currentLayout.pages === 'single')
-        .onClick(() => {
-          this.onIntent({
-            type: 'set-layout',
-            layout: { ...this.currentLayout, pages: 'single' },
-          });
-        });
+    const section = 'abyss-documents-layout';
+    const group = (title: string): void => {
+      menu.addItem((item) => item.setTitle(title).setIsLabel(true).setSection(section));
+    };
+    const choice = (title: string, kind: string, layout: ReaderLayout): void => {
+      const sample = this.previewTitle(kind, title);
+      sample.preview.createSpan({ cls: 'abyss-option-page' });
+      if (kind === 'page-by-page')
+        setIcon(sample.preview.createSpan({ cls: 'abyss-turn-icon' }), 'arrow-right');
+      else if (kind !== 'single') sample.preview.createSpan({ cls: 'abyss-option-page' });
+      menu.addItem((item) =>
+        item
+          .setTitle(sample.title)
+          .setSection(section)
+          .setChecked(
+            layout.pages === this.currentLayout.pages &&
+              layout.scrolling === this.currentLayout.scrolling,
+          )
+          .onClick(() => {
+            this.onIntent({ type: 'set-layout', layout });
+          }),
+      );
+    };
+    group('Layout');
+    choice('Single page', 'single', { ...this.currentLayout, pages: 'single' });
+    choice('Two pages', 'facing', { ...this.currentLayout, pages: 'facing' });
+    group('Scrolling');
+    choice('Page by page', 'page-by-page', { ...this.currentLayout, scrolling: 'page-by-page' });
+    choice('Continuous scrolling', 'continuous', {
+      ...this.currentLayout,
+      scrolling: 'continuous',
     });
-    menu.addItem((item) => {
-      item
-        .setTitle('Two pages')
-        .setSection('abyss-documents-layout')
-        .setChecked(this.currentLayout.pages === 'facing')
-        .onClick(() => {
-          this.onIntent({
-            type: 'set-layout',
-            layout: { ...this.currentLayout, pages: 'facing' },
-          });
-        });
-    });
-    menu.addItem((item) => {
-      item
-        .setTitle('Continuous scrolling')
-        .setSection('abyss-documents-layout')
-        .setChecked(this.currentLayout.scrolling === 'continuous')
-        .onClick(() => {
-          this.onIntent({
-            type: 'set-layout',
-            layout: {
-              ...this.currentLayout,
-              scrolling:
-                this.currentLayout.scrolling === 'continuous' ? 'page-by-page' : 'continuous',
-            },
-          });
-        });
-    });
+  }
+
+  private profileTitle(id: ReadingProfileId): DocumentFragment {
+    const label =
+      PROFILE_OPTIONS[id] + (id === 'custom' && this.preferences !== undefined ? '…' : '');
+    const { title, preview } = this.previewTitle('theme', label);
+    const theme = this.root.doc.body.hasClass('theme-dark') ? 'dark' : 'light';
+    const colors = (id === 'custom' ? this.preferences?.custom : undefined) ??
+      resolveReadingProfile(id, theme).pageColors ?? {
+        background: '#ffffff',
+        foreground: '#181818',
+      };
+    preview.setCssProps({ '--abyss-paper': colors.background, '--abyss-ink': colors.foreground });
+    return title;
   }
 
   private addAppearanceChoices(menu: Menu): void {
@@ -465,21 +536,24 @@ export class ReaderToolbar {
     for (const id of Object.keys(PROFILE_OPTIONS) as ReadingProfileId[]) {
       menu.addItem((item) => {
         item
-          .setTitle(PROFILE_OPTIONS[id])
+          .setTitle(this.profileTitle(id))
           .setSection('abyss-documents-appearance')
           .setChecked(id === this.currentProfile)
           .onClick(() => {
-            this.onIntent({ type: 'set-profile', profile: id });
+            if (id === 'custom' && this.preferences !== undefined)
+              this.onIntent({ type: 'edit-preferences', section: 'custom' });
+            else this.onIntent({ type: 'set-profile', profile: id });
           });
       });
     }
   }
 
   private addExportChoice(menu: Menu): void {
+    const { title, preview } = this.previewTitle('export', 'Export annotations…');
+    setIcon(preview, 'download');
     menu.addItem((item) => {
       item
-        .setTitle('Export annotations…')
-        .setIcon('download')
+        .setTitle(title)
         .setSection('abyss-documents-actions')
         .onClick(() => {
           this.onIntent({ type: 'export-annotations' });

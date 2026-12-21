@@ -36,8 +36,7 @@
 .abyss-documents .abyss-reader-sidebar-tab,
 .abyss-documents .abyss-annotation-card-row,
 .abyss-documents .abyss-reader-search-result,
-.abyss-documents .abyss-reader-outline-row-shell,
-.abyss-documents .abyss-documents-settings-header {
+.abyss-documents .abyss-reader-outline-row-shell {
   transition:
     background-color var(--abyss-motion),
     color var(--abyss-motion);

@@ -1226,7 +1226,7 @@ describe('PDF reader foundation', () => {
 
     for (const [choice, pages, scrolling] of [
       ['Two pages', 'facing', 'continuous'],
-      ['Continuous scrolling', 'facing', 'page-by-page'],
+      ['Page by page', 'facing', 'page-by-page'],
       ['Single page', 'single', 'page-by-page'],
       ['Continuous scrolling', 'single', 'continuous'],
     ] as const) {

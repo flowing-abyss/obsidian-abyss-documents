@@ -3,7 +3,7 @@ import { App, TFile as MockTFile } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import { asAnnotationId } from '../document-core/annotations.js';
-import { DEFAULT_SETTINGS } from '../settings.js';
+import { DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE } from '../settings.js';
 import {
   AnnotationTransferService,
   applyAnnotationTransfer,
@@ -130,7 +130,7 @@ describe('annotation transfer and deep links', () => {
     const transfer = buildAnnotationTransfer(
       annotation('12R'),
       file(),
-      DEFAULT_SETTINGS.annotations.markdownTemplate,
+      DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
       {
         fileManager: { generateMarkdownLink: () => generated },
         sourcePath: 'Books/Book.pdf',

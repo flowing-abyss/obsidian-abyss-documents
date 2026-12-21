@@ -30,7 +30,7 @@ export function bindPdfjsSearch(source) {
   }
   replace(
     '    this.#state = state;\n    if (type !== "highlightallchange")',
-    '    if (type === "abyss-hit") this._scrollMatches = false;\n$&',
+    '    if (type === "abyss-hit" || type === "") this._scrollMatches = false;\n$&',
   );
   replace('      case "highlightallchange":\n        return false;', '      case "abyss-hit":\n$&');
   replace(
@@ -61,7 +61,7 @@ $&`,
   );
   replace(
     '      this._scrollMatches = true;',
-    '      this._scrollMatches = this.#state.type !== "abyss-hit";',
+    '      this._scrollMatches = this.#state.type === "again";',
   );
   return source;
 }

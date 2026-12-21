@@ -1584,7 +1584,11 @@ describe('AnnotationsPanel', () => {
       { key: 'a', nativeId: '389R', writable: true, annotation: item },
     ]);
     root.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit')?.click();
-    expect(root.querySelector('[data-add-comment]')?.textContent).toBe('Add comment…');
+    expect(root.querySelector('[data-add-comment]')).toBeNull();
+    root.querySelector<HTMLButtonElement>('.abyss-annotation-card')?.click();
+    expect(root.querySelector('button[data-add-comment]')?.textContent).toBe('Add comment…');
+    panel.clearSelection();
+    expect(root.querySelector('[data-add-comment]')).toBeNull();
     expect([...choices.keys()]).toEqual([
       'Go to annotation',
       'Add comment',

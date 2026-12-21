@@ -312,6 +312,7 @@ function viewerRuntime(findOptions: ViewerRuntimeOptions = {}) {
     readonly documents: Array<PDFDocumentProxy | null> = [];
     readonly selections: Array<{ matchIndex: number; pageIndex: number; query: string }> = [];
     readonly pageMatches: number[][] = [];
+    selected = { pageIdx: -1, matchIdx: -1 };
     private pending: number | null = null;
     private matchIndex = -1;
 
@@ -343,6 +344,7 @@ function viewerRuntime(findOptions: ViewerRuntimeOptions = {}) {
         query,
       };
       this.pending = window.setTimeout(() => {
+        this.selected = { pageIdx: selection.pageIndex, matchIdx: selection.matchIndex };
         this.selections.push(selection);
         this.pageMatches[selection.pageIndex] ??= [0, 3, 10];
         this.options.eventBus.dispatch('updatefindcontrolstate', {
@@ -4275,6 +4277,50 @@ describe('PdfDocumentViewport', () => {
     });
   });
 
+  it('supersedes a deferred annotation jump and ignores a stale find event for the same query', async () => {
+    const { viewport, runtime, documentProxy, host } = await mountedViewport(3);
+    const { eventBus, linkService, findController } = runtime.state;
+    const page = deferred<Awaited<ReturnType<PDFDocumentProxy['getPage']>>>();
+    const getPage = vi.spyOn(documentProxy, 'getPage').mockImplementationOnce(() => page.promise);
+    eventBus?.dispatch('pagesinit', {});
+    const old = viewport.goTo({
+      coordinateSpace: 'page-points-top-left',
+      pageIndex: 0,
+      x: 12,
+      y: 14,
+    });
+    await vi.waitFor(() => {
+      expect(getPage).toHaveBeenCalledOnce();
+    });
+    const invisible = host
+      .querySelector<HTMLElement>('[data-page-number="2"]')
+      ?.createDiv({ cls: 'textLayer' })
+      .createSpan({ cls: 'highlight selected' });
+    if (invisible === undefined) throw new Error('Missing page');
+    invisible.scrollIntoView = vi.fn();
+    const hit = {
+      id: 'latest',
+      pageIndex: 1,
+      matchIndex: 1,
+      preview: 'needle',
+      previewMatches: [],
+    };
+    const select = viewport.selectSearchHit(hit, 'needle');
+    eventBus?.dispatch('updatefindcontrolstate', {
+      source: findController,
+      rawQuery: 'needle',
+      state: 0,
+    });
+    expect(eventBus?.listeners.get('updatefindcontrolstate')).toHaveLength(1);
+    await select;
+    page.resolve({ view: [0, 0, 500, 700] } as Awaited<ReturnType<PDFDocumentProxy['getPage']>>);
+    await old;
+    expect(linkService?.positions).toHaveLength(1);
+    expect(linkService?.page).toBe(2);
+    await viewport.selectSearchHit(hit, 'needle');
+    expect(linkService?.positions).toHaveLength(2);
+  });
+
   it('uses the rendered match without sending any page or coordinate navigation', async () => {
     const { host, viewport, runtime } = await mountedViewport(2);
     const page = host.querySelector<HTMLElement>('[data-page-number="2"]');
@@ -4282,6 +4328,7 @@ describe('PdfDocumentViewport', () => {
     const selected = page.createDiv({ cls: 'textLayer' }).createSpan({ cls: 'highlight selected' });
     const scroll = vi.fn();
     selected.scrollIntoView = scroll;
+    vi.spyOn(selected, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 200, 30, 12));
     await viewport.selectSearchHit(
       { id: 'hit', pageIndex: 1, matchIndex: 1, preview: 'needle', previewMatches: [] },
       'needle',

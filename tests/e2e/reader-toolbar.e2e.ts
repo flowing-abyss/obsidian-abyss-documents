@@ -874,6 +874,8 @@ describe('reader compact toolbar', () => {
       'Layout',
       'Single page',
       'Two pages',
+      'Scrolling',
+      'Page by page',
       'Continuous scrolling',
     ]);
     expect(menuTitles.slice(appearanceStart)).toEqual([
@@ -883,7 +885,8 @@ describe('reader compact toolbar', () => {
       'Light',
       'Sepia',
       'Dark',
-      'Custom',
+      'Custom…',
+      'Annotation colors…',
       'Export annotations…',
     ]);
     const layoutGeometry = await browser.execute(() => {
@@ -900,7 +903,8 @@ describe('reader compact toolbar', () => {
       };
     });
     expect(layoutGeometry.display).not.toBe('grid');
-    expect(layoutGeometry.lefts).toHaveLength(3);
+    expect(layoutGeometry.lefts).toHaveLength(4);
+    expect(layoutGeometry.tops[2]).toBeLessThan(layoutGeometry.tops[3] ?? 0);
     expect(
       Math.max(...layoutGeometry.lefts) - Math.min(...layoutGeometry.lefts),
     ).toBeLessThanOrEqual(2);
@@ -1208,7 +1212,7 @@ describe('reader compact toolbar', () => {
     await browser.keys(['Escape']);
 
     await chooseMenuOption('Two pages');
-    await chooseMenuOption('Continuous scrolling');
+    await chooseMenuOption('Page by page');
     await chooseMenuOption('Continuous scrolling');
     await $('[data-control="overflow"]').click();
     await $(

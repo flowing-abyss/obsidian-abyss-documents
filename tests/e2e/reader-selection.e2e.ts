@@ -2818,6 +2818,7 @@ describe('reader selection-first annotations', () => {
     await $('[data-tab="annotations"]').click();
     const card = '.abyss-annotation-card-row[aria-posinset="1"]';
     const comment = `${card} [data-docked] [aria-label="Comment"]`;
+    await $(`${card} .abyss-annotation-card`).click();
     await $(`${card} [data-add-comment]`).waitForDisplayed();
     await $(`${card} [data-add-comment]`).click();
     await expect($(comment)).toBeFocused();

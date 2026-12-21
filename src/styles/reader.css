@@ -996,20 +996,27 @@
   grid-row: 2;
 }
 
-.abyss-documents .abyss-annotation-card-row[data-editing] .abyss-annotation-card-comment {
+.abyss-documents
+  .abyss-annotation-card-row[data-editing]
+  :is(.abyss-annotation-card-comment, [data-add-comment]) {
   display: none;
 }
 
-.abyss-documents .abyss-annotation-card [data-add-comment] {
+.abyss-documents .abyss-annotation-card-row [data-add-comment] {
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  margin: 0 var(--size-4-1) var(--size-4-1);
+  padding: 0 var(--size-4-1);
+  min-height: var(--abyss-control);
   color: var(--text-muted);
   color: color-mix(in srgb, var(--text-muted) 78%, var(--text-faint));
   font-weight: var(--font-normal);
   font-size: var(--abyss-caption);
 }
 
-.abyss-documents
-  .abyss-annotation-card[data-comment-editable]
-  .abyss-annotation-card-comment:hover {
+.abyss-documents .abyss-annotation-card[data-comment-editable] .abyss-annotation-card-comment:hover,
+.abyss-documents .abyss-annotation-card-row [data-add-comment]:hover {
   color: var(--text-accent);
   cursor: text;
 }
@@ -1022,6 +1029,7 @@
   align-items: stretch;
   gap: 2px;
   padding: var(--size-2-2) var(--size-4-1);
+  padding-inline-start: var(--size-4-2);
   border: 0;
   border-radius: var(--abyss-control-radius);
   background: transparent;

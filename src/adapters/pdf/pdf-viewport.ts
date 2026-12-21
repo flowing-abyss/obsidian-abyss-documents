@@ -50,7 +50,7 @@ import type { PdfTextSearch } from './pdf-text-search.js';
 const TEXT_LAYER_MODE_ENABLE = 1;
 const ANNOTATION_MODE_ENABLE_FORMS = 2;
 const MAX_CANVAS_PIXELS = 16_777_216;
-const FIND_SELECTION_TIMEOUT_MS = 2_000;
+const FIND_SELECTION_TIMEOUT_MS = 15_000;
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 25;
 const SCALE_DELTA = 1.1;
@@ -608,6 +608,8 @@ export class PdfDocumentViewport implements DocumentViewport {
     const eventBus = this.requireMounted(this.eventBus);
     const findController = this.requireMounted(this.findController);
     this.selectionAbort?.abort();
+    this.navigationRequestRevision += 1;
+    this.pendingLocation = null;
     const abortController = new AbortController();
     this.selectionAbort = abortController;
     try {
@@ -630,13 +632,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     hit: SearchHit,
     signal: AbortSignal,
   ): Promise<void> {
-    const selected = this.pageElement(hit.pageIndex + 1)?.querySelector<HTMLElement>(
-      '.textLayer .highlight.selected',
-    );
-    if (typeof selected?.scrollIntoView === 'function') {
-      selected.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-      return;
-    }
+    if (this.scrollToRenderedMatch(hit)) return;
     const offsets = findController.pageMatches?.[hit.pageIndex] as readonly number[] | undefined;
     const offset = offsets?.[hit.matchIndex];
     if (offset === undefined) throw new Error('The PDF match has no text position.');
@@ -645,6 +641,23 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.requireMounted(this.linkService).goToXY(hit.pageIndex + 1, point.x, point.y, {
       center: 'both',
     });
+  }
+
+  private scrollToRenderedMatch(hit: SearchHit): boolean {
+    const selected = this.pageElement(hit.pageIndex + 1)?.querySelector<HTMLElement>(
+      '.textLayer .highlight.selected',
+    );
+    const bounds = selected?.getBoundingClientRect();
+    if (
+      typeof selected?.scrollIntoView === 'function' &&
+      bounds !== undefined &&
+      bounds.width > 0 &&
+      bounds.height > 0
+    ) {
+      selected.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+      return true;
+    }
+    return false;
   }
 
   onEvent(listener: (event: ViewportEvent) => void): () => void {
@@ -2031,9 +2044,14 @@ export class PdfDocumentViewport implements DocumentViewport {
         if (
           state === this.pdfjsViewer.FindState.FOUND ||
           state === this.pdfjsViewer.FindState.WRAPPED
-        )
-          finish();
-        else if (state === this.pdfjsViewer.FindState.NOT_FOUND)
+        ) {
+          const current = findController.selected;
+          if (
+            current?.pageIdx === request.hit.pageIndex &&
+            current.matchIdx === request.hit.matchIndex
+          )
+            finish();
+        } else if (state === this.pdfjsViewer.FindState.NOT_FOUND)
           finish(new Error(`PDF search could not find “${request.query}”.`));
       };
       const timeout = owner.setTimeout(() => {

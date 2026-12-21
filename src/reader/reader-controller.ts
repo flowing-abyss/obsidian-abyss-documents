@@ -23,6 +23,8 @@ import type {
 import { DocumentCancelledError, DocumentOpenError } from '../document-core/errors.js';
 import {
   DEFAULT_READER_LAYOUT,
+  isReaderLayout,
+  isReadingProfileId,
   type ReaderLayout,
   type ReaderScale,
   type ReadingProfileId,
@@ -47,7 +49,7 @@ import {
   readerPerformanceSnapshot,
   recordSuccessfulAnnotationSave,
 } from '../reader-performance.js';
-import { DEFAULT_SETTINGS, type PluginSettings } from '../settings.js';
+import { DEFAULT_PALETTE, type AnnotationPaletteEntry } from '../settings.js';
 import type {
   AnnotationEditorCreation,
   AnnotationEditorUpdate,
@@ -79,7 +81,11 @@ import {
   type ReaderFeatures,
 } from './reader-features.js';
 import { ReaderShell, type ReaderShellIntent } from './reader-shell.js';
-import { ReadingProfileService, type ObsidianTheme } from './reading-profiles.js';
+import {
+  DEFAULT_CUSTOM_PROFILE,
+  ReadingProfileService,
+  type ObsidianTheme,
+} from './reading-profiles.js';
 import type { SaveConflictAction } from './save-conflict-modal.js';
 import { SaveFailureNoticeBoundary } from './save-failure-boundary.js';
 import type { ReaderSidebarCallbacks, ReaderSidebarTab } from './sidebar.js';
@@ -91,9 +97,8 @@ export type ShellFactory = (
 ) => ReaderShell;
 
 export interface ReaderProfileState {
-  readonly annotations?: PluginSettings['annotations'];
-  readonly reading: PluginSettings['reading'];
-  readonly layout: PluginSettings['layout'];
+  readonly annotations?: { readonly palette: readonly AnnotationPaletteEntry[] };
+  readonly reading: { readonly custom: typeof DEFAULT_CUSTOM_PROFILE };
   readonly profileByFingerprint: Readonly<Record<string, ReadingProfileId>>;
   readonly layoutByFingerprint: Readonly<Record<string, ReaderLayout>>;
   updateLayoutForFingerprint(fingerprint: string, layout: ReaderLayout): void | Promise<void>;
@@ -150,20 +155,15 @@ function emptyAnnotationLoadTestSnapshot(): MutableAnnotationLoadTestSnapshot {
 }
 
 const DEFAULT_PROFILE_STATE: ReaderProfileState = {
-  reading: DEFAULT_SETTINGS.reading,
-  layout: DEFAULT_SETTINGS.layout,
+  reading: { custom: DEFAULT_CUSTOM_PROFILE },
   profileByFingerprint: {},
   layoutByFingerprint: {},
   updateLayoutForFingerprint: () => undefined,
   updateProfileForFingerprint: () => undefined,
 };
 
-interface LayoutPolicySnapshot {
-  readonly default: ReaderLayout;
-  readonly rememberPerDocument: boolean;
-}
-
 interface ReaderControllerServices {
+  readonly editPreferences?: (section: 'palette' | 'custom') => Promise<boolean>;
   readonly annotationCache?: AnnotationCache;
   readonly profileService?: ReadingProfileService;
   readonly saveCoordinator?: Pick<DocumentSaveCoordinator, 'save'> &
@@ -323,7 +323,6 @@ export class ReaderController {
   private navigationRequestRevision = 0;
   private currentProfile: ReadingProfileId = 'default';
   private currentLayout: ReaderLayout = DEFAULT_READER_LAYOUT;
-  private layoutPolicy = captureLayoutPolicy(DEFAULT_PROFILE_STATE.layout);
   private outlineLoadedFor: DocumentSession | null = null;
   private outlineLoadingFor: DocumentSession | null = null;
   private currentSearchQuery = '';
@@ -370,7 +369,7 @@ export class ReaderController {
   private selectedAnnotationNativeId: string | null = null;
   private currentAnnotationTool: AnnotationTool = 'select';
   private annotationToolColors = annotationToolColorDefaults(
-    DEFAULT_SETTINGS.annotations.palette[0]?.color ?? '#ffd400',
+    DEFAULT_PALETTE[0]?.color ?? '#ffd400',
   );
   private readonly saveFailureOwner = {};
   private currentFile: TFile | null = null;
@@ -455,12 +454,10 @@ export class ReaderController {
     const shell = this.shell;
     const session = this.session;
     if (viewport === null || shell === null || session === null) return;
-    this.annotationInteractionController?.invalidate('layout');
-    this.profileService.setCustom(this.profileState.reading.custom);
     try {
-      if (shell.features.appearance) this.applyReadingColors(viewport, shell);
-      if (shell.features.layout)
-        this.refreshLayout(viewport, shell, session.descriptor.fingerprint);
+      if (shell.features.appearance && this.currentProfile === 'custom')
+        this.applyReadingColors(viewport, shell);
+      this.configurePreferences(shell);
       shell.toolbar.setProfile(this.currentProfile);
       if (shell.features.annotationTools) this.refreshAnnotationToolbar(session, viewport, shell);
       shell.sidebar?.updateColorLabels(annotationColorLabels(this.annotationPalette()));
@@ -670,6 +667,7 @@ export class ReaderController {
       this.services.annotationExporter !== undefined,
     );
     shell.configureSurface(features, viewport.annotationTargets);
+    this.configurePreferences(shell);
     this.configureReading(session, viewport, shell, features);
     const unsubscribeViewport = viewport.onEvent((event) => {
       this.handleViewportEvent(viewport, shell, event);
@@ -693,6 +691,11 @@ export class ReaderController {
     return unsubscribeViewport;
   }
 
+  private configurePreferences(shell: ReaderShell): void {
+    if (this.services.editPreferences !== undefined)
+      shell.toolbar.setPreferences(this.profileState.reading.custom, this.annotationPalette());
+  }
+
   private configureReading(
     session: DocumentSession,
     viewport: DocumentViewport,
@@ -705,7 +708,6 @@ export class ReaderController {
     this.currentLayout = features.layout
       ? this.initialLayout(session.descriptor.fingerprint)
       : DEFAULT_READER_LAYOUT;
-    this.layoutPolicy = captureLayoutPolicy(this.profileState.layout);
     if (features.appearance) this.applyReadingColors(viewport, shell);
     if (features.layout) viewport.setLayout?.(this.currentLayout);
     shell.toolbar.setPageCount(viewport.pageCount);
@@ -1071,15 +1073,6 @@ export class ReaderController {
       throw new SaveDiscardedError(cause);
     }
     throw cause;
-  }
-
-  private refreshLayout(viewport: DocumentViewport, shell: ReaderShell, fingerprint: string): void {
-    const layout = this.layoutPolicyChanged()
-      ? this.initialLayout(fingerprint)
-      : { ...this.currentLayout };
-    viewport.setLayout?.(layout);
-    this.currentLayout = layout;
-    shell.setLayout(layout);
   }
 
   private applyReadingColors(viewport: DocumentViewport, shell: ReaderShell): void {
@@ -1731,6 +1724,10 @@ export class ReaderController {
       if (features.writable) this.handleAnnotationToolbarIntent(intent);
       return;
     }
+    if (intent.type === 'edit-preferences') {
+      this.editPreferences(intent.section, features);
+      return;
+    }
     const allowed = {
       'toggle-sidebar': true,
       'open-sidebar': true,
@@ -1749,7 +1746,7 @@ export class ReaderController {
   private handleReaderToolbarIntent(
     intent: Exclude<
       ReaderShellIntent,
-      AnnotationToolbarIntent | { readonly type: 'export-annotations' }
+      AnnotationToolbarIntent | { readonly type: 'export-annotations' | 'edit-preferences' }
     >,
   ): void {
     switch (intent.type) {
@@ -1781,6 +1778,23 @@ export class ReaderController {
         this.setProfile(intent.profile);
         return;
     }
+  }
+
+  private editPreferences(section: 'custom' | 'palette', features: ReaderFeatures): void {
+    if (!(section === 'custom' ? features.appearance : features.writable)) return;
+    const session = this.session;
+    this.services
+      .editPreferences?.(section)
+      .then((saved) => {
+        if (this.session !== session) return;
+        this.shell?.toolbar.restoreOptionsFocus();
+        if (saved && section === 'custom' && this.currentProfile !== 'custom')
+          this.setProfile('custom');
+      })
+      .catch((cause: unknown) => {
+        new Notice('Could not open reader preferences.');
+        console.error('[abyss-documents] Failed to open reader preferences', { section, cause });
+      });
   }
 
   private exportAnnotations(): void {
@@ -1886,15 +1900,30 @@ export class ReaderController {
     );
   }
 
-  private annotationPalette(): PluginSettings['annotations']['palette'] {
+  private annotationPalette(): readonly AnnotationPaletteEntry[] {
     const seen = new Set<string>();
-    const palette = this.profileState.annotations?.palette ?? DEFAULT_SETTINGS.annotations.palette;
+    const palette = this.profileState.annotations?.palette ?? DEFAULT_PALETTE;
     return palette.filter(({ color }) => {
       const key = color.toLowerCase();
       if (seen.has(key)) return false;
       seen.add(key);
       return true;
     });
+  }
+
+  private reconcileToolColors(palette: readonly AnnotationPaletteEntry[]): void {
+    const fallbackColor = palette[0]?.color ?? '#ffd400';
+    for (const tool of writableAnnotationTools()) {
+      // Changing defaults must not recolor a native ink stroke or text editor.
+      if (tool === this.currentAnnotationTool && tool !== 'highlight') continue;
+      if (
+        !palette.some(
+          ({ color }) =>
+            color.toLocaleLowerCase() === this.annotationToolColors[tool].toLocaleLowerCase(),
+        )
+      )
+        this.annotationToolColors[tool] = fallbackColor;
+    }
   }
 
   private refreshAnnotationToolbar(
@@ -1904,16 +1933,7 @@ export class ReaderController {
   ): void {
     const editor = annotationEditorOf(viewport);
     const palette = this.annotationPalette();
-    const fallbackColor = palette[0]?.color ?? '#ffd400';
-    for (const tool of writableAnnotationTools()) {
-      if (
-        !palette.some(
-          ({ color }) =>
-            color.toLocaleLowerCase() === this.annotationToolColors[tool].toLocaleLowerCase(),
-        )
-      )
-        this.annotationToolColors[tool] = fallbackColor;
-    }
+    this.reconcileToolColors(palette);
     const toolbar = shell.configureAnnotationToolbar(
       palette,
       annotationReadOnlyReason(session, editor),
@@ -2157,8 +2177,8 @@ export class ReaderController {
         this.selectedAnnotationNativeId = activation.nativeId;
         const interactionController = this.annotationInteractionController;
         const selected = interactionController?.selectAnnotation(activation.nativeId) ?? false;
-        this.navigateToAnnotation(
-          activation,
+        this.navigateToLocation(
+          activation.location,
           selected ? {} : { annotationSelectionRetry: { nativeId: activation.nativeId } },
         );
       },
@@ -2444,16 +2464,24 @@ export class ReaderController {
   private navigateSearchResult(hit: SearchHit): void {
     const viewport = this.viewport;
     if (viewport === null) return;
+    this.beginNavigation();
+    this.pendingNavigationPageIndex = null;
+    this.navigationPageIndex = this.currentPageIndex;
     this.selectSearchResult(viewport, hit).catch((cause: unknown) => {
       console.error('[abyss-documents] Failed to contain PDF search selection', { cause });
     });
   }
 
   private async selectSearchResult(viewport: DocumentViewport, hit: SearchHit): Promise<void> {
+    const revision = this.navigationRequestRevision;
     try {
       await viewport.selectSearchHit?.(hit, this.currentSearchQuery);
     } catch (cause) {
-      if (this.viewport !== viewport || (cause instanceof Error && cause.name === 'AbortError'))
+      if (
+        this.viewport !== viewport ||
+        revision !== this.navigationRequestRevision ||
+        isAbortFailure(cause)
+      )
         return;
       new Notice(`Could not select search result. ${this.reason(cause)}`);
       console.error('[abyss-documents] Failed to select PDF search result', {
@@ -2589,11 +2617,7 @@ export class ReaderController {
     const rect = annotationInteractionOf(this.viewport)?.resolveAnnotationAnchor?.(
       activation.nativeId,
     );
-    if (
-      this.pendingNavigationPageIndex === null &&
-      options.annotationSelectionRetry === undefined &&
-      isFullyVisible(rect, host)
-    ) {
+    if (this.pendingNavigationPageIndex === null && isFullyVisible(rect, host)) {
       this.cancelPendingAnnotationSelectionRetry();
       options.onArrive?.();
       return;
@@ -2601,13 +2625,19 @@ export class ReaderController {
     this.navigateToLocation(activation.location, options);
   }
 
-  private navigateToLocation(location: DocumentLocation, options: NavigationOptions = {}): void {
-    const { annotationSelectionRetry, onArrive, onFailure } = options;
+  private beginNavigation(options: NavigationOptions = {}): number {
+    const revision = ++this.navigationRequestRevision;
     this.cancelPendingAnnotationSelectionRetry();
     if (options.retainAnnotationActivation !== true) {
       this.cancelAnnotationActivation();
       this.annotationInteractionController?.invalidate('navigation');
     }
+    return revision;
+  }
+
+  private navigateToLocation(location: DocumentLocation, options: NavigationOptions = {}): void {
+    const { annotationSelectionRetry, onArrive, onFailure } = options;
+    const revision = this.beginNavigation(options);
     const viewport = this.viewport;
     const shell = this.shell;
     if (viewport === null || shell === null || viewport.pageCount === 0) {
@@ -2618,7 +2648,6 @@ export class ReaderController {
     const destination: DocumentLocation = { ...location, pageIndex: target };
     this.navigationPageIndex = target;
     this.pendingNavigationPageIndex = target === this.currentPageIndex ? null : target;
-    const revision = ++this.navigationRequestRevision;
     if (annotationSelectionRetry !== undefined) {
       this.startPendingAnnotationSelectionRetry(
         viewport,
@@ -2772,7 +2801,7 @@ export class ReaderController {
     }
 
     const fingerprint = session.descriptor.fingerprint;
-    if (!this.profileState.layout.rememberPerDocument || fingerprint.length === 0) return;
+    if (fingerprint.length === 0) return;
     try {
       void Promise.resolve(this.profileState.updateLayoutForFingerprint(fingerprint, layout)).catch(
         (cause: unknown) => {
@@ -2805,7 +2834,7 @@ export class ReaderController {
     }
 
     const fingerprint = session.descriptor.fingerprint;
-    if (!this.profileState.reading.rememberPerDocument || fingerprint.length === 0) return;
+    if (fingerprint.length === 0) return;
     try {
       void Promise.resolve(
         this.profileState.updateProfileForFingerprint(fingerprint, profile),
@@ -3057,31 +3086,13 @@ export class ReaderController {
   }
 
   private initialProfile(fingerprint: string): ReadingProfileId {
-    const saved = this.profileState.reading.rememberPerDocument
-      ? this.profileState.profileByFingerprint[fingerprint]
-      : undefined;
-    if (isReadingProfileId(saved)) return saved;
-    const fallback = this.profileState.reading.defaultProfile;
-    return isReadingProfileId(fallback) ? fallback : 'default';
+    const saved = this.profileState.profileByFingerprint[fingerprint];
+    return isReadingProfileId(saved) ? saved : 'default';
   }
 
   private initialLayout(fingerprint: string): ReaderLayout {
-    const saved = this.profileState.layout.rememberPerDocument
-      ? this.profileState.layoutByFingerprint[fingerprint]
-      : undefined;
-    if (isReaderLayout(saved)) return { ...saved };
-    const fallback = this.profileState.layout.default;
-    return isReaderLayout(fallback) ? { ...fallback } : { ...DEFAULT_READER_LAYOUT };
-  }
-
-  private layoutPolicyChanged(): boolean {
-    const next = captureLayoutPolicy(this.profileState.layout);
-    const changed =
-      next.rememberPerDocument !== this.layoutPolicy.rememberPerDocument ||
-      next.default.pages !== this.layoutPolicy.default.pages ||
-      next.default.scrolling !== this.layoutPolicy.default.scrolling;
-    this.layoutPolicy = next;
-    return changed;
+    const saved = this.profileState.layoutByFingerprint[fingerprint];
+    return { ...(isReaderLayout(saved) ? saved : DEFAULT_READER_LAYOUT) };
   }
 
   private layoutPersistenceFailure(
@@ -3217,33 +3228,6 @@ function isContextViewportEvent(event: ViewportEvent): event is ContextViewportE
   );
 }
 
-function isReadingProfileId(value: unknown): value is ReadingProfileId {
-  return (
-    value === 'default' ||
-    value === 'follow-obsidian' ||
-    value === 'light' ||
-    value === 'sepia' ||
-    value === 'dark' ||
-    value === 'custom'
-  );
-}
-
-function isReaderLayout(value: unknown): value is ReaderLayout {
-  if (typeof value !== 'object' || value === null) return false;
-  const layout = value as Partial<ReaderLayout>;
-  return (
-    (layout.pages === 'single' || layout.pages === 'facing') &&
-    (layout.scrolling === 'continuous' || layout.scrolling === 'page-by-page')
-  );
-}
-
-function captureLayoutPolicy(layout: PluginSettings['layout']): LayoutPolicySnapshot {
-  return {
-    default: { ...layout.default },
-    rememberPerDocument: layout.rememberPerDocument,
-  };
-}
-
 function annotationEditorOf(viewport: DocumentViewport | null): AnnotationEditor | null {
   return viewport?.annotationEditor ?? null;
 }
@@ -3375,7 +3359,7 @@ function writableAnnotationTools(): readonly WritableAnnotationTool[] {
 }
 
 function annotationColorLabels(
-  palette: PluginSettings['annotations']['palette'],
+  palette: readonly AnnotationPaletteEntry[],
 ): Pick<ReaderSidebarCallbacks, 'annotationColorMeanings' | 'annotationColorNames'> {
   return {
     annotationColorMeanings: Object.fromEntries(

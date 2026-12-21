@@ -161,7 +161,7 @@ function joinsBrokenWord(previous: string, next: string): boolean {
 }
 
 function suppressesLineEnding(previous: string): boolean {
-  return /^(?:\p{Ideographic}|[\u3040-\u30ff]|\p{M})$/u.test(previous);
+  return /^(?:\p{Ideographic}|[\u3040-\u30ff])$/u.test(previous);
 }
 
 function normalizeText(text: string): string {
@@ -443,7 +443,7 @@ export class PdfTextSearch {
     const cached = this.extractedText.get(pageIndex);
     if (cached !== undefined) return cached;
     const page = await this.pdf.getPage(pageIndex + 1);
-    const content: PdfTextContent = await page.getTextContent();
+    const content: PdfTextContent = await page.getTextContent({ disableNormalization: true });
     const text = textFromContent(content);
     if (!this.disposed) this.extractedText.set(pageIndex, text);
     return text;

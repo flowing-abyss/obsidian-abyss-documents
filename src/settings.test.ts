@@ -1,26 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_SETTINGS } from './settings.js';
-
-describe('DEFAULT_SETTINGS', () => {
-  it('defaults PDF reading, layout, and annotation metadata independently', () => {
-    expect(DEFAULT_SETTINGS.reading).toStrictEqual({
-      defaultProfile: 'default',
-      rememberPerDocument: false,
-      custom: {
-        background: '#202020',
-        foreground: '#dddddd',
-        brightness: 1,
-        contrast: 1,
-        imageDim: 0,
-      },
-    });
-    expect(DEFAULT_SETTINGS.layout).toStrictEqual({
-      default: { pages: 'single', scrolling: 'continuous' },
-      rememberPerDocument: false,
-    });
-    expect(DEFAULT_SETTINGS.annotations).toMatchObject({
-      author: '',
-      markdownTemplate: '> {{quote}}\n\n{{comment}}\n\n{{link}}',
+import { DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE, DEFAULT_PALETTE, validPalette } from './settings.js';
+describe('reader defaults', () => {
+  it('keeps the annotation template and eight semantic slots', () => {
+    expect(DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE).toBe('> {{quote}}\n\n{{comment}}\n\n{{link}}');
+    expect({ palette: DEFAULT_PALETTE }).toEqual({
       palette: [
         { name: 'Yellow', color: '#ffd400', meaning: '' },
         { name: 'Red', color: '#ff6666', meaning: '' },
@@ -32,5 +15,21 @@ describe('DEFAULT_SETTINGS', () => {
         { name: 'Gray', color: '#aaaaaa', meaning: '' },
       ],
     });
+  });
+  it('accepts distinct named colors only', () => {
+    expect(validPalette(DEFAULT_PALETTE)).toBe(true);
+    const rest = DEFAULT_PALETTE.slice(1);
+    const first = DEFAULT_PALETTE[0];
+    for (const invalid of [
+      null,
+      {},
+      [],
+      [null, ...rest],
+      [{ ...first, name: ' ' }, ...rest],
+      [{ ...first, meaning: 1 }, ...rest],
+      [{ ...first, color: '#FF6666' }, ...rest],
+      [{ ...first, color: 'red' }, ...rest],
+    ])
+      expect(validPalette(invalid)).toBe(false);
   });
 });

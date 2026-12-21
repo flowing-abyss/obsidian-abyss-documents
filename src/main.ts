@@ -14,7 +14,7 @@ import { AnnotationCache } from './annotation-cache.js';
 import { AnnotationExportFlow } from './annotation-export.js';
 import { DocumentAdapterRegistry } from './document-core/document-adapter.js';
 import { DocumentSaveCoordinator } from './document-core/save-coordinator.js';
-import { PluginDataStore, type MigrationDiagnostic, type PluginDataV2 } from './plugin-data.js';
+import { PluginDataStore, type PluginData } from './plugin-data.js';
 import {
   beginPluginActivation,
   endPluginActivation,
@@ -29,11 +29,13 @@ import {
 import { LinkSuggestionService } from './reader/link-suggestions.js';
 import { ownerWindow, type ReaderOwnerWindow } from './reader/owner-dom.js';
 import { ReaderController, type ReaderProfileState } from './reader/reader-controller.js';
+import { ReaderPreferencesModal } from './reader/reader-preferences.js';
 import { ReaderShell } from './reader/reader-shell.js';
+import { DEFAULT_CUSTOM_PROFILE } from './reader/reading-profiles.js';
 import { SaveConflictModal } from './reader/save-conflict-modal.js';
 import { SaveFailureNoticeBoundary } from './reader/save-failure-boundary.js';
 import { SaveRecoveryModal } from './reader/save-recovery-modal.js';
-import { AbyssDocumentsSettingTab } from './settings-tab.js';
+import { DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE } from './settings.js';
 
 export const PLUGIN_ID = 'abyss-documents';
 
@@ -288,7 +290,7 @@ function corePdfPath(leaf: WorkspaceLeaf): string | undefined {
 }
 
 export default class AbyssDocumentsPlugin extends Plugin {
-  data!: PluginDataV2;
+  data!: PluginData;
   protected readonly runtimeLoader = new PdfRuntimeLoader();
   protected saveBoundary!: PdfWriteBoundary;
   protected saveCoordinator!: DocumentSaveCoordinator;
@@ -307,7 +309,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
     this.register(installPdfEditorDocumentMetrics(this.app.workspace.containerEl.ownerDocument));
     const store = new PluginDataStore(this);
     this.data = await store.load();
-    this.reportMigrationDiagnostics(store.migrationResult.diagnostics);
     const linkSuggestions = new LinkSuggestionService(
       this.app.vault,
       this.app.metadataCache,
@@ -327,14 +328,15 @@ export default class AbyssDocumentsPlugin extends Plugin {
     );
     const annotationCache = new AnnotationCache(this.app.vault.adapter, this.app.vault.configDir);
     this.registerAnnotationCacheInvalidation(annotationCache);
-    const annotationTransfer = this.createAnnotationIntegration(store);
+    const annotationTransfer = this.createAnnotationIntegration();
     const annotationExporter = new AnnotationExportFlow({
       app: this.app,
       vault: this.app.vault,
       fileManager: this.app.fileManager,
-      template: () => store.snapshot.settings.annotations.markdownTemplate,
+      template: () => DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
     });
     const profileState = this.createReaderState(store);
+    const editPreferences = this.preferenceEditor(store);
     const saveFailureBoundary = new SaveFailureNoticeBoundary();
     const services = {
       createController: () =>
@@ -343,13 +345,13 @@ export default class AbyssDocumentsPlugin extends Plugin {
           (host, onIntent, shellContext) =>
             new ReaderShell(host, onIntent, {
               annotationSuggestions: linkSuggestions,
-              sidebarWidth: store.snapshot.view.sidebarWidth,
               sourcePath: shellContext.sourcePath,
             }),
           profileState,
           {
             annotationCache,
             annotationExporter,
+            editPreferences,
             annotationTransfer,
             saveFailureBoundary,
             saveCoordinator: this.saveCoordinator,
@@ -368,14 +370,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
           },
         ),
     };
-    this.addSettingTab(
-      new AbyssDocumentsSettingTab(this.app, this, store, () => {
-        this.data = store.snapshot;
-        for (const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_VIEW_TYPE)) {
-          if (leaf.view instanceof AbyssDocumentView) leaf.view.refreshReadingSettings();
-        }
-      }),
-    );
     this.registerView(DOCUMENT_VIEW_TYPE, (leaf) => new AbyssDocumentView(leaf, services));
     // Obsidian's built-in PDF view already owns the `pdf` extension and rejects
     // a second extension registration. The public workspace handoff below runs
@@ -420,12 +414,12 @@ export default class AbyssDocumentsPlugin extends Plugin {
     }
   }
 
-  private createAnnotationIntegration(store: PluginDataStore): AnnotationTransferService {
+  private createAnnotationIntegration(): AnnotationTransferService {
     return new AnnotationTransferService({
       fileManager: this.app.fileManager,
       workspace: this.app.workspace,
       clipboard: { writeText: async (value) => navigator.clipboard.writeText(value) },
-      template: () => store.snapshot.settings.annotations.markdownTemplate,
+      template: () => DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
       onFailure: (failure) => {
         const verb = failure.action === 'copy' ? 'copy' : 'insert';
         new Notice(`Could not ${verb} annotation ${failure.annotation} from ${failure.file}.`);
@@ -473,60 +467,62 @@ export default class AbyssDocumentsPlugin extends Plugin {
     this.registerEvent(this.app.metadataCache.on('resolved', invalidate));
   }
 
+  private preferenceEditor(store: PluginDataStore) {
+    let current: ReaderPreferencesModal | null = null;
+    this.register(() => current?.close());
+    return async (section: 'palette' | 'custom'): Promise<boolean> => {
+      current?.close();
+      const modal = new ReaderPreferencesModal(
+        this.app,
+        section,
+        store.snapshot,
+        async (change) => {
+          await store.update((data) => ({ ...data, ...change }));
+          this.data = store.snapshot;
+          for (const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_VIEW_TYPE)) {
+            if (leaf.view instanceof AbyssDocumentView) leaf.view.refreshReadingSettings();
+          }
+        },
+      );
+      current = modal;
+      try {
+        modal.open();
+        return await modal.waitForChoice();
+      } finally {
+        if (current === modal) current = null;
+      }
+    };
+  }
+
   private createReaderState(store: PluginDataStore): ReaderProfileState {
     return {
       get reading() {
-        return store.snapshot.settings.reading;
-      },
-      get layout() {
-        return store.snapshot.settings.layout;
+        return { custom: { ...DEFAULT_CUSTOM_PROFILE, ...store.snapshot.custom } };
       },
       get annotations() {
-        return store.snapshot.settings.annotations;
+        return { palette: store.snapshot.palette };
       },
       get profileByFingerprint() {
-        return store.snapshot.view.profileByFingerprint;
+        return store.snapshot.profileByFingerprint;
       },
       get layoutByFingerprint() {
-        return store.snapshot.view.layoutByFingerprint;
+        return store.snapshot.layoutByFingerprint;
       },
       updateLayoutForFingerprint: async (fingerprint, layout) => {
         await store.update((data) => ({
           ...data,
-          view: {
-            ...data.view,
-            layoutByFingerprint: {
-              ...data.view.layoutByFingerprint,
-              [fingerprint]: layout,
-            },
-          },
+          layoutByFingerprint: { ...data.layoutByFingerprint, [fingerprint]: layout },
         }));
         this.data = store.snapshot;
       },
       updateProfileForFingerprint: async (fingerprint, profile) => {
         await store.update((data) => ({
           ...data,
-          view: {
-            ...data.view,
-            profileByFingerprint: {
-              ...data.view.profileByFingerprint,
-              [fingerprint]: profile,
-            },
-          },
+          profileByFingerprint: { ...data.profileByFingerprint, [fingerprint]: profile },
         }));
         this.data = store.snapshot;
       },
     };
-  }
-
-  private reportMigrationDiagnostics(diagnostics: readonly MigrationDiagnostic[]): void {
-    if (diagnostics.length === 0) return;
-    const paths = diagnostics.map(({ path }) => path);
-    console.error('[abyss-documents] Failed to migrate some plugin settings', {
-      paths,
-      diagnostics,
-    });
-    new Notice('Some abyss documents settings were reset to their defaults.');
   }
 
   override onunload(): void {}

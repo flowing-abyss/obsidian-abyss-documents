@@ -10,7 +10,7 @@ describe('bindPdfjsViewerSource', () => {
     );
     const bound = bindPdfjsSearch(source);
     expect(bound).toContain('case "abyss-hit":');
-    expect(bound).toContain('this._scrollMatches = this.#state.type !== "abyss-hit"');
+    expect(bound).toContain('this._scrollMatches = this.#state.type === "again"');
     expect(bound).toContain('this._offset.matchIdx = matchIndex');
     expect(() => bindPdfjsSearch(source.replace('  #matchesReady(matches) {', ''))).toThrow(
       /find binding/u,

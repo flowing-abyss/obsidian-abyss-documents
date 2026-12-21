@@ -11,6 +11,7 @@ interface CapturedMenuItem {
   icon: string | null;
   section: string | null;
   title: string;
+  preview?: Element | null;
 }
 
 function captureMenuItems(): CapturedMenuItem[] {
@@ -52,8 +53,9 @@ function captureMenuItems(): CapturedMenuItem[] {
         entry.section = section;
         return item;
       },
-      setTitle(title: string) {
-        entry.title = title;
+      setTitle(title: string | DocumentFragment) {
+        if (typeof title !== 'string') entry.preview = title.querySelector('[data-preview]');
+        entry.title = typeof title === 'string' ? title : title.textContent;
         return item;
       },
     };
@@ -636,6 +638,7 @@ describe('ReaderToolbar', () => {
     expect(layouts.map((entry) => entry.title)).toEqual([
       'Single page',
       'Two pages',
+      'Page by page',
       'Continuous scrolling',
     ]);
     expect(layouts.every((entry) => entry.icon === null)).toBe(true);
@@ -643,7 +646,13 @@ describe('ReaderToolbar', () => {
     expect(entries.find((entry) => entry.title === 'Layout')?.section).toBe(
       'abyss-documents-layout',
     );
-    expect(layouts.map(({ checked }) => checked)).toEqual([false, true, false]);
+    expect(layouts.map(({ checked }) => checked)).toEqual([false, true, true, false]);
+    expect(layouts.map((item) => item.preview?.getAttribute('data-preview'))).toEqual([
+      'single',
+      'facing',
+      'page-by-page',
+      'continuous',
+    ]);
 
     layouts.find((entry) => entry.title === 'Single page')?.click();
     layouts.find((entry) => entry.title === 'Two pages')?.click();
@@ -677,6 +686,7 @@ describe('ReaderToolbar', () => {
     ).toEqual([
       { checked: true, title: 'Single page' },
       { checked: false, title: 'Two pages' },
+      { checked: false, title: 'Page by page' },
       { checked: true, title: 'Continuous scrolling' },
     ]);
   });
@@ -711,6 +721,40 @@ describe('ReaderToolbar', () => {
     previous.click();
 
     expect(intents).toEqual([{ type: 'next-page' }, { type: 'previous-page' }]);
+  });
+
+  it('restores focus after settings without taking it from another control', () => {
+    const { host, toolbar } = fixture();
+    host.doc.body.append(host);
+    const button = host.querySelector<HTMLButtonElement>('[data-control="overflow"]');
+    toolbar.restoreOptionsFocus();
+    expect(host.doc.activeElement).toBe(button);
+    toolbar.sidebarButton.focus();
+    toolbar.restoreOptionsFocus();
+    expect(host.doc.activeElement).toBe(toolbar.sidebarButton);
+    toolbar.destroy();
+    host.remove();
+  });
+
+  it('shows reading samples with the actual colors and routes editor actions only when available', () => {
+    const entries = captureMenuItems();
+    const { host, toolbar, intents } = fixture();
+    toolbar.setPreferences({ background: '#123456', foreground: '#eeddff' }, [
+      { color: '#ff0112', name: 'Action', meaning: 'Check' },
+    ]);
+    host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
+    const custom = entries.find((item) => item.title === 'Custom…');
+    expect(custom?.preview?.getAttribute('style')).toContain('#123456');
+    expect(
+      entries.find((item) => item.title === 'Sepia')?.preview?.getAttribute('style'),
+    ).toContain('#f4ecd8');
+    custom?.click();
+    entries.find((item) => item.title === 'Annotation colors…')?.click();
+    expect(intents).toEqual([
+      { type: 'edit-preferences', section: 'custom' },
+      { type: 'edit-preferences', section: 'palette' },
+    ]);
+    toolbar.destroy();
   });
 
   it('moves Layout appearance and Export into More', () => {

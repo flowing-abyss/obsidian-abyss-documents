@@ -39,7 +39,6 @@ import {
   endPluginActivation,
   readerPerformanceSnapshot,
 } from '../reader-performance.js';
-import { DEFAULT_SETTINGS } from '../settings.js';
 import { AnnotationProjection, type AnnotationProjectionRow } from './annotation-projection.js';
 import {
   ReaderController,
@@ -137,8 +136,8 @@ function captureMenuChoices() {
       setSection() {
         return item;
       },
-      setTitle(title: string) {
-        choice.title = title;
+      setTitle(title: string | DocumentFragment) {
+        choice.title = typeof title === 'string' ? title : title.textContent;
         return item;
       },
     };
@@ -468,12 +467,8 @@ function adapterFor(path: string, createdSession: ReturnType<typeof session>) {
 }
 
 function profileState(options?: {
-  defaultLayout?: ReaderLayout;
-  defaultProfile?: ReadingProfileId;
   layouts?: Record<string, ReaderLayout>;
   profiles?: Record<string, ReadingProfileId>;
-  rememberLayoutPerDocument?: boolean;
-  rememberPerDocument?: boolean;
 }) {
   const layouts = { ...options?.layouts };
   const profiles = { ...options?.profiles };
@@ -485,8 +480,6 @@ function profileState(options?: {
   });
   const value: ReaderProfileState = {
     reading: {
-      defaultProfile: options?.defaultProfile ?? 'default',
-      rememberPerDocument: options?.rememberPerDocument ?? false,
       custom: {
         background: '#101820',
         foreground: '#f2f2f2',
@@ -494,10 +487,6 @@ function profileState(options?: {
         contrast: 1,
         imageDim: 0,
       },
-    },
-    layout: {
-      default: options?.defaultLayout ?? { pages: 'single', scrolling: 'continuous' },
-      rememberPerDocument: options?.rememberLayoutPerDocument ?? false,
     },
     layoutByFingerprint: layouts,
     profileByFingerprint: profiles,
@@ -858,7 +847,7 @@ describe('ReaderController', () => {
     await controller.close();
   });
 
-  it('keeps the reading position for a visible sidebar target but scrolls to a clipped one', async () => {
+  it('navigates on every card activation, including visible targets, but keeps position for editing', async () => {
     const [pdf] = files('Books/Visible.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const created = interactiveViewport();
@@ -914,10 +903,12 @@ describe('ReaderController', () => {
     await vi.waitFor(() => {
       expect(created.focusAnnotation).toHaveBeenCalledOnce();
     });
-    expect(created.goTo).not.toHaveBeenCalled();
+    expect(created.goTo).toHaveBeenCalledOnce();
+    card.click();
+    expect(created.goTo).toHaveBeenCalledTimes(2);
     resolveAnnotationAnchor.mockReturnValue(new DOMRect(100, 495, 120, 10));
     card.click();
-    expect(created.goTo).toHaveBeenCalledOnce();
+    expect(created.goTo).toHaveBeenCalledTimes(3);
     await waitForAnimationFrame();
     expect(indicateLocation).not.toHaveBeenCalled();
     await controller.close();
@@ -1530,6 +1521,7 @@ describe('ReaderController', () => {
       },
     );
     await controller.open(pdf, createDiv());
+    shell.send({ type: 'set-profile', profile: 'custom' });
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
       expect(shell.created.sidebar?.annotationsPanel?.visibleIds()).toEqual([]);
@@ -2552,7 +2544,7 @@ describe('ReaderController', () => {
     ];
     const profileValue: ReaderProfileState = {
       ...state.value,
-      annotations: { ...DEFAULT_SETTINGS.annotations, palette },
+      annotations: { palette },
     };
     const shell = capturingShellFactory();
     const notice = vi.spyOn(Notice.prototype, 'constructor__');
@@ -3775,7 +3767,6 @@ describe('ReaderController', () => {
     const state = profileState();
     Object.assign(state.value, {
       annotations: {
-        ...DEFAULT_SETTINGS.annotations,
         palette: [
           { color: '#ffd400', meaning: 'Key idea', name: 'Yellow' },
           { color: '#333333', meaning: 'Reference', name: 'Gray' },
@@ -3817,6 +3808,39 @@ describe('ReaderController', () => {
     await controller.close();
   });
 
+  it.each(['ink', 'freetext'] as const)(
+    'preserves the native %s color when editing its palette slot',
+    async (tool) => {
+      const [pdf] = files('Books/Ink.pdf');
+      if (pdf === undefined) throw new Error('Expected PDF');
+      const created = editableViewport();
+      const opened = session(pdf.path, created);
+      Object.assign(opened.value, {
+        annotationCapabilities: { readOnlyReason: null },
+        capabilities: new Set(['annotation-write']),
+      });
+      const state = profileState();
+      const shell = capturingShellFactory();
+      const controller = new ReaderController(
+        new DocumentAdapterRegistry([adapterFor(pdf.path, opened).value]),
+        shell.createShell,
+        state.value,
+      );
+      await controller.open(pdf, createDiv());
+      shell.send({ type: 'set-annotation-tool', tool, color: '#ffd400' });
+      await vi.waitFor(() => {
+        expect(created.setParameter).toHaveBeenCalledWith(`${tool}-color`, '#ffd400');
+      });
+      Object.assign(state.value, {
+        annotations: { palette: [{ name: 'Amber', color: '#ffbb00', meaning: 'Check' }] },
+      });
+      controller.refreshReadingSettings();
+      expect(shell.created.annotationToolbar?.colorFor(tool)).toBe('#ffd400');
+      expect(created.setParameter).toHaveBeenCalledOnce();
+      await controller.close();
+    },
+  );
+
   it('keeps contextual Ink and FreeText recolors separate from Sticky Highlight', async () => {
     const [pdf] = files('Books/Contextual-tool-colors.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
@@ -3833,7 +3857,6 @@ describe('ReaderController', () => {
     const state = profileState();
     Object.assign(state.value, {
       annotations: {
-        ...DEFAULT_SETTINGS.annotations,
         palette: [
           { color: '#ffd400', meaning: 'Key idea', name: 'Yellow' },
           { color: '#333333', meaning: 'Reference', name: 'Gray' },
@@ -4624,9 +4647,7 @@ describe('ReaderController', () => {
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
     const profiles = profileState({
-      defaultProfile: 'sepia',
       profiles: { [pdf.path]: 'dark' },
-      rememberPerDocument: true,
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -4648,7 +4669,7 @@ describe('ReaderController', () => {
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({ rememberPerDocument: true });
+    const profiles = profileState();
     const shell = capturingShellFactory();
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -4690,7 +4711,7 @@ describe('ReaderController', () => {
     );
   });
 
-  it('applies the global layout and remembers later choices by fingerprint when enabled', async () => {
+  it('restores a document layout and remembers later choices by fingerprint', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const createdViewport = viewport(8);
@@ -4698,8 +4719,7 @@ describe('ReaderController', () => {
     const adapter = adapterFor(pdf.path, createdSession);
     const shell = capturingShellFactory();
     const state = profileState({
-      defaultLayout: { pages: 'facing', scrolling: 'continuous' },
-      rememberLayoutPerDocument: true,
+      layouts: { [pdf.path]: { pages: 'facing', scrolling: 'continuous' } },
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -4724,18 +4744,16 @@ describe('ReaderController', () => {
     expect(state.layouts[pdf.path]).toEqual({ pages: 'single', scrolling: 'page-by-page' });
   });
 
-  it('restores a fingerprint layout only when layout memory is enabled', async () => {
+  it('only restores a saved layout for a matching fingerprint', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const remembered = { pages: 'facing', scrolling: 'page-by-page' } as const;
-    for (const rememberLayoutPerDocument of [true, false]) {
+    for (const matches of [true, false]) {
       const createdViewport = viewport(8);
       const createdSession = session(pdf.path, createdViewport);
       const adapter = adapterFor(pdf.path, createdSession);
       const state = profileState({
-        defaultLayout: { pages: 'single', scrolling: 'continuous' },
-        layouts: { [pdf.path]: remembered },
-        rememberLayoutPerDocument,
+        layouts: { [matches ? pdf.path : 'another']: remembered },
       });
       const controller = new ReaderController(
         new DocumentAdapterRegistry([adapter.value]),
@@ -4746,7 +4764,7 @@ describe('ReaderController', () => {
       await controller.open(pdf, createDiv());
 
       expect(createdViewport.setLayout).toHaveBeenCalledWith(
-        rememberLayoutPerDocument ? remembered : { pages: 'single', scrolling: 'continuous' },
+        matches ? remembered : { pages: 'single', scrolling: 'continuous' },
       );
       await controller.close();
     }
@@ -4760,7 +4778,7 @@ describe('ReaderController', () => {
     const adapter = adapterFor(pdf.path, createdSession);
     const shell = capturingShellFactory();
     const state = profileState({
-      defaultLayout: { pages: 'facing', scrolling: 'page-by-page' },
+      layouts: { [pdf.path]: { pages: 'facing', scrolling: 'page-by-page' } },
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -4844,9 +4862,7 @@ describe('ReaderController', () => {
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
     const shell = capturingShellFactory();
-    const state = profileState({
-      defaultLayout: { pages: 'single', scrolling: 'continuous' },
-    });
+    const state = profileState({});
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
       shell.createShell,
@@ -4866,16 +4882,7 @@ describe('ReaderController', () => {
       scrolling: 'page-by-page',
     });
 
-    Object.assign(state.value.layout.default, {
-      pages: 'single',
-      scrolling: 'page-by-page',
-    });
-    controller.refreshReadingSettings();
-
-    expect(createdViewport.setLayout).toHaveBeenLastCalledWith({
-      pages: 'single',
-      scrolling: 'page-by-page',
-    });
+    expect(createdViewport.setLayout).toHaveBeenCalledTimes(2);
   });
 
   it('contains synchronous scale, step, and layout failures at the reader boundary', async () => {
@@ -5014,7 +5021,6 @@ describe('ReaderController', () => {
     const state = profileState();
     Object.assign(state.value, {
       annotations: {
-        ...DEFAULT_SETTINGS.annotations,
         palette: [
           { color: '#ffd400', meaning: 'Key idea', name: 'Yellow' },
           { color: '#123456', meaning: 'Question', name: 'Ocean' },
@@ -5047,44 +5053,14 @@ describe('ReaderController', () => {
     });
   });
 
-  it('uses the global default and leaves the fingerprint map untouched when remembering is off', async () => {
+  it('uses original document colors for an unknown fingerprint', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
     const profiles = profileState({
-      defaultProfile: 'sepia',
-      profiles: { [pdf.path]: 'dark' },
-      rememberPerDocument: false,
-    });
-    const shell = capturingShellFactory();
-    const controller = new ReaderController(
-      new DocumentAdapterRegistry([adapter.value]),
-      shell.createShell,
-      profiles.value,
-    );
-
-    await controller.open(pdf, createDiv());
-    expect(createdViewport.setReadingColors).toHaveBeenLastCalledWith(
-      resolved(BUILTIN_PROFILES.sepia),
-    );
-    shell.send({ type: 'set-profile', profile: 'light' });
-
-    expect(profiles.profiles).toEqual({ [pdf.path]: 'dark' });
-    expect(profiles.updateProfile).not.toHaveBeenCalled();
-  });
-
-  it('falls back to the global default for an unknown fingerprint', async () => {
-    const [pdf] = files('Books/First.pdf');
-    if (pdf === undefined) throw new Error('Expected a PDF fixture.');
-    const createdViewport = viewport();
-    const createdSession = session(pdf.path, createdViewport);
-    const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({
-      defaultProfile: 'sepia',
       profiles: { 'another-fingerprint': 'dark' },
-      rememberPerDocument: true,
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -5094,9 +5070,12 @@ describe('ReaderController', () => {
 
     await controller.open(pdf, createDiv());
 
-    expect(createdViewport.setReadingColors).toHaveBeenLastCalledWith(
-      resolved(BUILTIN_PROFILES.sepia),
-    );
+    expect(createdViewport.setReadingColors).toHaveBeenLastCalledWith({
+      pageColors: null,
+      brightness: 1,
+      contrast: 1,
+      imageDim: 0,
+    });
   });
 
   it('updates Follow Obsidian for owner-document theme changes without rewriting stored profile state', async () => {
@@ -5110,7 +5089,6 @@ describe('ReaderController', () => {
     const adapter = adapterFor(pdf.path, createdSession);
     const profiles = profileState({
       profiles: { [pdf.path]: 'follow-obsidian' },
-      rememberPerDocument: true,
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -5152,7 +5130,7 @@ describe('ReaderController', () => {
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({ defaultProfile: 'custom' });
+    const profiles = profileState({ profiles: { [pdf.path]: 'custom' } });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
       undefined,
@@ -5308,6 +5286,59 @@ describe('ReaderController', () => {
     expect(shell.created.sidebar?.outlinePanel?.root.textContent).toContain(
       'No outline available.',
     );
+  });
+
+  it('gives repeated search clicks priority over a pending outline jump and cancels outdated errors', async () => {
+    const [pdf] = files('Books/Sequence.pdf');
+    if (pdf === undefined) throw new Error('Expected PDF');
+    const created = viewport(5);
+    const indicateLocation = vi.fn();
+    Object.assign(created.value, { indicateLocation });
+    const opened = session(pdf.path, created);
+    opened.value.getOutline = vi.fn(async () => [
+      { id: 'chapter', label: 'Chapter', target: { pageIndex: 3 }, children: [] },
+    ]);
+    const shell = capturingShellFactory();
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, opened).value]),
+      shell.createShell,
+    );
+    const jump = deferred<undefined>();
+    const stale = deferred<undefined>();
+    created.goTo.mockImplementationOnce(() => jump.promise);
+    created.selectSearchHit.mockImplementationOnce(() => stale.promise);
+    await controller.open(pdf, createDiv());
+    shell.send({ type: 'open-sidebar', tab: 'outline' });
+    const root = shell.created.root;
+    await vi.waitFor(() => {
+      expect(root.querySelector('[data-outline-id="chapter"]')).not.toBeNull();
+    });
+    root.querySelector<HTMLElement>('[data-outline-id="chapter"]')?.click();
+    expect(created.goTo).toHaveBeenCalledWith({ pageIndex: 3 });
+    shell.send({ type: 'open-sidebar', tab: 'search' });
+    const input = shell.created.sidebar?.searchPanel?.input;
+    if (input === undefined) throw new Error('Missing input');
+    input.value = 'text';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    const hit = { id: 'first', pageIndex: 1, matchIndex: 0, preview: 'text', previewMatches: [] };
+    created.emit({
+      type: 'search-results',
+      results: { query: 'text', hits: [hit], complete: true },
+    });
+    const row = root.querySelector<HTMLButtonElement>('[data-search-result]');
+    row?.click();
+    row?.click();
+    jump.resolve(undefined);
+    stale.reject(new Error('stale'));
+    await waitForAnimationFrame();
+    expect(indicateLocation).not.toHaveBeenCalled();
+    expect(created.selectSearchHit).toHaveBeenCalledTimes(2);
+    expect(created.selectSearchHit).toHaveBeenLastCalledWith(hit, 'text');
+    expect(notice).not.toHaveBeenCalled();
+    shell.send({ type: 'next-page' });
+    expect(created.goTo).toHaveBeenLastCalledWith({ pageIndex: 1 });
+    await controller.close();
   });
 
   it('keeps document search query, selected PDF match, and target page synchronized', async () => {
@@ -5526,7 +5557,7 @@ describe('ReaderController', () => {
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({ rememberPerDocument: true });
+    const profiles = profileState();
     const cause = new Error('settings write failed');
     profiles.updateProfile.mockRejectedValueOnce(cause);
     const shell = capturingShellFactory();
@@ -5563,7 +5594,7 @@ describe('ReaderController', () => {
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({ rememberLayoutPerDocument: true });
+    const profiles = profileState();
     const cause = new Error('layout settings write failed');
     profiles.updateLayout.mockRejectedValueOnce(cause);
     const shell = capturingShellFactory();
@@ -5600,7 +5631,7 @@ describe('ReaderController', () => {
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({ defaultProfile: 'unknown' as ReadingProfileId });
+    const profiles = profileState({ profiles: { [pdf.path]: 'unknown' as ReadingProfileId } });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
       undefined,
