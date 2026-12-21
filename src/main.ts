@@ -505,6 +505,19 @@ export default class AbyssDocumentsPlugin extends Plugin {
       get profileByFingerprint() {
         return store.snapshot.profileByFingerprint;
       },
+      get imageInversionByFingerprint() {
+        return store.snapshot.imageInversionByFingerprint;
+      },
+      updateImageInversionForFingerprint: async (fingerprint, enabled) => {
+        await store.update((data) => ({
+          ...data,
+          imageInversionByFingerprint: {
+            ...data.imageInversionByFingerprint,
+            [fingerprint]: enabled,
+          },
+        }));
+        this.data = store.snapshot;
+      },
       get layoutByFingerprint() {
         return store.snapshot.layoutByFingerprint;
       },

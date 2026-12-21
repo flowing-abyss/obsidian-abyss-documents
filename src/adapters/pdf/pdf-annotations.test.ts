@@ -12,6 +12,50 @@ function page(annotations: Array<Record<string, unknown>>) {
 }
 
 describe('extractAnnotations', () => {
+  it('keeps the FreeText caption separate and protects a distinct popup from edits', async () => {
+    const result: DocumentAnnotation[] = [];
+    const label = {
+      annotationType: 3,
+      isEditable: true,
+      contentsObj: { str: 'Текст\n#label' },
+      defaultAppearanceData: { fontColor: new Uint8ClampedArray([20, 79, 219]) },
+      color: [255, 255, 255],
+    };
+    await extractAnnotations(
+      {
+        numPages: 1,
+        getPage: async () =>
+          page([
+            { ...label, textContent: ['Текст', '#label'] },
+            label,
+            { ...label, textContent: ['Caption'], popupRef: '9R' },
+          ]),
+      },
+      new AbortController().signal,
+      (batch) => result.push(...batch),
+    );
+    for (const item of result.slice(0, 2)) {
+      expect(item).toMatchObject({
+        selectedText: 'Текст\n#label',
+        comment: '',
+        color: '#144fdb',
+        tags: [],
+        capabilities: {
+          comment: { available: false },
+          metadata: { available: false },
+          color: { available: true },
+          deletion: { available: true },
+        },
+      });
+    }
+    expect(result[2]).toMatchObject({
+      selectedText: 'Caption',
+      comment: 'Текст\n#label',
+      tags: ['label'],
+      capabilities: { color: { available: false }, deletion: { available: false } },
+    });
+  });
+
   it('maps native and read-only PDF annotations and parses explicit metadata tokens', async () => {
     const pages = [
       page([
@@ -169,7 +213,7 @@ describe('extractAnnotations', () => {
     expect(annotations.map(({ capabilities }) => capabilities.comment.available)).toEqual([
       true,
       true,
-      true,
+      false,
       false,
       false,
       false,

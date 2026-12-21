@@ -4,68 +4,7 @@ import type { ReaderLayout } from '../document-core/reading.js';
 import { AnnotationToolbar } from './annotation-toolbar.js';
 import { ReaderToolbar, type ReaderToolbarIntent } from './toolbar.js';
 
-interface CapturedMenuItem {
-  checked: boolean | null;
-  click: () => void;
-  disabled: boolean;
-  icon: string | null;
-  section: string | null;
-  title: string;
-  preview?: Element | null;
-}
-
-function captureMenuItems(): CapturedMenuItem[] {
-  const entries: CapturedMenuItem[] = [];
-  vi.spyOn(Menu.prototype, 'addItem').mockImplementation(function (
-    this: Menu,
-    callback: Parameters<Menu['addItem']>[0],
-  ) {
-    const entry: CapturedMenuItem = {
-      checked: null,
-      click: () => undefined,
-      disabled: false,
-      icon: null,
-      section: null,
-      title: '',
-    };
-    const item = {
-      onClick(handler: () => void) {
-        entry.click = handler;
-        return item;
-      },
-      setChecked(checked: boolean | null) {
-        entry.checked = checked;
-        return item;
-      },
-      setDisabled(disabled: boolean) {
-        entry.disabled = disabled;
-        return item;
-      },
-      setIcon(icon: string | null) {
-        entry.icon = icon;
-        return item;
-      },
-      setIsLabel(isLabel: boolean) {
-        entry.disabled = isLabel;
-        return item;
-      },
-      setSection(section: string) {
-        entry.section = section;
-        return item;
-      },
-      setTitle(title: string | DocumentFragment) {
-        if (typeof title !== 'string') entry.preview = title.querySelector('[data-preview]');
-        entry.title = typeof title === 'string' ? title : title.textContent;
-        return item;
-      },
-    };
-    callback(item as never);
-    entries.push(entry);
-    return this;
-  });
-  return entries;
-}
-
+import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 function fixture() {
   const host = createDiv();
   const intents: ReaderToolbarIntent[] = [];
@@ -689,6 +628,21 @@ describe('ReaderToolbar', () => {
       { checked: false, title: 'Page by page' },
       { checked: true, title: 'Continuous scrolling' },
     ]);
+  });
+
+  it.each([5, 6])('disables turns at both spread boundaries for %i pages', (count) => {
+    const { toolbar, host } = fixture();
+    toolbar.setPageCount(count);
+    toolbar.setCurrentPage(1);
+    const previous = host.querySelector<HTMLButtonElement>('[data-control="previous-page"]');
+    const next = host.querySelector<HTMLButtonElement>('[data-control="next-page"]');
+    expect(previous?.disabled).toBe(false);
+    toolbar.setLayout({ pages: 'facing', scrolling: 'page-by-page' });
+    expect(previous?.disabled).toBe(true);
+    toolbar.setCurrentPage(4);
+    expect(next?.disabled).toBe(true);
+    toolbar.setLayout({ pages: 'single', scrolling: 'page-by-page' });
+    expect(next?.disabled).toBe(count === 5);
   });
 
   it('preserves scrolling when choosing a page count', () => {

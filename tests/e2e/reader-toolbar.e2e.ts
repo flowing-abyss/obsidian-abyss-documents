@@ -886,6 +886,7 @@ describe('reader compact toolbar', () => {
       'Sepia',
       'Dark',
       'Custom…',
+      'Invert images',
       'Annotation colors…',
       'Export annotations…',
     ]);

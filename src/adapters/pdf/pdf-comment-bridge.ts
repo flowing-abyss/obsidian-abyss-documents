@@ -6,6 +6,7 @@ import type {
 } from '../../document-core/annotation-interaction.js';
 import { asAnnotationId, type DocumentAnnotation } from '../../document-core/annotations.js';
 import { ownerWindow } from '../../reader/owner-dom.js';
+import { NO_FREE_TEXT_COMMENT } from './pdf-annotations.js';
 import { PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE } from './pdf-runtime.js';
 export type {
   AnnotationFocus as PdfAnnotationFocus,
@@ -743,6 +744,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
     if (
       manager === null ||
       !isSupportedNativeEditor(editor) ||
+      editor.editorType === 'freetext' ||
       !this.mutate('save-comment', () => {
         editor.comment = reservation.seed;
       })
@@ -790,7 +792,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
       this.firstSelectedEditor(manager) ??
       this.uniqueSupportedNativeEditor(manager);
     if (editor === undefined || !isSupportedNativeEditor(editor)) return null;
-    const annotation = this.annotationFromEditor(editor, editor.getData().contentsObj?.str ?? '', {
+    const annotation = this.annotationFromEditor(editor, editorComment(editor), {
       manager,
       writable: true,
     });
@@ -866,12 +868,12 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
     if (bindings?.length !== 1) return false;
     const binding = bindings[0];
     if (binding === undefined) return false;
-    if (update.color !== undefined && update.comment !== undefined)
-      return this.updateAnnotationAtomically(binding, update.color, update.comment);
-    if (update.color !== undefined && !this.updateColors(bindings, update.color)) return false;
-    if (update.comment !== undefined && !this.updateComments(bindings, update.comment))
-      return false;
-    return true;
+    if (update.comment === undefined)
+      return update.color === undefined || this.updateColors(bindings, update.color);
+    if (binding.editor.editorType === 'freetext' || binding.editor.mode === 3) return false;
+    return update.color === undefined
+      ? this.updateComments(bindings, update.comment)
+      : this.updateAnnotationAtomically(binding, update.color, update.comment);
   }
 
   private updateAnnotationAtomically(
@@ -1369,6 +1371,8 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
             message: annotationReadOnlyReason(editor),
           },
         } as const);
+    const type = annotationType(editor);
+    const commentCapability = type === 'free-text' ? NO_FREE_TEXT_COMMENT : capability;
     const annotation: DocumentAnnotation = {
       anchor: {
         coordinateSpace: 'page-points-top-left',
@@ -1379,11 +1383,11 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
       author: '',
       capabilities: {
         color: capability,
-        comment: capability,
+        comment: commentCapability,
         conversions: { highlight: capability, underline: capability },
         deletion: capability,
         geometry: capability,
-        metadata: capability,
+        metadata: commentCapability,
       },
       color: projectedAnnotationColor(editor, snapshot),
       comment,
@@ -1393,7 +1397,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
       modifiedAt: null,
       selectedText: null,
       tags: [],
-      type: annotationType(editor),
+      type,
     };
     if (writable && manager !== null) {
       this.bindings.set(id, { editor, manager });

@@ -64,6 +64,7 @@ export interface ViewportAnnotationSnapshot {
   readonly tags: readonly string[];
   readonly links: readonly string[];
   readonly writable?: boolean;
+  readonly canComment?: boolean;
 }
 
 export type ViewportAnnotationChange =
@@ -120,6 +121,7 @@ export type ViewportEvent =
   | { readonly type: 'render-error'; readonly pageIndex: number; readonly cause: unknown };
 
 export interface AnnotationTargets {
+  readonly isInteractiveMark?: (element: Element, clientX: number, clientY: number) => boolean;
   readonly isSelectedEditor: (element: Element) => boolean;
   readonly isInactiveLayer: (element: Element) => boolean;
   readonly isFocusSink: (element: Element) => boolean;
@@ -138,6 +140,8 @@ export interface DocumentViewport {
   setScale?(scale: ReaderScale): void;
   stepScale?(direction: -1 | 1): void;
   setLayout?(layout: ReaderLayout): void;
+  /** When available this reflects the effective raster polarity after theme processing. */
+  imagesInverted?: boolean;
   setReadingColors?(appearance: ReadingAppearance): void;
   search?(query: string): void;
   searchAgain?(direction: 'next' | 'previous'): void;

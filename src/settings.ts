@@ -38,7 +38,7 @@ function isEntry(value: unknown): value is AnnotationPaletteEntry {
 export function validPalette(value: unknown): value is readonly AnnotationPaletteEntry[] {
   return (
     Array.isArray(value) &&
-    value.length === DEFAULT_PALETTE.length &&
+    value.length > 0 &&
     value.every(isEntry) &&
     new Set(value.map((entry) => entry.color.toLowerCase())).size === value.length
   );

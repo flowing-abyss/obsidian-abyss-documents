@@ -170,6 +170,18 @@ describe('PDF.js style build', () => {
     });
   });
 
+  it('keeps focus within the clipped comment and distinguishes numeric filter counts', async () => {
+    const root = postcss.parse(await readFile('styles.css', 'utf8'));
+    expect(
+      topLevelDeclarations(root, '.abyss-documents .abyss-annotation-editor-comment:focus'),
+    ).toMatchObject({ 'outline-offset': '-2px', 'box-shadow': 'none' });
+    expect(
+      topLevelDeclarations(root, '.abyss-documents .abyss-annotation-color-chip-count'),
+    ).toMatchObject({
+      'font-variant-numeric': 'tabular-nums',
+      background: 'var(--background-modifier-hover)',
+    });
+  });
   it('matches Markdown search colors in PDF layers and sidebar previews', async () => {
     const root = postcss.parse(await readFile('styles.css', 'utf8'));
     const normalColors = root.nodes.find(

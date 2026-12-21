@@ -95,7 +95,10 @@ export class PdfWriteBoundary implements NativePdfWriteBoundary {
     const file = this.requireFile(request.path);
     const preimage = await this.readPreimage(file, request);
     await this.assertMayWrite(file, request, preimage);
-    await this.writePrepared(file, request, preimage);
+    // Materializing a stored annotation may mark PDF.js storage dirty even
+    // when saveDocument returns the original bytes. Keep all verification
+    // steps, but avoid modifying the file's timestamp or waking sync clients.
+    if (!identicalBytes(preimage, request.bytes)) await this.writePrepared(file, request, preimage);
     const verified = await this.readAndVerifyBytes(file, request, preimage);
     await this.verifyParser(file, request, preimage, verified);
     return Object.freeze({ token: Object.freeze(verified.token) });
@@ -389,6 +392,12 @@ function reconciled(
   result.restoreCause = restoreCause;
   result.restoredToken = restoredToken;
   return failure;
+}
+
+function identicalBytes(first: Uint8Array, second: Uint8Array): boolean {
+  if (first.byteLength !== second.byteLength) return false;
+  for (let i = 0; i < first.byteLength; i++) if (first[i] !== second[i]) return false;
+  return true;
 }
 
 function contentTokensEqual(left: BaseToken, right: BaseToken): boolean {

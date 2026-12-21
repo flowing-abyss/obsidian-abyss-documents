@@ -515,12 +515,15 @@ export class AnnotationsPanel {
       this.annotations,
       this.filter.colors,
       this.options.colorMeanings,
+      this.options.colorNames,
     );
     this.renderColorFacets();
   }
 
   private renderColorFacets(): void {
-    setHiddenIfChanged(this.colorSearch, this.displayColors.length <= MAX_COLOR_FACETS);
+    const hidden = this.displayColors.length <= MAX_COLOR_FACETS;
+    setHiddenIfChanged(this.colorSearch, hidden);
+    if (hidden) this.colorSearch.value = '';
     this.renderColorRows();
   }
 
@@ -531,7 +534,8 @@ export class AnnotationsPanel {
       (facet) =>
         query.length === 0 ||
         normalize(facet.color).includes(query) ||
-        normalize(facet.meaning).includes(query),
+        normalize(facet.meaning).includes(query) ||
+        normalize(colorSetting(facet.color, this.options.colorNames) ?? '').includes(query),
     );
     setAttributeIfChanged(this.clearColors, 'aria-pressed', String(selected.size === 0));
     const remaining = Math.max(0, MAX_COLOR_FACETS - selected.size);
@@ -1629,7 +1633,10 @@ function collectColorFacets(
   annotations: readonly DocumentAnnotation[],
   selectedColors: ReadonlySet<string>,
   meanings: Readonly<Record<string, string>> | undefined,
+  names: Readonly<Record<string, string>> | undefined,
 ): readonly AnnotationColorFacet[] {
+  const order = new Map(Object.keys(names ?? {}).map((hex, index) => [normalize(hex), index]));
+  const rank = (hex: string): number => order.get(normalize(hex)) ?? order.size;
   const counts = new Map<string, number>();
   for (const annotation of annotations) {
     const color = nonEmpty(annotation.color);
@@ -1640,7 +1647,10 @@ function collectColorFacets(
     color,
     count,
     meaning: colorMeaning(color, meanings),
-  })).sort((left, right) => left.color.localeCompare(right.color));
+  })).sort((left, right) => {
+    const delta = rank(left.color) - rank(right.color);
+    return delta === 0 ? left.color.localeCompare(right.color) : delta;
+  });
 }
 
 function retainSelectedColor(counts: Map<string, number>, selectedColor: string): void {
@@ -1819,6 +1829,8 @@ function colorSetting(
   settings: Readonly<Record<string, string>> | undefined,
 ): string | null {
   if (settings === undefined) return null;
+  const direct = settings[normalize(color)];
+  if (typeof direct === 'string') return nonEmpty(direct);
   const match = Object.entries(settings).find(
     ([candidate]) => normalize(candidate) === normalize(color),
   );

@@ -1158,6 +1158,7 @@ describe('AnnotationsPanel', () => {
   it('counts semantic color facets', () => {
     const root = createDiv();
     const panel = new AnnotationsPanel(root, {
+      colorNames: { '#ffd400': 'Yellow', '#00ff00': 'Green' },
       colorMeanings: { '#ffd400': 'Important', '#00ff00': 'Question' },
       onNavigate: vi.fn(),
     });
@@ -1169,6 +1170,11 @@ describe('AnnotationsPanel', () => {
     ]);
 
     const chips = Array.from(root.querySelectorAll<HTMLButtonElement>('[data-annotation-color]'));
+    expect(chips.map((chip) => chip.dataset['annotationColor'])).toEqual([
+      '#ffd400',
+      '#00ff00',
+      '#ff00ff',
+    ]);
     expect(
       Object.fromEntries(chips.map((chip) => [chip.dataset['annotationColor'], chip.textContent])),
     ).toEqual({ '#00ff00': 'Question1', '#ffd400': 'Important2', '#ff00ff': '1' });
@@ -1395,6 +1401,26 @@ describe('AnnotationsPanel', () => {
     root.remove();
   });
 
+  it('finds a late palette name and clears a hidden color query when only a few colors remain', () => {
+    const root = createDiv();
+    const list = Array.from({ length: 17 }, (_, index) =>
+      annotation(index, { color: `#${index.toString(16).padStart(6, '0')}` }),
+    );
+    const colorNames = Object.fromEntries(
+      list.map((item, index) => [item.color ?? '', `Swatch ${index}`] as const),
+    );
+    const panel = new AnnotationsPanel(root, { onNavigate: vi.fn(), colorNames });
+    panel.setAnnotations(list);
+    const search = root.querySelector<HTMLInputElement>('[data-annotation-color-search]');
+    if (search === null) throw new Error('Expected color search');
+    search.value = 'swatch 16';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    expect(root.querySelector('[data-annotation-color="#000010"]')).not.toBeNull();
+    panel.setAnnotations(list.slice(0, 2));
+    expect(search.hidden).toBe(true);
+    expect(root.querySelectorAll('[data-annotation-color]')).toHaveLength(2);
+    panel.destroy();
+  });
   it('keeps imported color facets bounded and finds a late color on demand', () => {
     beginPluginActivation();
     endPluginActivation();

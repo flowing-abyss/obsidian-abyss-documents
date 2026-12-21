@@ -2,6 +2,7 @@ import { isComposing } from '@ui-sdk/core';
 import { setIcon, type IconName, type Menu } from 'obsidian';
 import {
   DEFAULT_READER_LAYOUT,
+  adjacentPage,
   type ReaderLayout,
   type ReaderScale,
   type ReadingProfileId,
@@ -19,6 +20,7 @@ import { applyInputHints } from './text-editing-guard.js';
 
 export type ReaderToolbarIntent =
   | { readonly type: 'edit-preferences'; readonly section: 'palette' | 'custom' }
+  | { readonly type: 'toggle-image-inversion' }
   | { readonly type: 'toggle-sidebar' }
   | { readonly type: 'go-to-page'; readonly pageIndex: number }
   | { readonly type: 'previous-page' }
@@ -62,6 +64,7 @@ export class ReaderToolbar {
   private preferences?: { custom: PageColors; palette: readonly AnnotationPaletteEntry[] };
   private currentLayout: ReaderLayout = DEFAULT_READER_LAYOUT;
   private currentPageIndex = 0;
+  imagesInverted: boolean | undefined;
   private currentProfile: ReadingProfileId = 'default';
   private preferredFit: ReaderScale = 'page-width';
   private currentScale: ReaderScale = 'page-width';
@@ -248,6 +251,7 @@ export class ReaderToolbar {
 
   setLayout(layout: ReaderLayout): void {
     this.currentLayout = { ...layout };
+    this.refreshPageState();
   }
 
   destroy(): void {
@@ -354,8 +358,10 @@ export class ReaderToolbar {
     this.pageInput.disabled = this.pageCount === 0;
     this.pageInput.max = String(this.pageCount);
     this.pageTotal.textContent = `/ ${this.pageCount}`;
-    this.previousButton.disabled = this.pageCount === 0 || this.currentPageIndex === 0;
-    this.nextButton.disabled = this.pageCount === 0 || this.currentPageIndex >= this.pageCount - 1;
+    this.previousButton.disabled =
+      adjacentPage(this.currentLayout, this.currentPageIndex, -1, this.pageCount) === null;
+    this.nextButton.disabled =
+      adjacentPage(this.currentLayout, this.currentPageIndex, 1, this.pageCount) === null;
     this.focus?.refresh();
     if (
       (active === this.previousButton || active === this.nextButton) &&
@@ -545,6 +551,19 @@ export class ReaderToolbar {
             else this.onIntent({ type: 'set-profile', profile: id });
           });
       });
+    }
+    if (this.imagesInverted !== undefined) {
+      const { title, preview } = this.previewTitle('inversion', 'Invert images');
+      setIcon(preview, 'image');
+      menu.addItem((item) =>
+        item
+          .setTitle(title)
+          .setSection('abyss-documents-appearance')
+          .setChecked(this.imagesInverted === true)
+          .onClick(() => {
+            this.onIntent({ type: 'toggle-image-inversion' });
+          }),
+      );
     }
   }
 

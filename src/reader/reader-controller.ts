@@ -23,6 +23,7 @@ import type {
 import { DocumentCancelledError, DocumentOpenError } from '../document-core/errors.js';
 import {
   DEFAULT_READER_LAYOUT,
+  adjacentPage,
   isReaderLayout,
   isReadingProfileId,
   type ReaderLayout,
@@ -100,6 +101,8 @@ export interface ReaderProfileState {
   readonly annotations?: { readonly palette: readonly AnnotationPaletteEntry[] };
   readonly reading: { readonly custom: typeof DEFAULT_CUSTOM_PROFILE };
   readonly profileByFingerprint: Readonly<Record<string, ReadingProfileId>>;
+  readonly imageInversionByFingerprint?: Readonly<Record<string, boolean>>;
+  updateImageInversionForFingerprint?(fingerprint: string, enabled: boolean): Promise<void>;
   readonly layoutByFingerprint: Readonly<Record<string, ReaderLayout>>;
   updateLayoutForFingerprint(fingerprint: string, layout: ReaderLayout): void | Promise<void>;
   updateProfileForFingerprint(fingerprint: string, profile: ReadingProfileId): void | Promise<void>;
@@ -708,7 +711,12 @@ export class ReaderController {
     this.currentLayout = features.layout
       ? this.initialLayout(session.descriptor.fingerprint)
       : DEFAULT_READER_LAYOUT;
-    if (features.appearance) this.applyReadingColors(viewport, shell);
+    if (features.appearance) {
+      const saved = this.profileState.imageInversionByFingerprint?.[session.descriptor.fingerprint];
+      if (viewport.imagesInverted !== undefined && typeof saved === 'boolean')
+        viewport.imagesInverted = saved;
+      this.applyReadingColors(viewport, shell);
+    }
     if (features.layout) viewport.setLayout?.(this.currentLayout);
     shell.toolbar.setPageCount(viewport.pageCount);
     shell.toolbar.setCurrentPage(this.currentPageIndex);
@@ -1075,11 +1083,14 @@ export class ReaderController {
     throw cause;
   }
 
-  private applyReadingColors(viewport: DocumentViewport, shell: ReaderShell): void {
+  private applyReadingColors(
+    viewport: DocumentViewport,
+    shell: ReaderShell,
+    theme: ObsidianTheme = shell.obsidianTheme,
+  ): void {
     this.profileService.setCustom(this.profileState.reading.custom);
-    viewport.setReadingColors?.(
-      this.profileService.resolve(this.currentProfile, shell.obsidianTheme),
-    );
+    viewport.setReadingColors?.(this.profileService.resolve(this.currentProfile, theme));
+    shell.toolbar.imagesInverted = viewport.imagesInverted;
   }
 
   private registerNativeSaveBroadcast(
@@ -1715,11 +1726,6 @@ export class ReaderController {
   private handleToolbarIntent(intent: ReaderShellIntent): void {
     const features = this.shell?.features;
     if (features === undefined || this.session === null) return;
-    if (intent.type === 'export-annotations') {
-      if (!features.exportAnnotations) return;
-      this.exportAnnotations();
-      return;
-    }
     if (isAnnotationToolbarIntent(intent)) {
       if (features.writable) this.handleAnnotationToolbarIntent(intent);
       return;
@@ -1729,6 +1735,8 @@ export class ReaderController {
       return;
     }
     const allowed = {
+      'export-annotations': features.exportAnnotations,
+      'toggle-image-inversion': features.appearance,
       'toggle-sidebar': true,
       'open-sidebar': true,
       'go-to-page': features.pages,
@@ -1740,13 +1748,25 @@ export class ReaderController {
       'set-layout': features.layout,
     };
     if (!allowed[intent.type]) return;
+    if (intent.type === 'export-annotations') {
+      this.exportAnnotations();
+      return;
+    }
+    if (intent.type === 'toggle-image-inversion') {
+      this.toggleImageInversion(this.session.descriptor.fingerprint).catch((cause: unknown) => {
+        new Notice(`Could not update image inversion. ${this.reason(cause)}`);
+        console.error('[abyss-documents] Failed to update image inversion', { cause });
+      });
+      return;
+    }
     this.handleReaderToolbarIntent(intent);
   }
 
   private handleReaderToolbarIntent(
     intent: Exclude<
       ReaderShellIntent,
-      AnnotationToolbarIntent | { readonly type: 'export-annotations' | 'edit-preferences' }
+      | AnnotationToolbarIntent
+      | { readonly type: 'export-annotations' | 'edit-preferences' | 'toggle-image-inversion' }
     >,
   ): void {
     switch (intent.type) {
@@ -2496,12 +2516,13 @@ export class ReaderController {
   }
 
   private navigateRelative(direction: -1 | 1): void {
-    if (this.currentLayout.pages === 'single') {
-      this.navigateTo(this.navigationPageIndex + direction);
-      return;
-    }
-    const spreadStart = Math.floor(this.navigationPageIndex / 2) * 2;
-    this.navigateTo(spreadStart + direction * 2);
+    const target = adjacentPage(
+      this.currentLayout,
+      this.navigationPageIndex,
+      direction,
+      this.viewport?.pageCount ?? 0,
+    );
+    if (target !== null) this.navigateTo(target);
   }
 
   private activateAnnotation(
@@ -2813,6 +2834,19 @@ export class ReaderController {
     }
   }
 
+  private async toggleImageInversion(fingerprint: string): Promise<void> {
+    const viewport = this.viewport;
+    const shell = this.shell;
+    if (viewport?.imagesInverted === undefined || shell === null) return;
+    viewport.imagesInverted = !viewport.imagesInverted;
+    shell.toolbar.imagesInverted = viewport.imagesInverted;
+    if (fingerprint.length > 0)
+      await this.profileState.updateImageInversionForFingerprint?.(
+        fingerprint,
+        viewport.imagesInverted,
+      );
+  }
+
   private setProfile(profile: ReadingProfileId): void {
     const viewport = this.viewport;
     const session = this.session;
@@ -2821,6 +2855,7 @@ export class ReaderController {
     this.profileService.setCustom(this.profileState.reading.custom);
     try {
       viewport.setReadingColors?.(this.profileService.resolve(profile, shell.obsidianTheme));
+      shell.toolbar.imagesInverted = viewport.imagesInverted;
       this.currentProfile = profile;
       shell.toolbar.setProfile(profile);
       shell.root.dataset['readingProfile'] = profile;
@@ -3074,9 +3109,8 @@ export class ReaderController {
       this.currentProfile !== 'follow-obsidian'
     )
       return;
-    this.profileService.setCustom(this.profileState.reading.custom);
     try {
-      viewport.setReadingColors?.(this.profileService.resolve('follow-obsidian', theme));
+      this.applyReadingColors(viewport, shell, theme);
     } catch (cause) {
       console.error('[abyss-documents] Failed to update automatic PDF reading profile', {
         theme,

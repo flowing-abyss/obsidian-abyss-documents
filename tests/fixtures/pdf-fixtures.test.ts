@@ -133,12 +133,17 @@ async function saveWithNativePdfjsEditors(
       editorLayer.addOrRebuild(editor);
       if (typeof commentText === 'string') {
         const commentEditor = editor as unknown as PdfCommentEditor;
-        commentEditor.comment = 'Initial comment';
         uiManager.setSelected(editor);
-        const annotation = commentBridge.normalizeCreatedAnnotation(uiManager);
-        if (annotation === null) throw new Error('Expected a normalized native annotation.');
-        if (!commentBridge.updateAnnotations({ annotations: [annotation], comment: commentText }))
-          throw new Error('Expected the headless bridge comment update to succeed.');
+        const focused: DocumentAnnotation[] = [];
+        const stop = commentBridge.onAnnotationFocus((focus) =>
+          focused.push(...(focus?.annotations ?? [])),
+        );
+        await commentBridge.showDialog(uiManager, commentEditor, 20, 30);
+        stop();
+        expect(focused).toHaveLength(1);
+        expect(
+          annotationEditor.updateAnnotations({ annotations: focused, comment: commentText }),
+        ).toBe(nativeData['annotationType'] !== 3);
       }
     }
     return await annotationEditor.save(new AbortController().signal);
@@ -1064,20 +1069,6 @@ describe('native PDF.js annotation save qualification', () => {
         thickness: 3,
       },
     },
-    {
-      name: 'FreeText',
-      annotationType: 3,
-      data: {
-        annotationType: 3,
-        color: [20, 80, 220],
-        fontSize: 18,
-        isCopy: true,
-        pageIndex: 0,
-        rect: [72, 620, 252, 670],
-        rotation: 0,
-        value: 'Native FreeText',
-      },
-    },
   ])(
     'saves and reopens an edited native $name comment as ordinary text',
     async ({ annotationType, data }) => {
@@ -1093,6 +1084,32 @@ describe('native PDF.js annotation save qualification', () => {
       const popup = annotations.find((annotation) => annotation['annotationType'] === 16);
       expect(parent?.['contentsObj']).toMatchObject({ str: comment });
       expect(popup?.['contentsObj']).toMatchObject({ str: comment });
+    },
+  );
+
+  it.each(['Native FreeText', 'Текст FreeText'])(
+    'preserves %s after a rejected separate comment',
+    async (value) => {
+      const saved = await saveWithNativePdfjsEditors(await createReadonlyAnnotationFixture(false), [
+        {
+          annotationType: 3,
+          color: [20, 80, 220],
+          fontSize: 18,
+          isCopy: true,
+          pageIndex: 0,
+          rect: [72, 620, 252, 670],
+          rotation: 0,
+          value,
+          commentText: 'Do not replace the label',
+        },
+      ]);
+      expect(await reopenedAnnotations(saved)).toEqual([
+        expect.objectContaining({
+          annotationType: 3,
+          contentsObj: { dir: 'ltr', str: value },
+          textContent: [value],
+        }),
+      ]);
     },
   );
 

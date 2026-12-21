@@ -918,12 +918,39 @@ describe('PdfCommentBridge exact PDF.js comment-manager seam', () => {
     await Promise.resolve();
 
     expect(focused).toHaveLength(1);
+    expect(annotation.capabilities.comment.available).toBe(false);
+    expect(annotation.capabilities.metadata.available).toBe(false);
+    expect(bridge.updateAnnotations({ annotations: [annotation], comment: 'Replace' })).toBe(false);
+    expect(
+      bridge.updateAnnotations({
+        annotations: [{ ...annotation, type: 'ink' }],
+        comment: '',
+        color: '#5fb236',
+      }),
+    ).toBe(false);
+    expect(native.comment).toBe('Edit me');
+    expect(manager.updateParams).not.toHaveBeenCalled();
     expect(bridge.updateAnnotations({ annotations: [annotation], color: '#5fb236' })).toBe(true);
     expect(manager.updateParams).toHaveBeenCalled();
     node.removeClass('selectedEditor');
     bridge.destroyPopup();
     await Promise.resolve();
     expect(focused).toHaveLength(1);
+    bridge.dispose();
+    host.remove();
+  });
+
+  it('does not apply a pending selection comment to a FreeText editor', async () => {
+    const host = document.body.createDiv();
+    const native = editor('Caption', { mode: 3 });
+    const bridge = new PdfCommentBridge(host);
+    const reservation = bridge.reserveNextDialog('Replace');
+    const opened = expect(reservation.opened).rejects.toThrow('could not be persisted');
+    const closed = expect(reservation.closed).rejects.toThrow('could not be persisted');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await bridge.showDialog(uiManager(native), native, 22, 38);
+    await Promise.all([opened, closed]);
+    expect(native.comment).toBe('Caption');
     bridge.dispose();
     host.remove();
   });

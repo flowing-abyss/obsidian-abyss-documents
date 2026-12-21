@@ -1,5 +1,7 @@
+import { Menu } from 'obsidian';
 import { App, Notice } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
+import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 import { DEFAULT_PALETTE } from '../settings.js';
 import { ReaderPreferencesModal } from './reader-preferences.js';
 
@@ -23,6 +25,62 @@ function setup(section: 'palette' | 'custom' = 'palette') {
   return { modal, save, click, field };
 }
 describe('reader preferences', () => {
+  it('adds, reorders and removes colors without losing unsaved input or focus', async () => {
+    const items = captureMenuItems();
+    const hide = vi.spyOn(Menu.prototype, 'onHide');
+    const { modal, save, click, field } = setup();
+    function choose(row: number, label: string): void {
+      items.length = 0;
+      const button = field(`Options for color ${row}`);
+      button.click();
+      const entry = items.find((item) => item.title === label);
+      expect(entry?.disabled).toBe(false);
+      entry?.click();
+      hide.mock.lastCall?.[0]();
+    }
+    click('add-color');
+    expect(field('Color 9').value).toMatch(/^#[a-f0-9]{6}$/u);
+    field('Color 9').value = '#123456';
+    field('Name 9').value = 'Ocean';
+    field('Meaning 9').value = 'Reference';
+    choose(9, 'Move up');
+    expect(field('Name 8').value).toBe('Ocean');
+    expect(document.activeElement).toBe(field('Options for color 8'));
+    choose(1, 'Move down');
+    expect(field('Name 2').value).toBe('Yellow');
+    choose(2, 'Remove color');
+    choose(8, 'Remove color');
+    expect(save).not.toHaveBeenCalled();
+    click('save');
+    await expect(modal.waitForChoice()).resolves.toBe(true);
+    expect(save).toHaveBeenCalledWith({
+      palette: [
+        ...DEFAULT_PALETTE.slice(1, 7),
+        { color: '#123456', name: 'Ocean', meaning: 'Reference' },
+      ],
+    });
+  });
+  it('permits replacing the entire palette and resets its contents and order', async () => {
+    const items = captureMenuItems();
+    const { modal, field, click, save } = setup();
+    for (let i = 0; i < DEFAULT_PALETTE.length; i++) {
+      items.length = 0;
+      field('Options for color 1').click();
+      expect(items[0]?.disabled).toBe(true);
+      items.find((item) => item.title === 'Remove color')?.click();
+    }
+    expect(items[1]?.disabled).toBe(true);
+    click('save');
+    expect(save).not.toHaveBeenCalled();
+    expect(modal.contentEl.querySelector('[role=alert]')?.textContent).toContain('at least one');
+    click('add-color');
+    click('add-color');
+    expect(field('Color 1').value).not.toBe(field('Color 2').value);
+    click('reset');
+    click('save');
+    await expect(modal.waitForChoice()).resolves.toBe(true);
+    expect(save).toHaveBeenCalledWith({ palette: DEFAULT_PALETTE });
+  });
   it('edits both the swatch and its meaning without mutating defaults', async () => {
     const { modal, save, click, field } = setup();
     field('Color 1').value = '#ffee00';

@@ -1369,7 +1369,9 @@ describe('PDF reader foundation', () => {
     await $('[data-control="sidebar"]').click();
     await $('[data-tab="annotations"]').click();
     await $('[data-annotation-search]').setValue('Native FreeText round trip');
-    await expect($('.abyss-annotation-card-comment')).toHaveText('Native FreeText round trip');
+    await expect($('.abyss-annotation-card-quote')).toHaveText('Native FreeText round trip');
+    await expect($('.abyss-annotation-card-comment')).not.toExist();
+    await expect($('.abyss-annotation-card[data-comment-editable]')).not.toExist();
   });
 
   it('groups nearby ink and erases just the touched stroke across PDF reopen', async () => {

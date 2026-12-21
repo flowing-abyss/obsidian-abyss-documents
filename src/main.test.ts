@@ -82,6 +82,7 @@ function documentSession(fingerprint: string) {
   const setLayout = vi.fn();
   const setReadingColors = vi.fn();
   const viewport: DocumentViewport = {
+    imagesInverted: false,
     pageCount: 3,
     mount: vi.fn(async () => undefined),
     goTo: vi.fn(async () => undefined),
@@ -115,7 +116,7 @@ function documentSession(fingerprint: string) {
     createViewport: vi.fn(async () => viewport),
     close: vi.fn(async () => undefined),
   };
-  return { session, setLayout, setReadingColors };
+  return { session, viewport, setLayout, setReadingColors };
 }
 
 function resolved(colors: (typeof BUILTIN_PROFILES)[keyof typeof BUILTIN_PROFILES]) {
@@ -251,6 +252,7 @@ describe('AbyssDocumentsPlugin', () => {
     if (shell === null) throw new Error('Expected the active reader shell.');
     const annotation = {
       ...({} as DocumentAnnotation),
+      capabilities: { comment: { available: true } } as DocumentAnnotation['capabilities'],
       color: '#ffd400',
       comment: '',
       identity: { id: 'suggestion-test' as never, kind: 'stable' as const },
@@ -1122,6 +1124,22 @@ describe('AbyssDocumentsPlugin', () => {
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
 
+  it('restores image inversion and saves an explicit off choice separately from document colors', async () => {
+    const session = documentSession('book');
+    const menus = capturedMenuItems();
+    const reader = await loadedReader(
+      { ...DEFAULT_DATA, imageInversionByFingerprint: { book: true, other: true } },
+      session,
+    );
+    expect(session.viewport.imagesInverted).toBe(true);
+    reader.view.contentEl.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    menus.find((item) => item.title === 'Invert images')?.click();
+    expect(session.viewport.imagesInverted).toBe(false);
+    await vi.waitFor(() => {
+      expect(reader.plugin.data.imageInversionByFingerprint).toEqual({ book: false, other: true });
+    });
+    if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
+  });
   it('restores and saves per-document profiles through the loaded plugin data store', async () => {
     const fingerprint = 'stable-fingerprint';
     const data: PluginData = {

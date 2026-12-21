@@ -69,6 +69,20 @@ function cachedAnnotation(): Record<string, unknown> {
 }
 
 describe('AnnotationCache', () => {
+  it('re-extracts old PDF rows that allow comments to replace a FreeText label', async () => {
+    const fixture = adapter();
+    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
+    const path = await cache.partitionPath(record.documentPath);
+    fixture.files.set(
+      path,
+      JSON.stringify({
+        ...record,
+        annotations: [{ ...cachedAnnotation(), type: 'free-text' }],
+      }),
+    );
+    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
+  });
+
   it('ignores an annotations-v1 partition containing structural rows and writability state', async () => {
     const fixture = adapter();
     const cache = new AnnotationCache(fixture.value, CONFIG_DIR);

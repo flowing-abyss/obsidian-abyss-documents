@@ -9,6 +9,17 @@ export interface ReaderLayout {
   readonly scrolling: ReaderScrolling;
 }
 
+export function adjacentPage(
+  layout: ReaderLayout,
+  current: number,
+  direction: -1 | 1,
+  pageCount: number,
+): number | null {
+  const step = layout.pages === 'facing' ? 2 : 1;
+  const target = (Math.floor(current / step) + direction) * step;
+  return target >= 0 && target < pageCount ? target : null;
+}
+
 export const DEFAULT_READER_LAYOUT: ReaderLayout = {
   pages: 'single',
   scrolling: 'continuous',

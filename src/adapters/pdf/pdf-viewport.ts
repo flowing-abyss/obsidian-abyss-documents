@@ -92,7 +92,7 @@ interface ViewerCreationContext {
 }
 
 interface ColorablePageView {
-  pageColors: ResolvedReadingProfile['pageColors'];
+  pageColors: ResolvedReadingProfile['pageColors'] | { readonly invertImages: true };
 }
 
 interface RetryablePdfPageView {
@@ -203,6 +203,12 @@ const ANNOTATION_NODE_TYPES: ReadonlyArray<
   ['.textAnnotation', 'text-note'],
 ];
 
+function commentCapability(
+  type: ViewportAnnotationSnapshot['type'],
+): Pick<ViewportAnnotationSnapshot, 'canComment'> {
+  return type === 'free-text' ? { canComment: false } : {};
+}
+
 function annotationTypeForNode(
   node: Element,
   kind: PdfEditableAnnotationKind | null,
@@ -292,6 +298,10 @@ function sameViewportAnnotation(
 
 export class PdfDocumentViewport implements DocumentViewport {
   readonly annotationTargets: AnnotationTargets = {
+    isInteractiveMark: (element, clientX, clientY) =>
+      element.closest(
+        '.annotationLayer section, .annotationEditorLayer .annotationEditor, .highlightEditor, .freeTextEditor, .inkEditor',
+      ) !== null || this.annotationActivationTarget(element, clientX, clientY) !== null,
     isSelectedEditor: (element) =>
       element.closest(
         '.annotationEditorLayer :is(.highlightEditor, .inkEditor, .freeTextEditor).selectedEditor',
@@ -329,6 +339,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private lastQuery = '';
   private readonly failedPages = new Set<number>();
   private pagesInitialized = false;
+  private imageInversion?: boolean;
   private requestedPageColors: ResolvedReadingProfile['pageColors'] = null;
   private appliedPageColors: ResolvedReadingProfile['pageColors'] | undefined = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -543,6 +554,29 @@ export class PdfDocumentViewport implements DocumentViewport {
       return;
     }
     this.applyLayout(viewer, layout);
+  }
+
+  get imagesInverted(): boolean {
+    return this.imageInversion ?? this.themeInvertsImages();
+  }
+
+  set imagesInverted(enabled: boolean) {
+    const changed = this.imagesInverted !== enabled;
+    this.imageInversion = enabled;
+    if (!changed) return;
+    this.appliedPageColors = undefined;
+    if (this.pagesInitialized) this.applyPageColors(this.requireMounted(this.viewer));
+  }
+
+  // PDF.js maps black to foreground and white to paper in its final canvas pass.
+  // Compensate only when that pass would reverse the requested polarity.
+  private themeInvertsImages(): boolean {
+    const colors = this.requestedPageColors;
+    const win = this.root?.win as
+      { CanvasRenderingContext2D?: typeof CanvasRenderingContext2D } | undefined;
+    if (colors === null || !('filter' in (win?.CanvasRenderingContext2D?.prototype ?? {})))
+      return false;
+    return paperLuma(colors.background) < paperLuma(colors.foreground);
   }
 
   setReadingColors(appearance: ReadingAppearance): void {
@@ -1198,11 +1232,13 @@ export class PdfDocumentViewport implements DocumentViewport {
     const selectedText = annotationNodeSelectedText(node, selected);
     const color = binding === null ? annotationNodeColor(node) : (binding.color ?? undefined);
     const comment = node.dataset['comment'];
+    const type = annotationTypeForNode(node, binding?.kind ?? null);
     return {
       nativeId,
       ...(selected === null ? {} : { provisionalId: selected.token }),
       pageIndex,
-      type: annotationTypeForNode(node, binding?.kind ?? null),
+      type,
+      ...commentCapability(type),
       rects: this.annotationNodeRects(node, pageIndex, selected),
       ink: this.liveInk(pageIndex, runtimeId, binding),
       ...(selectedText === undefined ? {} : { selectedText }),
@@ -1376,7 +1412,8 @@ export class PdfDocumentViewport implements DocumentViewport {
     else element.style.setProperty('--page-bg-color', next.background);
     viewer.pageColors = next;
     try {
-      this.updatePageViewColors(viewer, next);
+      const invert = this.imagesInverted !== this.themeInvertsImages();
+      this.updatePageViewColors(viewer, invert ? { ...next, invertImages: true } : next);
       viewer.refresh();
       this.appliedPageColors = next;
     } catch (cause) {
@@ -1394,10 +1431,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     );
   }
 
-  private updatePageViewColors(
-    viewer: PdfViewer,
-    next: ResolvedReadingProfile['pageColors'],
-  ): void {
+  private updatePageViewColors(viewer: PdfViewer, next: ColorablePageView['pageColors']): void {
     for (let index = 0; index < this.pageCount; index += 1) {
       const page = viewer.getPageView(index) as ColorablePageView | undefined;
       if (page !== undefined) page.pageColors = next;
@@ -2085,6 +2119,11 @@ export class PdfDocumentViewport implements DocumentViewport {
 
 function isAbortFailure(cause: unknown): boolean {
   return cause instanceof Error && cause.name === 'AbortError';
+}
+
+function paperLuma(hex: string): number {
+  const channel = (start: number): number => Number.parseInt(hex.slice(start, start + 2), 16);
+  return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5);
 }
 
 function readingProfile(appearance: ReadingAppearance): ResolvedReadingProfile {

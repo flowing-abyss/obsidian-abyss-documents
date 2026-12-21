@@ -1,7 +1,10 @@
 import { $ } from '@wdio/globals';
 
-export async function chooseCardAction(kind: 'comment' | 'view' | 'delete'): Promise<void> {
+export async function chooseCardAction(
+  kind: 'comment' | 'color' | 'view' | 'delete',
+): Promise<void> {
   const title = {
+    color: 'normalize-space(.)="Change color"',
     comment: 'normalize-space(.)="Edit comment" or normalize-space(.)="Add comment"',
     view: 'normalize-space(.)="View annotation"',
     delete: 'normalize-space(.)="Delete annotation"',

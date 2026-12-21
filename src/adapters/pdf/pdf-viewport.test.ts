@@ -1478,6 +1478,9 @@ describe('PdfDocumentViewport', () => {
     );
     expect(selectAnnotation).not.toHaveBeenCalled();
     expect(elementsFromPoint).not.toHaveBeenCalled();
+    expect(fixture.viewport.annotationTargets.isInteractiveMark?.(text, 64, 92)).toBe(true);
+    expect(elementsFromPoint).toHaveBeenCalledExactlyOnceWith(64, 92);
+    elementsFromPoint.mockClear();
     text.dispatchEvent(
       new MouseEvent('click', { bubbles: true, button: 0, clientX: 64, clientY: 92 }),
     );
@@ -1572,7 +1575,7 @@ describe('PdfDocumentViewport', () => {
       },
     ]);
     Reflect.deleteProperty(document, 'elementsFromPoint');
-
+    expect(fixture.viewport.annotationTargets.isInteractiveMark?.(text, 20, 40)).toBe(true);
     text.dispatchEvent(
       new MouseEvent('click', { bubbles: true, button: 0, clientX: 20, clientY: 40 }),
     );
@@ -3828,6 +3831,53 @@ describe('PdfDocumentViewport', () => {
 
     expect(() => commentManager.reserveNextDialog('After profile rebind')).not.toThrow();
     await fixture.viewport.destroy();
+  });
+
+  it('accounts for the final PDF.js dark-paper filter to avoid a second inversion', async () => {
+    const { viewport, runtime } = await mountedViewport(1);
+    const { eventBus, viewer } = runtime.state;
+    if (eventBus === undefined || viewer === undefined) throw new Error('Expected PDF viewer');
+    class FilteredCanvasContext {
+      get filter(): string {
+        return 'none';
+      }
+    }
+    vi.stubGlobal('CanvasRenderingContext2D', FilteredCanvasContext);
+    try {
+      eventBus.dispatch('pagesinit', {});
+      const colors = { background: '#202020', foreground: '#e6e1d8' };
+      viewport.setReadingColors({ ...colors, brightness: 1, contrast: 1, imageDim: 0 });
+      expect(viewport.imagesInverted).toBe(true);
+      viewport.imagesInverted = false;
+      expect(viewer.pageViews[0]?.pageColors).toEqual({ ...colors, invertImages: true });
+      viewport.imagesInverted = true;
+      expect(viewer.pageViews[0]?.pageColors).toEqual(colors);
+    } finally {
+      vi.unstubAllGlobals();
+      await viewport.destroy();
+    }
+  });
+
+  it('inverts raster draws across every page without replacing the document or changing ink and paper', async () => {
+    const { viewport, runtime, documentProxy } = await mountedViewport(3);
+    const { eventBus, viewer } = runtime.state;
+    if (eventBus === undefined || viewer === undefined) throw new Error('Expected PDF viewer');
+    expect(viewport.imagesInverted).toBe(false);
+    viewport.imagesInverted = true;
+    eventBus.dispatch('pagesinit', {});
+    expect(viewer.pageViews.map((page) => page.pageColors)).toEqual(
+      Array(3).fill({ invertImages: true }),
+    );
+    expect(viewer.pageColors).toBeNull();
+    viewport.imagesInverted = true;
+    expect(viewer.refresh).toHaveBeenCalledOnce();
+    const colors = { background: '#eeeeee', foreground: '#222222' };
+    viewport.setReadingColors({ ...colors, brightness: 1, contrast: 1, imageDim: 0 });
+    expect(viewer.pageViews[0]?.pageColors).toEqual({ ...colors, invertImages: true });
+    viewport.imagesInverted = false;
+    expect(viewer.pageViews[0]?.pageColors).toEqual(colors);
+    expect(viewer.documents).toEqual([documentProxy]);
+    await viewport.destroy();
   });
 
   it('preserves the live annotation manager and page across profile changes and CSS-only updates', async () => {

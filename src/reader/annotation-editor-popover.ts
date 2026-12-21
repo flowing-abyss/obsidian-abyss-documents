@@ -268,6 +268,7 @@ export class AnnotationEditorPopover {
     });
     this.cleanups.push(
       onCommittedInput(this.commentInput, () => {
+        if (this.commentInput.disabled) return;
         const resized = this.resizeComment();
         if (resized) this.placeActive();
         this.commentChanged();
@@ -568,16 +569,20 @@ export class AnnotationEditorPopover {
   private renderTargetState(target: AnnotationEditorTarget): void {
     const readOnly = target.kind === 'readonly';
     const multiple = target.kind === 'multiple';
+    const commentUnavailable =
+      target.kind === 'annotation' && !target.annotation.capabilities.comment.available;
     this.paletteElement.hidden = readOnly;
-    this.metadataElement.hidden = multiple || readOnly;
-    this.readOnlyElement.hidden = !readOnly;
+    this.metadataElement.hidden = multiple || readOnly || commentUnavailable;
+    this.commentInput.disabled = this.metadataElement.hidden;
+    this.readOnlyElement.hidden =
+      !readOnly && !(commentUnavailable && target.annotation.comment.length > 0);
     this.readOnlyElement.replaceChildren();
     this.statusElement.hidden = !multiple && !readOnly;
     this.statusElement.textContent = targetStatus(target);
     delete this.statusElement.dataset['batchUnavailable'];
     if (multiple) this.statusElement.dataset['batchUnavailable'] = '';
     this.element.setAttribute('aria-label', targetDialogLabel(target));
-    if (readOnly) this.renderReadOnly(target.annotation);
+    if (readOnly || commentUnavailable) this.renderReadOnly(target.annotation);
   }
 
   private renderPalette(

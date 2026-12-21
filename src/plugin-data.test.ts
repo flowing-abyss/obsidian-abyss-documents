@@ -13,9 +13,13 @@ describe('reader preferences', () => {
     const data = {
       ...DEFAULT_DATA,
       custom: { background: '#eeeeee', foreground: '#131313' },
-      palette: DEFAULT_DATA.palette.map((entry, index) =>
-        index !== 0 ? entry : { color: '#fed321', meaning: 'Check', name: 'Gold' },
-      ),
+      palette: DEFAULT_DATA.palette
+        .slice(1, 4)
+        .reverse()
+        .map((entry, index) =>
+          index !== 0 ? entry : { color: '#fed321', meaning: 'Check', name: 'Gold' },
+        ),
+      imageInversionByFingerprint: { one: true, two: false },
       profileByFingerprint: { one: 'dark', two: 'custom' },
       layoutByFingerprint: {
         one: { pages: 'facing', scrolling: 'page-by-page' },
@@ -40,6 +44,7 @@ describe('reader preferences', () => {
   it('keeps only valid entries and drops foreign fields', async () => {
     const { store } = setup({
       ...DEFAULT_DATA,
+      imageInversionByFingerprint: { x: 'true' },
       palette: [null],
       custom: { foreground: 'x', background: 'red' },
       layoutByFingerprint: {

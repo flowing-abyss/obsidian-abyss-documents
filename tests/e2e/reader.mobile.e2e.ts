@@ -269,6 +269,7 @@ describe('PDF reader foundation on Android', () => {
       'Sepia',
       'Dark',
       'Custom…',
+      'Invert images',
     ]);
     expect(essentialMoreItems.actions.map((item) => item.label)).toEqual([
       'Annotation colors…',

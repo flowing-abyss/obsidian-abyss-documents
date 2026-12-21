@@ -109,6 +109,124 @@ describe('ReaderShell', () => {
     shell.destroy();
     host.remove();
   });
+  it('keeps focus for repeated turns when the renderer detaches the focused page', () => {
+    const host = document.body.createDiv();
+    const intents: unknown[] = [];
+    const shell = new ReaderShell(host, (intent) => {
+      intents.push(intent);
+      layer.remove();
+    });
+    shell.setLayout({ pages: 'facing', scrolling: 'page-by-page' });
+    const view = shell.documentHost.createDiv({
+      attr: { 'data-document-viewport': '', tabindex: '-1' },
+    });
+    const layer = view.createDiv({ attr: { tabindex: '0' } });
+    layer.focus();
+    for (const key of ['ArrowRight', 'ArrowRight', 'ArrowLeft']) {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+    }
+    expect(intents).toEqual([
+      { type: 'next-page' },
+      { type: 'next-page' },
+      { type: 'previous-page' },
+    ]);
+    expect(document.activeElement).toBe(view);
+    shell.destroy();
+    host.remove();
+  });
+
+  it('turns only on short single touch edge taps and respects the selection, zoom, links, tools and scroll', () => {
+    const host = document.body.createDiv();
+    const intents: unknown[] = [];
+    const shell = new ReaderShell(host, (intent) => intents.push(intent));
+    const page = shell.documentHost.createDiv({ attr: { 'data-document-viewport': '' } });
+    const content = page.createSpan({ text: 'Test' });
+    const link = page.createEl('a', { href: 'https://example.com' });
+    const bounds = new DOMRect(200, 40, 400, 700);
+    vi.spyOn(shell.documentHost, 'getBoundingClientRect').mockReturnValue(bounds);
+    const send = (
+      type: string,
+      x: number,
+      opts: Partial<PointerEvent> = {},
+      target: HTMLElement = content,
+    ) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      const { timeStamp, ...rest } = opts;
+      if (timeStamp !== undefined) Object.defineProperty(event, 'timeStamp', { value: timeStamp });
+      Object.assign(event, {
+        isPrimary: true,
+        pointerType: 'touch',
+        pointerId: 1,
+        button: 0,
+        clientX: x,
+        clientY: 100,
+        ...rest,
+      });
+      target.dispatchEvent(event);
+    };
+    const tap = (x: number, opts: Partial<PointerEvent> = {}, target?: HTMLElement) => {
+      send('pointerdown', x, opts, target);
+      send('pointerup', x, opts, target);
+    };
+    tap(580);
+    shell.setLayout({ pages: 'single', scrolling: 'page-by-page' });
+    tap(580);
+    tap(220);
+    expect(intents).toEqual([{ type: 'next-page' }, { type: 'previous-page' }]);
+    intents.length = 0;
+    tap(420);
+    tap(580, { pointerType: 'mouse' });
+    tap(220, {}, link);
+    const isInteractiveMark = vi.fn(() => true);
+    shell.configureSurface(shell.features, {
+      isInteractiveMark,
+      isSelectedEditor: () => false,
+      isInactiveLayer: () => false,
+      isFocusSink: () => false,
+    });
+    tap(580);
+    expect(isInteractiveMark).toHaveBeenCalledExactlyOnceWith(content, 580, 100);
+    shell.configureSurface(shell.features, undefined);
+    vi.stubGlobal('visualViewport', { scale: 2 });
+    try {
+      tap(580);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    send('pointerdown', 580);
+    send('pointercancel', 580);
+    send('pointerup', 580);
+    send('pointerdown', 580);
+    send('pointermove', 550);
+    send('pointerup', 580);
+    send('pointerdown', 580);
+    send('pointerdown', 220, { isPrimary: false, pointerId: 2 });
+    send('pointerup', 580);
+    send('pointerdown', 580);
+    send('pointerup', 590, { clientY: 133 });
+    expect(intents).toEqual([]);
+    send('pointerdown', 580);
+    page.dispatchEvent(new Event('scroll'));
+    send('pointerup', 580);
+    send('pointerdown', 580);
+    send('pointerup', 580, { timeStamp: 9e14 });
+    expect(intents).toEqual([]);
+    document.getSelection()?.removeAllRanges();
+    const range = document.createRange();
+    range.selectNodeContents(content);
+    document.getSelection()?.addRange(range);
+    expect(document.getSelection()?.isCollapsed).toBe(false);
+    tap(580);
+    document.getSelection()?.removeAllRanges();
+    shell.configureAnnotationToolbar([], null).setTool('ink');
+    tap(220);
+    expect(intents).toEqual([]);
+    shell.destroy();
+    host.remove();
+  });
+
   it('uses horizontal arrow keys for page navigation only in paged reading mode', () => {
     const host = document.body.createDiv();
     const intents: unknown[] = [];
@@ -142,21 +260,14 @@ describe('ReaderShell', () => {
       annotationSuggestions: { suggest },
       sourcePath: 'Books/Current.pdf',
     });
-    const annotation = {
-      ...({} as DocumentAnnotation),
-      color: '#ffd400',
-      comment: 'See [[No',
-      identity: { id: asAnnotationId('suggestion'), kind: 'stable' as const },
-      links: [],
-      tags: [],
-    };
+    const note = { ...annotation('suggestion'), comment: 'See [[No' };
     shell.openAnnotationEditor({
       onClose: vi.fn(),
       onCreate: vi.fn(),
       onDelete: vi.fn(),
       onUpdate: vi.fn(),
       palette: [],
-      target: { annotation, kind: 'annotation' },
+      target: { annotation: note, kind: 'annotation' },
     });
     const comment = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
     if (comment === null) throw new Error('Expected comment field.');

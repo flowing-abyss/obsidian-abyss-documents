@@ -18,6 +18,7 @@ export interface PluginData {
   readonly palette: readonly AnnotationPaletteEntry[];
   readonly custom: PageColors;
   readonly profileByFingerprint: Readonly<Record<string, ReadingProfileId>>;
+  readonly imageInversionByFingerprint: Readonly<Record<string, boolean>>;
   readonly layoutByFingerprint: Readonly<Record<string, ReaderLayout>>;
 }
 
@@ -29,6 +30,7 @@ export const DEFAULT_DATA: PluginData = {
     foreground: DEFAULT_CUSTOM_PROFILE.foreground,
   },
   profileByFingerprint: {},
+  imageInversionByFingerprint: {},
   layoutByFingerprint: {},
 };
 
@@ -65,6 +67,12 @@ function readData(value: unknown): PluginData {
     palette: validPalette(palette)
       ? palette.map(({ name, color, meaning }) => ({ name, color, meaning }))
       : DEFAULT_PALETTE,
+    imageInversionByFingerprint: Object.fromEntries(
+      Object.entries(record(data['imageInversionByFingerprint'])).filter(
+        (entry): entry is [string, boolean] =>
+          typeof entry[1] === 'boolean' && entry[0] !== '__proto__',
+      ),
+    ),
     ...documentChoices(data),
   };
 }

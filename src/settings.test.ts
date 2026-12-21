@@ -18,6 +18,10 @@ describe('reader defaults', () => {
   });
   it('accepts distinct named colors only', () => {
     expect(validPalette(DEFAULT_PALETTE)).toBe(true);
+    expect(validPalette(DEFAULT_PALETTE.slice(1, 2))).toBe(true);
+    expect(
+      validPalette([...DEFAULT_PALETTE, { color: '#110023', name: 'Test', meaning: '' }]),
+    ).toBe(true);
     const rest = DEFAULT_PALETTE.slice(1);
     const first = DEFAULT_PALETTE[0];
     for (const invalid of [

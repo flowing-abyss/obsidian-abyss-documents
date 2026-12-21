@@ -163,7 +163,8 @@ function isCachedAnnotation(value: unknown): value is DocumentAnnotation {
     isAnnotationType(value['type']) &&
     isAnchor(value['anchor']) &&
     hasAnnotationMetadata(value) &&
-    isCapabilities(value['capabilities'])
+    isCapabilities(value['capabilities']) &&
+    !(value['type'] === 'free-text' && value['capabilities'].comment.available)
   );
 }
 

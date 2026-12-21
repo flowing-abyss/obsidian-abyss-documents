@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { adaptImageInversion } from './pdfjs-images.mjs';
 import { adaptInk } from './pdfjs-ink.mjs';
 import { adaptCoreOwner } from './pdfjs-owner-window.mjs';
 
@@ -49,7 +50,8 @@ export function adaptPdfjsCoreSource(source) {
         await cancellation?.catch(() => {});
       }`,
     );
-  return adaptInk(adaptCoreOwner(adaptPdfjsLayerDimensions(source).replace(body, wrapped)));
+  const core = adaptCoreOwner(adaptPdfjsLayerDimensions(source).replace(body, wrapped));
+  return adaptInk(adaptImageInversion(core));
 }
 
 export function createPdfjsCorePlugin() {

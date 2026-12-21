@@ -38,7 +38,7 @@ function createdAnnotation(
     author: '',
     capabilities: {
       color: available,
-      comment: available,
+      comment: options.type === 'free-text' ? { available: false, reason } : available,
       conversions: { highlight: available, underline: available },
       deletion: available,
       geometry: available,

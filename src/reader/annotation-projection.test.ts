@@ -78,6 +78,22 @@ function renumberedOverlapProjection(): AnnotationProjection {
 }
 
 describe('AnnotationProjection', () => {
+  it('honors a snapshot that permits editing but forbids separate comments', () => {
+    const projection = new AnnotationProjection();
+    projection.upsert({ ...viewportAnnotation('label'), type: 'free-text', canComment: false });
+    expect(projection.snapshot()[0]).toMatchObject({
+      writable: true,
+      annotation: {
+        capabilities: {
+          comment: { available: false },
+          metadata: { available: false },
+          color: { available: true },
+          deletion: { available: true },
+        },
+      },
+    });
+  });
+
   it('keeps a verified row when only nested DTO property order changes', () => {
     const projection = new AnnotationProjection();
     const annotation = verifiedAnnotation('stable-id');

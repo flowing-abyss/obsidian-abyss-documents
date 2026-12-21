@@ -1763,7 +1763,7 @@ function annotationFromViewport(snapshot: ViewportAnnotationSnapshot): DocumentA
     comment: snapshot.comment ?? '',
     tags: Object.freeze([...snapshot.tags]),
     links: Object.freeze([...snapshot.links]),
-    capabilities: capabilities(snapshot.writable ?? false),
+    capabilities: capabilities(snapshot.writable ?? false, snapshot.canComment),
   };
   return Object.freeze(annotation);
 }
@@ -1786,7 +1786,7 @@ function annotationGeometry(rects: ViewportAnnotationSnapshot['rects']): Annotat
   };
 }
 
-function capabilities(writable: boolean): AnnotationCapabilities {
+function capabilities(writable: boolean, canComment = true): AnnotationCapabilities {
   const available = Object.freeze({ available: true as const });
   const unavailable = Object.freeze({
     available: false as const,
@@ -1796,12 +1796,22 @@ function capabilities(writable: boolean): AnnotationCapabilities {
     }),
   });
   const mutation = writable ? available : unavailable;
+  const comment =
+    writable && !canComment
+      ? Object.freeze({
+          available: false as const,
+          reason: Object.freeze({
+            code: 'unsupported-annotation' as const,
+            message: 'This annotation does not support a separate comment.',
+          }),
+        })
+      : mutation;
   return Object.freeze({
     geometry: mutation,
-    comment: mutation,
+    comment,
     color: mutation,
     deletion: mutation,
-    metadata: mutation,
+    metadata: comment,
     conversions: Object.freeze({ highlight: mutation, underline: mutation }),
   });
 }

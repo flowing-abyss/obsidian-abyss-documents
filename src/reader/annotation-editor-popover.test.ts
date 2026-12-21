@@ -104,6 +104,40 @@ function editComment(popover: AnnotationEditorPopover, value: string): void {
 }
 
 describe('AnnotationEditorPopover', () => {
+  it('keeps color and deletion available while suppressing unavailable comments', () => {
+    const host = document.body.createDiv();
+    const popover = new AnnotationEditorPopover(host);
+    const annotation = editableAnnotation({
+      type: 'free-text',
+      comment: '',
+      capabilities: {
+        ...editableAnnotation().capabilities,
+        comment: {
+          available: false,
+          reason: { code: 'unsupported-annotation', message: 'No separate comment.' },
+        },
+      },
+    });
+    const request = editorRequest({ kind: 'annotation', annotation });
+    popover.open(request);
+    const comment = popover.element.querySelector<HTMLTextAreaElement>('textarea');
+    expect(comment?.disabled).toBe(true);
+    expect(comment?.closest('[hidden]')).not.toBeNull();
+    editComment(popover, 'Do not write');
+    popover.element.querySelector<HTMLButtonElement>('[data-editor-color="#5fb236"]')?.click();
+    expect(request.onUpdate).toHaveBeenCalledExactlyOnceWith({
+      annotations: [annotation],
+      color: '#5fb236',
+    });
+    popover.applyCardAction('delete');
+    expect(request.onDelete).toHaveBeenCalledWith([annotation]);
+    popover.open(editorRequest({ kind: 'annotation', annotation: editableAnnotation() }));
+    expect(comment?.disabled).toBe(false);
+    expect(comment?.closest('[hidden]')).toBeNull();
+    popover.destroy();
+    host.remove();
+  });
+
   it('isolates comment editing from PDF.js global Backspace and clipboard handlers', () => {
     const host = document.body.createDiv();
     const popover = new AnnotationEditorPopover(host);

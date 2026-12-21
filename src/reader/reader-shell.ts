@@ -20,6 +20,7 @@ import type {
   ResolvedAnnotationPanelActivation,
 } from './annotations-panel.js';
 import type { AnnotationSuggestionProvider } from './link-suggestions.js';
+import { PageTurns } from './page-turns.js';
 import { type ReaderFeatures } from './reader-features.js';
 import type { ObsidianTheme } from './reading-profiles.js';
 import { ReaderSidebar, type ReaderSidebarCallbacks, type ReaderSidebarTab } from './sidebar.js';
@@ -68,6 +69,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   private annotationEditorGeneration = 0;
   private editorRowId: string | undefined;
   private quickHighlightState: QuickHighlightState = { armed: false, color: '#ffd400' };
+  private targets: AnnotationTargets | undefined;
   private currentLayout: ReaderLayout = { pages: 'single', scrolling: 'continuous' };
   private sidebarValue: ReaderSidebar | null = null;
   private destroyed = false;
@@ -104,6 +106,16 @@ export class ReaderShell implements AnnotationInteractionHost {
       options.annotationSuggestions ?? null,
       options.sourcePath ?? '',
     );
+    const turns = new PageTurns(
+      this.documentHost,
+      (target, event) => this.touchTurnEnabled(target, event),
+      (side) => {
+        this.intentHandler({ type: side === 1 ? 'next-page' : 'previous-page' });
+      },
+    );
+    this.cleanups.push(() => {
+      turns.unload();
+    });
     if (host.doc.body.hasClass('is-mobile')) this.observeKeyboardInset(host);
     const onKeyDown = (event: KeyboardEvent): void => {
       this.handleReaderShortcut(event);
@@ -160,6 +172,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   }
 
   configureSurface(features: ReaderFeatures, targets: AnnotationTargets | undefined): void {
+    this.targets = targets;
     this.toolbar.setFeatures(features);
     this.annotationEditor.setAnnotationTargets(targets);
   }
@@ -529,11 +542,36 @@ export class ReaderShell implements AnnotationInteractionHost {
     this.intentHandler({ type: event.shiftKey ? 'redo-annotation' : 'undo-annotation' });
   }
 
+  private touchTurnEnabled(target: Element, event: PointerEvent): boolean {
+    return (
+      this.features.pages &&
+      this.currentLayout.scrolling === 'page-by-page' &&
+      !this.annotationEditor.isOpen &&
+      (this.annotationToolbar?.tool ?? 'select') === 'select' &&
+      !hasOpenReaderMenu(this.root) &&
+      !this.tappedAnnotation(target, event)
+    );
+  }
+
+  private tappedAnnotation(target: Element, event: PointerEvent): boolean {
+    return (
+      event.type === 'pointerup' &&
+      this.targets?.isInteractiveMark?.(target, event.clientX, event.clientY) === true
+    );
+  }
+
   private handlePagedNavigationShortcut(event: KeyboardEvent): boolean {
     const intent = this.pagedNavigationIntent(event);
     if (intent === null) return false;
     event.preventDefault();
     event.stopPropagation();
+    // PDF.js removes the current text layer when turning a page. Keep focus
+    // inside this leaf so subsequent keys still reach the reader.
+    const active = this.root.doc.activeElement;
+    if (active !== null && this.documentHost.contains(active)) {
+      const viewport = this.documentHost.querySelector<HTMLElement>('[data-document-viewport]');
+      (viewport ?? this.documentHost).focus({ preventScroll: true });
+    }
     this.intentHandler(intent);
     return true;
   }

@@ -1860,6 +1860,10 @@ async function assertEditablePersistedActivation(
   const popover = $(nativeEditorSelector);
   await popover.waitForDisplayed({ timeout: 5_000 });
   await expect(popover.$('.abyss-annotation-editor-palette')).toBeDisplayed();
+  if (fixture.kind === 'freetext') {
+    await expect(popover.$('textarea[aria-label="Comment"]')).not.toBeDisplayed();
+    await expect(popover.$('textarea[aria-label="Comment"]')).not.toBeEnabled();
+  }
   await expect(popover).not.toHaveText(expect.stringContaining('Read-only'));
   await assertPersistedActivationTrace(sidebar);
 }
@@ -2221,9 +2225,9 @@ async function assertNativeFreeTextEditingUnaffected(selectedNative = false): Pr
   });
 }
 
-async function updateActivatedPersistedAnnotation(comment: string): Promise<void> {
+async function updateActivatedPersistedAnnotation(comment: string | null): Promise<void> {
   const popover = $(nativeEditorSelector);
-  await inputValue(`${nativeEditorSelector} [aria-label="Comment"]`, comment);
+  if (comment !== null) await inputValue(`${nativeEditorSelector} [aria-label="Comment"]`, comment);
   await popover.$('[data-editor-color="#5fb236"]').click();
   await expect(popover.$('[data-editor-color="#5fb236"]')).toHaveAttribute('aria-pressed', 'true');
 }
@@ -3713,7 +3717,7 @@ describe('reader selection-first annotations', () => {
       await $(contextTarget).click({ button: 'right' });
       await assertEditablePersistedActivation(fixture);
       const comment = `Persisted ${fixture.kind} activation`;
-      await updateActivatedPersistedAnnotation(comment);
+      await updateActivatedPersistedAnnotation(fixture.kind === 'freetext' ? null : comment);
       await browser.keys(Key.Escape);
       await $(nativeEditorSelector).waitForDisplayed({ reverse: true, timeout: 5_000 });
       hash = await waitForPdfBytesToChange(workingPath, hash);
@@ -3742,11 +3746,14 @@ describe('reader selection-first annotations', () => {
       await installPersistedActivationTrace(fixture);
       await $('.abyss-annotation-card').moveTo();
       await $('[data-action="annotation-actions"]').click();
-      await chooseCardAction('comment');
+      await chooseCardAction(fixture.kind === 'freetext' ? 'color' : 'comment');
       await assertEditablePersistedActivation(fixture, true);
-      await expect($(`${nativeEditorSelector} [aria-label="Comment"]`)).toHaveValue(
-        fixture.kind === 'freetext' ? 'Persisted FreeText caret caret' : comment,
-      );
+      if (fixture.kind === 'freetext') {
+        expect(native[0]?.contents).toBe('Persisted FreeText caret caret');
+        await expect($('.abyss-annotation-card-quote')).toHaveText(
+          'Persisted FreeText caret caret',
+        );
+      } else await expect($(`${nativeEditorSelector} [aria-label="Comment"]`)).toHaveValue(comment);
       const deletedId = await $('.abyss-annotation-card').getAttribute('data-annotation-id');
       expect(deletedId).not.toBeNull();
       if (fixture.kind === 'ink') {
@@ -3811,7 +3818,7 @@ describe('reader selection-first annotations', () => {
       await expect($(nativeEditorSelector)).not.toBeDisplayed();
       await assertFreshNeutralReader(fixture);
       await $('.abyss-annotation-card').click({ button: 'right' });
-      await chooseCardAction('comment');
+      await chooseCardAction(fixture.kind === 'freetext' ? 'color' : 'comment');
       await assertEditablePersistedActivation(fixture, true);
       await expect($(`${fixture.editorSelector}.selectedEditor`)).toExist();
     });

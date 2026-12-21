@@ -4276,7 +4276,7 @@ function editableKindForAnnotation(
 function annotationIsWritable(annotation: DocumentAnnotation): boolean {
   return (
     annotation.capabilities.color.available &&
-    annotation.capabilities.comment.available &&
+    (annotation.type === 'free-text' || annotation.capabilities.comment.available) &&
     annotation.capabilities.deletion.available
   );
 }

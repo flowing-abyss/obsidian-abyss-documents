@@ -251,6 +251,9 @@
 }
 
 .abyss-documents .abyss-annotation-editor-palette {
+  max-height: min(10rem, 28vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   grid-column: 1;
   grid-row: 1;
   min-width: 0;
@@ -298,7 +301,7 @@
 
 .abyss-documents .abyss-annotation-editor-swatch:focus-visible {
   outline: 2px solid var(--interactive-accent);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
 .abyss-documents .abyss-annotation-editor-metadata {
@@ -319,11 +322,17 @@
   font-family: var(--font-interface);
   font-size: var(--abyss-label);
   field-sizing: content;
+  border: var(--abyss-divider);
+  border-radius: var(--abyss-control-radius);
+  background: var(--background-primary);
+  padding: var(--size-4-1) var(--size-4-2);
+  box-shadow: none;
 }
 
-.abyss-documents .abyss-annotation-editor-comment:focus-visible {
+.abyss-documents .abyss-annotation-editor-comment:focus {
   outline: 2px solid var(--interactive-accent);
-  outline-offset: 2px;
+  outline-offset: -2px;
+  box-shadow: none;
 }
 
 .abyss-documents .abyss-annotation-editor-actions {
@@ -788,7 +797,18 @@
 }
 
 .abyss-documents .abyss-annotation-color-chip-count {
-  min-width: 1ch;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.55em;
+  height: 1.55em;
+  padding-inline: var(--size-4-1);
+  border-radius: 1em;
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+  font-size: 0.92em;
+  font-weight: var(--font-semibold);
   font-variant-numeric: tabular-nums;
   text-align: center;
 }

@@ -71,6 +71,26 @@ describe('PdfWriteBoundary', () => {
     expect((digest.mock.calls[0]?.[1] as ArrayBuffer).byteLength).toBe(4);
   });
 
+  it('reopens unchanged output without rewriting the vault file on annotation focus', async () => {
+    const test = fixture();
+    const expected = await baseTokenFor(test.bytes, 10);
+    const verifyPdf = vi.fn(async () => undefined);
+    const request = {
+      path: test.source.path,
+      expected,
+      bytes: test.bytes.slice(),
+      overwrite: false,
+      verifyPdf,
+      signal: new AbortController().signal,
+    };
+    await expect(test.boundary.write(request)).resolves.toEqual({ token: expected });
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+    expect(verifyPdf).toHaveBeenCalledOnce();
+    test.bytes = new Uint8Array([0, 2, 3, 4]);
+    await expect(test.boundary.write(request)).rejects.toBeInstanceOf(SaveConflictError);
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+  });
+
   it('uses one authoritative preimage read plus one readback for a successful large save', async () => {
     beginPluginActivation();
     endPluginActivation();

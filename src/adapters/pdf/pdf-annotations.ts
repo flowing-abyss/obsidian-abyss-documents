@@ -18,11 +18,13 @@ interface PdfAnnotationData {
   readonly color?: unknown;
   readonly contentsObj?: unknown;
   readonly creationDate?: unknown;
+  readonly defaultAppearanceData?: { readonly fontColor?: unknown };
   readonly id?: unknown;
   readonly inkLists?: unknown;
   readonly isEditable?: unknown;
   readonly modificationDate?: unknown;
   readonly overlaidText?: unknown;
+  readonly popupRef?: unknown;
   readonly quadPoints?: unknown;
   readonly rect?: unknown;
   readonly textContent?: unknown;
@@ -63,6 +65,21 @@ const EDITABLE_CAPABILITIES: AnnotationCapabilities = Object.freeze({
   deletion: AVAILABLE,
   metadata: AVAILABLE,
   conversions: Object.freeze({ highlight: NO_CONVERSION, underline: NO_CONVERSION }),
+});
+
+// PDF.js writes both popup comments and FreeText captions to /Contents.
+export const NO_FREE_TEXT_COMMENT = Object.freeze({
+  available: false as const,
+  reason: Object.freeze({
+    code: 'unsupported-annotation' as const,
+    message: 'A separate comment would replace the text of this annotation.',
+  }),
+});
+
+const FREE_TEXT_CAPABILITIES = Object.freeze({
+  ...EDITABLE_CAPABILITIES,
+  comment: NO_FREE_TEXT_COMMENT,
+  metadata: NO_FREE_TEXT_COMMENT,
 });
 
 type AnnotationPageError = (pageNumber: number, cause: unknown) => void;
@@ -174,7 +191,7 @@ function mapPdfAnnotation(
   annotationIndex: number,
 ): DocumentAnnotation {
   const type = annotationType(source.annotationType);
-  const comment = objectString(source.contentsObj);
+  const { comment, text, displayColor } = annotationContent(source, type);
   const tokens = parseAnnotationTokens(comment);
   return Object.freeze({
     identity:
@@ -192,27 +209,65 @@ function mapPdfAnnotation(
       coordinateSpace: 'page-points-top-left' as const,
       geometry: geometry(source, page.view),
     }),
-    color: color(source.color),
-    selectedText: selectedText(source.overlaidText ?? source.textContent),
+    color: color(displayColor),
+    selectedText: text,
     author: objectString(source.titleObj),
     createdAt: pdfDate(source.creationDate),
     modifiedAt: pdfDate(source.modificationDate),
     comment,
     tags: Object.freeze(tokens.tags.map(({ display }) => display)),
     links: Object.freeze(tokens.links),
-    capabilities:
-      isWritableType(type) && source.isEditable === true
-        ? EDITABLE_CAPABILITIES
-        : READ_ONLY_CAPABILITIES,
+    capabilities: annotationCapabilities(type, source.isEditable, comment),
   });
+}
+
+function annotationContent(
+  source: PdfAnnotationData,
+  type: AnnotationType,
+): {
+  comment: string;
+  text: string | null;
+  displayColor: unknown;
+} {
+  const contents = objectString(source.contentsObj);
+  if (type !== 'free-text')
+    return {
+      comment: contents,
+      text: selectedText(source.overlaidText ?? source.textContent),
+      displayColor: source.color,
+    };
+  const label = freeTextLabel(source, contents);
+  return {
+    comment: source.popupRef != null && contents !== label ? contents : '',
+    text: label,
+    displayColor: source.defaultAppearanceData?.fontColor ?? source.color,
+  };
+}
+
+function freeTextLabel(source: PdfAnnotationData, contents: string): string | null {
+  if (source.popupRef == null && contents.length > 0) return contents;
+  const text = source.textContent;
+  const rendered = Array.isArray(text)
+    ? text.filter((line): line is string => typeof line === 'string').join('\n')
+    : selectedText(text);
+  if (rendered !== null && rendered.length > 0) return rendered;
+  return contents.length > 0 ? contents : null;
 }
 
 function isStructuralAnnotation(value: unknown): boolean {
   return typeof value === 'number' && STRUCTURAL_ANNOTATION_TYPES.has(value);
 }
 
-function isWritableType(type: AnnotationType): boolean {
-  return type === 'highlight' || type === 'ink' || type === 'free-text';
+function annotationCapabilities(
+  type: AnnotationType,
+  editable: unknown,
+  comment: string,
+): AnnotationCapabilities {
+  if (editable !== true) return READ_ONLY_CAPABILITIES;
+  // Even recoloring a FreeText appearance rewrites a distinct popup's /Contents.
+  if (type === 'free-text')
+    return comment.length > 0 ? READ_ONLY_CAPABILITIES : FREE_TEXT_CAPABILITIES;
+  return type === 'highlight' || type === 'ink' ? EDITABLE_CAPABILITIES : READ_ONLY_CAPABILITIES;
 }
 
 function annotationType(value: unknown): AnnotationType {

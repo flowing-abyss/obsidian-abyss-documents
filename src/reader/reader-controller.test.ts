@@ -77,7 +77,7 @@ function annotationRecord(
     comment: '',
     tags: [],
     links: [],
-    capabilities: {} as DocumentAnnotation['capabilities'],
+    capabilities: { comment: { available: true } } as DocumentAnnotation['capabilities'],
   };
 }
 
@@ -4796,6 +4796,11 @@ describe('ReaderController', () => {
     expect(createdViewport.goTo).toHaveBeenNthCalledWith(1, { pageIndex: 0 });
     expect(createdViewport.goTo).toHaveBeenNthCalledWith(2, { pageIndex: 2 });
     expect(createdViewport.goTo).toHaveBeenNthCalledWith(3, { pageIndex: 5 });
+    createdViewport.emit({ type: 'page-change', pageIndex: 5 });
+    shell.send({ type: 'next-page' });
+    shell.send({ type: 'next-page' });
+    expect(createdViewport.goTo).toHaveBeenCalledTimes(4);
+    expect(createdViewport.goTo).toHaveBeenLastCalledWith({ pageIndex: 6 });
     expect(createdViewport.stepScale).toHaveBeenCalledWith(1);
   });
 
@@ -4824,7 +4829,7 @@ describe('ReaderController', () => {
     const notice = vi.spyOn(Notice.prototype, 'constructor__');
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await controller.open(pdf, createDiv());
-    createdViewport.emit({ type: 'page-change', pageIndex: 1 });
+    createdViewport.emit({ type: 'page-change', pageIndex: 2 });
 
     shell.send({ type: 'previous-page' });
     shell.send({ type: 'previous-page' });
@@ -5085,6 +5090,11 @@ describe('ReaderController', () => {
     host.doc.body.removeClass('theme-light');
     host.doc.body.addClass('theme-dark');
     const createdViewport = viewport();
+    const shell = capturingShellFactory();
+    createdViewport.setReadingColors.mockImplementation((colors: ReturnType<typeof resolved>) => {
+      createdViewport.value.imagesInverted =
+        colors.pageColors.background === BUILTIN_PROFILES.dark.background;
+    });
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
     const profiles = profileState({
@@ -5092,7 +5102,7 @@ describe('ReaderController', () => {
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
-      undefined,
+      shell.createShell,
       profiles.value,
     );
     await controller.open(pdf, host);
@@ -5106,6 +5116,7 @@ describe('ReaderController', () => {
       imageDim: BUILTIN_PROFILES.dark.imageDim,
     });
 
+    expect(shell.created.toolbar.imagesInverted).toBe(true);
     host.doc.body.removeClass('theme-dark');
     host.doc.body.addClass('theme-light');
     await vi.waitFor(() => {
@@ -5120,6 +5131,7 @@ describe('ReaderController', () => {
       });
     });
 
+    expect(shell.created.toolbar.imagesInverted).toBe(false);
     expect(profiles.profiles[pdf.path]).toBe('follow-obsidian');
     expect(profiles.updateProfile).not.toHaveBeenCalled();
   });
