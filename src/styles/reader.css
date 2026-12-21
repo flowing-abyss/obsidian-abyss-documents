@@ -1522,6 +1522,29 @@
   z-index: 0;
 }
 
+.abyss-documents .abyss-pdf-comment-indicator {
+  --icon-size: 15px;
+  --icon-stroke: 2px;
+
+  position: absolute;
+  z-index: 5;
+  top: clamp(2px, calc(var(--abyss-comment-y) - 13px), 100% - 17px);
+  left: clamp(2px, calc(var(--abyss-comment-x) + 2px), 100% - 17px);
+  display: grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  color: var(--text-on-accent);
+  pointer-events: none;
+  user-select: none;
+}
+
+/* Fill the Lucide speech bubble and keep the text strokes legible. */
+.abyss-documents .abyss-pdf-comment-indicator .svg-icon > :first-child {
+  stroke: var(--interactive-accent);
+  fill: var(--interactive-accent);
+}
+
 .abyss-documents .abyss-pdf-markup {
   position: absolute;
   inset: 0;

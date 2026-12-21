@@ -140,6 +140,56 @@ describe('ReaderShell', () => {
     host.remove();
   });
 
+  it('switches shapes and colors on the same focusable button, including after a toolbar refresh', () => {
+    const entries = captureMenuItems();
+    const host = document.body.createDiv();
+    const send = vi.fn();
+    const shell = new ReaderShell(host, send);
+    const tools = ['rectangle', 'ellipse', 'arrow'] as const;
+    const palette = [{ color: '#123456', name: 'Blue', meaning: '' }];
+    const toolbar = shell.configureAnnotationToolbar(palette, null, false, tools);
+    const button = toolbar.root.querySelector<HTMLButtonElement>(
+      '[data-annotation-tool="rectangle"]',
+    );
+    if (button === null) throw new Error('Missing shape button');
+    expect(toolbar.root.querySelectorAll('button')).toHaveLength(2);
+    button.focus();
+    button.dispatchEvent(new MouseEvent('contextmenu'));
+    expect(entries.map((item) => item.title)).toEqual(['Rectangle', 'Ellipse', 'Arrow', 'Blue']);
+    expect(entries[0]?.checked).toBe(true);
+    entries[2]?.click();
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'set-annotation-tool',
+      tool: 'arrow',
+      color: '#123456',
+    });
+    toolbar.setTool('arrow');
+    expect(toolbar.root.querySelector('[data-annotation-tool=arrow]')).toBe(button);
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(button.getAttribute('aria-label')).toBe('Arrow, Blue');
+    expect(button.querySelectorAll('.abyss-reader-tool-color')).toHaveLength(1);
+    toolbar.setTool('select');
+    button.click();
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'set-annotation-tool',
+      tool: 'arrow',
+      color: '#123456',
+    });
+    entries.length = 0;
+    const refreshed = shell.configureAnnotationToolbar(palette, null, false, tools);
+    const next = refreshed.root.querySelector<HTMLButtonElement>('[data-annotation-tool=arrow]');
+    next?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    expect(entries.find((i) => i.title === 'Arrow')?.checked).toBe(true);
+    entries.find((i) => i.title === 'Blue')?.click();
+    expect(send).toHaveBeenLastCalledWith({
+      type: 'set-annotation-color',
+      tool: 'arrow',
+      color: '#123456',
+    });
+    shell.destroy();
+    host.remove();
+  });
+
   it.each([
     ['area', 'Area'],
     ['underline', 'Underline'],

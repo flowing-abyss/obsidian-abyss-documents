@@ -3,7 +3,10 @@ import type { AnnotationTool } from '../document-core/annotation-interaction.js'
 import {
   ANNOTATION_TOOLS,
   DEFAULT_TOOLS,
+  SHAPES,
+  isShape,
   type AnnotationPaletteEntry,
+  type ShapeTool,
   type WritableAnnotationTool,
 } from '../settings.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
@@ -38,6 +41,7 @@ interface AnnotationToolbarOptions {
   readonly supportsEraser?: boolean;
   readonly supportsPenStyle?: boolean;
   readonly penStyle?: PenStyle | undefined;
+  readonly shape?: ShapeTool | undefined;
 }
 
 export class AnnotationToolbar {
@@ -48,6 +52,13 @@ export class AnnotationToolbar {
   private readonly choices: ReadonlyArray<(typeof ANNOTATION_TOOLS)[number]>;
   private readonly toolColors = new Map<WritableAnnotationTool, string>();
   private style: PenStyle;
+  private readonly shapes: ReadonlyArray<(typeof SHAPES)[number]>;
+  private shapeButton?: HTMLButtonElement;
+  private selectedShape: ShapeTool | undefined;
+
+  get shape(): ShapeTool | undefined {
+    return this.selectedShape;
+  }
 
   private currentTool: AnnotationTool = 'select';
   private erasing = false;
@@ -62,9 +73,15 @@ export class AnnotationToolbar {
     const { tools = DEFAULT_TOOLS, readOnlyReason = null } = options;
     this.style = options.penStyle ?? { thickness: 1, opacity: 100 };
     this.choices = ANNOTATION_TOOLS.filter(({ tool }) => tools.includes(tool));
+    this.shapes = SHAPES.filter(({ tool }) => tools.includes(tool));
+    this.selectedShape =
+      this.shapes.find(({ tool }) => tool === options.shape)?.tool ?? this.shapes[0]?.tool;
     this.root = ownerWindow(host).createDiv();
     this.root.className = 'abyss-annotation-toolbar';
-    this.root.toggleAttribute('data-many-tools', this.choices.length > 6);
+    this.root.toggleAttribute(
+      'data-many-tools',
+      this.choices.length - Math.max(0, this.shapes.length - 1) > 6,
+    );
     this.root.dataset['region'] = 'annotation-toolbar';
     this.root.setAttribute('role', 'group');
     this.root.setAttribute('aria-label', 'Annotation tools');
@@ -86,6 +103,7 @@ export class AnnotationToolbar {
 
   private addToolControls(readOnlyReason: string | null): void {
     for (const choice of this.choices) {
+      if (isShape(choice.tool) && choice.tool !== this.selectedShape) continue;
       const button = this.iconButton(choice.label, choice.icon);
       button.dataset['annotationTool'] = choice.tool;
       button.disabled = readOnlyReason !== null;
@@ -96,6 +114,10 @@ export class AnnotationToolbar {
           : 'Right-click, hold or press Down for colors',
       );
       this.addToolColorMarker(button);
+      if (isShape(choice.tool)) {
+        this.bindShapes(button);
+        continue;
+      }
       this.menus.bindPrimary(
         button,
         (menu) => {
@@ -108,10 +130,56 @@ export class AnnotationToolbar {
     }
   }
 
+  private bindShapes(button: HTMLButtonElement): void {
+    this.shapeButton = button;
+    button.dataset['annotationGroup'] = 'shapes';
+    button.setAttribute(
+      'aria-description',
+      'Right-click, hold or press Down for shapes and colors',
+    );
+    this.menus.bindPrimary(
+      button,
+      (menu) => {
+        const active = this.selectedShape;
+        if (active === undefined) return;
+        if (this.shapes.length > 1) {
+          for (const { icon, label, tool } of this.shapes)
+            menu.addItem((item) =>
+              item
+                .setTitle(label)
+                .setIcon(icon)
+                .setChecked(tool === active)
+                .onClick(() => {
+                  this.chooseTool(tool);
+                }),
+            );
+          menu.addSeparator();
+        }
+        this.populatePalette(menu, active);
+      },
+      () => {
+        const active = this.selectedShape;
+        if (active !== undefined) this.chooseTool(this.currentTool === active ? 'select' : active);
+      },
+    );
+  }
+
+  private reflectShape(tool: AnnotationTool): void {
+    const button = this.shapeButton;
+    if (button === undefined || this.selectedShape === tool) return;
+    const shape = this.shapes.find((choice) => choice.tool === tool);
+    if (shape === undefined) return;
+    this.selectedShape = shape.tool;
+    button.dataset['annotationTool'] = shape.tool;
+    button.replaceChildren();
+    setIcon(button, shape.icon);
+    this.addToolColorMarker(button);
+  }
+
   private get compactTool(): WritableAnnotationTool | undefined {
-    return this.currentTool === 'select' || !this.hasTool(this.currentTool)
-      ? this.choices[0]?.tool
-      : this.currentTool;
+    if (this.currentTool !== 'select' && this.hasTool(this.currentTool)) return this.currentTool;
+    const first = this.choices[0]?.tool;
+    return first !== undefined && isShape(first) ? this.selectedShape : first;
   }
 
   addCompactChoices(menu: Menu): void {
@@ -161,6 +229,7 @@ export class AnnotationToolbar {
   setTool(tool: AnnotationTool, erase = false): void {
     this.erasing = tool === 'ink' && erase;
     this.currentTool = tool;
+    this.reflectShape(tool);
     this.root.dataset['annotationMode'] = tool === 'highlight' ? 'sticky-highlight' : tool;
     for (const button of Array.from(
       this.root.querySelectorAll<HTMLElement>('[data-annotation-tool]'),

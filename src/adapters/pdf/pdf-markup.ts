@@ -12,6 +12,7 @@ import {
   type MarkupTool,
 } from '../../document-core/annotations.js';
 import type { ViewportAnnotationChange } from '../../document-core/document.js';
+import { markCommentIndicator } from './pdf-comment-indicators.js';
 import {
   asDocumentMark,
   importedMark,
@@ -47,6 +48,7 @@ interface Drag {
 export class PdfMarkup {
   color = '#ffd400';
   private tool: MarkupTool | null = null;
+  private readonly indicators = new WeakMap<SVGSVGElement, HTMLElement>();
   private readonly marks = new Map<string, Mark>();
   private readonly ambiguous = new Set<string>();
   private readonly touched = new Set<string>();
@@ -107,8 +109,15 @@ export class PdfMarkup {
   }
   private paint(view: MarkupView, mark: Mark): void {
     const svg = paintMark(view, mark);
+    if (mark.comment.trim().length > 0) this.indicators.set(svg, markCommentIndicator(view, mark));
     if (mark.key === this.selected)
       svg.firstElementChild?.setAttribute('data-abyss-annotation-selected', 'true');
+  }
+  private removeMark(id: string): void {
+    const svg = this.node(id)?.ownerSVGElement;
+    if (svg == null) return;
+    this.indicators.get(svg)?.remove();
+    svg.remove();
   }
   private node(id: string): SVGPathElement | null {
     const mark = this.marks.get(id);
@@ -215,7 +224,7 @@ export class PdfMarkup {
     if (deleted && mark.id === undefined) this.host.storage.remove(key);
     else this.host.storage.setValue(key, { ...mark, deleted });
     this.touched.add(nativeId);
-    this.node(nativeId)?.ownerSVGElement?.remove();
+    this.removeMark(nativeId);
     if (deleted) {
       this.marks.delete(nativeId);
       this.host.change({ operation: 'remove', nativeId });

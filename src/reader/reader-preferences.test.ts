@@ -28,16 +28,24 @@ function setup(
 describe('reader preferences', () => {
   it('edits named toolbar choices as one draft and permits hiding every optional tool', async () => {
     const { modal, save, click, field } = setup('tools');
-    expect(field('Arrow').checked).toBe(true);
+    expect(field('Shapes').checked).toBe(true);
     expect(field('Ink').checked).toBe(true);
     expect(field('Sticky Highlight').checked).toBe(false);
-    expect(modal.contentEl.querySelectorAll('input[type="checkbox"]')).toHaveLength(10);
-    field('Arrow').click();
+    expect(modal.contentEl.querySelectorAll('input[type="checkbox"]')).toHaveLength(8);
+    field('Shapes').click();
     field('Ink').click();
     expect(save).not.toHaveBeenCalled();
     click('save');
     await expect(modal.waitForChoice()).resolves.toBe(true);
     expect(save).toHaveBeenCalledExactlyOnceWith({ tools: [] });
+  });
+
+  it('pins the three drawing variants together without enabling Area', async () => {
+    const { save, click, field, modal } = setup('tools', []);
+    field('Shapes').click();
+    click('save');
+    await expect(modal.waitForChoice()).resolves.toBe(true);
+    expect(save).toHaveBeenCalledWith({ tools: ['rectangle', 'ellipse', 'arrow'] });
   });
 
   it('resets the toolbar draft without saving until confirmed', async () => {

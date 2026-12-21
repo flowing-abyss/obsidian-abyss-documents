@@ -137,6 +137,7 @@ interface PdfAnnotationUiManager {
 }
 
 interface PdfNativeEditorReference {
+  readonly hasComment?: boolean;
   serializeDraw?(copy: boolean): { points: unknown };
   enterInEditMode?(): void;
   readonly annotationElementId?: string | null | undefined;
@@ -1742,6 +1743,7 @@ export class PdfAnnotationEditor {
   }
 
   resolveNativeEditor(internalId: string): {
+    readonly hasComment?: boolean | undefined;
     readonly color: string | null;
     readonly id: string;
     readonly kind: PdfEditableAnnotationKind;
@@ -1754,7 +1756,9 @@ export class PdfAnnotationEditor {
     const mode = native?.mode;
     if (id === undefined || id.length === 0 || typeof mode !== 'number') return null;
     const kind = this.editableKindForMode(mode);
-    return kind === null ? null : { color: nativeEditorColor(native), id, kind, mode };
+    return kind === null
+      ? null
+      : { color: nativeEditorColor(native), id, kind, mode, hasComment: native?.hasComment };
   }
 
   onNativeTextEdit(listener: () => boolean): () => void {

@@ -4,6 +4,18 @@ export type PageColors = Pick<ResolvedReadingColors, 'background' | 'foreground'
 
 export type WritableAnnotationTool = Exclude<AnnotationTool, 'select'>;
 
+export const SHAPES = [
+  { icon: 'rectangle-horizontal', label: 'Rectangle', tool: 'rectangle' },
+  { icon: 'circle', label: 'Ellipse', tool: 'ellipse' },
+  { icon: 'move-up-right', label: 'Arrow', tool: 'arrow' },
+] as const;
+
+export type ShapeTool = (typeof SHAPES)[number]['tool'];
+
+export function isShape(tool: AnnotationTool): tool is ShapeTool {
+  return SHAPES.some((shape) => shape.tool === tool);
+}
+
 export const ANNOTATION_TOOLS = [
   { icon: 'highlighter', label: 'Sticky Highlight', tool: 'highlight' },
   { icon: 'pen-tool', label: 'Ink', tool: 'ink' },
@@ -12,9 +24,7 @@ export const ANNOTATION_TOOLS = [
   { icon: 'underline', label: 'Underline', tool: 'underline' },
   { icon: 'sticky-note', label: 'Sticky Note', tool: 'text-note' },
   { icon: 'strikethrough', label: 'Strikethrough', tool: 'strikeout' },
-  { icon: 'rectangle-horizontal', label: 'Rectangle', tool: 'rectangle' },
-  { icon: 'circle', label: 'Ellipse', tool: 'ellipse' },
-  { icon: 'move-up-right', label: 'Arrow', tool: 'arrow' },
+  ...SHAPES,
 ] as const satisfies ReadonlyArray<{ tool: WritableAnnotationTool; label: string; icon: string }>;
 
 export const DEFAULT_TOOLS: readonly WritableAnnotationTool[] = [

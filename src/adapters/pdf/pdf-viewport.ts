@@ -34,6 +34,7 @@ import {
 import { PdfAnnotationPaint } from './pdf-annotation-paint.js';
 import { inkGeometry } from './pdf-annotations.js';
 import { PdfCommentBridge, type PdfJsCommentManagerRuntime } from './pdf-comment-bridge.js';
+import { PdfCommentIndicators } from './pdf-comment-indicators.js';
 import type { MarkupView } from './pdf-markup-geometry.js';
 import { PdfMarkup } from './pdf-markup.js';
 import {
@@ -338,6 +339,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private annotationSnapshotFrame: number | null = null;
   private annotationModeExitBarrier: AnnotationModeExitBarrier | null = null;
   private annotationModeExitGeneration = 0;
+  private readonly commentIndicators = new PdfCommentIndicators();
   private mountedAnnotationSnapshots = new Map<string, ViewportAnnotationSnapshot>();
   private lastQuery = '';
   private readonly failedPages = new Set<number>();
@@ -858,6 +860,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.clearPendingInteractions();
     this.currentSelection = null;
     this.mountedAnnotationSnapshots.clear();
+    this.commentIndicators.clear();
     this.cancelAnnotationModeExitBarrier();
     this.cancelAnnotationSnapshotFrame();
   }
@@ -1218,6 +1221,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       const snapshot = this.snapshotForMountedAnnotation(node);
       if (snapshot !== null) snapshots.set(snapshot.nativeId, snapshot);
     }
+    this.commentIndicators.flush();
     return [...snapshots.values()];
   }
 
@@ -1249,6 +1253,17 @@ export class PdfDocumentViewport implements DocumentViewport {
     return inkGeometry(this.annotationEditorInstance?.inkSamples(id), dims.pageY + dims.pageHeight);
   }
 
+  private observeComment(
+    node: HTMLElement,
+    nativeId: string,
+    pageIndex: number,
+    binding: ReturnType<PdfAnnotationEditor['resolveNativeEditor']>,
+  ): void {
+    const view = this.viewer?.getPageView(pageIndex) as MarkupView | undefined;
+    if (view !== undefined)
+      this.commentIndicators.observe(node, nativeId, view, binding?.hasComment);
+  }
+
   private createMountedAnnotationSnapshot(
     node: HTMLElement,
     context: MountedAnnotationContext,
@@ -1256,6 +1271,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     binding: ReturnType<PdfAnnotationEditor['resolveNativeEditor']>,
   ): ViewportAnnotationSnapshot {
     const { internalId: runtimeId, pageIndex } = context;
+    this.observeComment(node, nativeId, pageIndex, binding);
     const selected = this.annotationSelectionFor(node, pageIndex);
     const selectedText = annotationNodeSelectedText(node, selected);
     const color = binding === null ? annotationNodeColor(node) : (binding.color ?? undefined);

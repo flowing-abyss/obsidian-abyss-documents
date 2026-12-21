@@ -175,7 +175,10 @@ export class ReaderToolbar {
     for (const element of this.root.querySelectorAll<HTMLButtonElement | HTMLInputElement>(
       'button,input',
     )) {
-      const key = element.dataset['control'] ?? element.dataset['annotationTool'];
+      const key =
+        element.dataset['control'] ??
+        element.dataset['annotationGroup'] ??
+        element.dataset['annotationTool'];
       if (key !== undefined) controls.set(key, element);
     }
     this.focus = new RovingButtons(this.root, controls, 'toolbar');

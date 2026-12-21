@@ -235,6 +235,17 @@ export function mapPdfAnnotation(
   });
 }
 
+export function commentedAnnotationIds(raw: readonly unknown[]): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const item of raw) {
+    const source = item as PdfAnnotationData | null;
+    if (typeof source?.id !== 'string' || source.abyssKind !== undefined) continue;
+    const comment = annotationContent(source, annotationType(source.annotationType)).comment;
+    if (comment.trim().length > 0) ids.add(source.id);
+  }
+  return ids;
+}
+
 function annotationContent(
   source: PdfAnnotationData,
   type: AnnotationType,

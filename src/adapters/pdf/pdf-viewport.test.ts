@@ -588,6 +588,77 @@ async function annotationBarrierFixture(
 }
 
 describe('PdfDocumentViewport', () => {
+  it('prefers live comments over stale originals regardless of layer order', async () => {
+    const { host, runtime, eventBus, viewer, viewport } = await annotationBarrierFixture([
+      ['note'],
+    ]);
+    const page = host.querySelector<HTMLElement>('[data-page-number="1"]');
+    const original = host.querySelector<HTMLElement>('[data-annotation-id="note"]');
+    if (page === null || original === null) throw new Error('Missing test annotation');
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 800));
+    const layer = page.createDiv({ cls: 'annotationEditorLayer' });
+    const editor = layer.createDiv({ cls: 'highlightEditor' });
+    editor.id = 'local';
+    vi.spyOn(editor, 'getBoundingClientRect').mockReturnValue(new DOMRect(25, 70, 95, 20));
+    const live = { hasComment: true, mode: 9, uid: 'note', editorType: 'highlight' };
+    const uiManager = annotationManager(null, [['local', live]]);
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
+    const icons = () => page.querySelectorAll<HTMLElement>('.abyss-pdf-comment-indicator');
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()).toHaveLength(1);
+    expect(icons()[0]?.style.getPropertyValue('--abyss-comment-x')).toBe('20%');
+    page.prepend(layer);
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()).toHaveLength(1);
+    live.hasComment = false;
+    original.dataset['comment'] = 'old comment';
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()).toHaveLength(0);
+    live.hasComment = true;
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()).toHaveLength(1);
+    await viewport.destroy();
+    expect(icons()).toHaveLength(0);
+  });
+
+  it('marks saved comments once, skipping labels, blank text and deleted annotations', async () => {
+    const deleted = new Set<string>();
+    const { host, runtime, viewer, viewport } = await annotationBarrierFixture(
+      [['note', 'label', 'blank']],
+      deleted,
+    );
+    const page = host.querySelector<HTMLElement>('[data-page-number="1"]');
+    const original = host.querySelector<HTMLElement>('[data-annotation-id="note"]');
+    if (page === null || original === null) throw new Error('Missing test annotation');
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 800));
+    const view = viewer.getPageView(0);
+    if (view === undefined) throw new Error('Missing test page');
+    Object.assign(view, {
+      annotationLayer: {
+        abyssAnnotations: [
+          { id: 'note', annotationType: 9, contentsObj: { str: 'привет!' } },
+          { id: 'label', annotationType: 3, contentsObj: { str: 'label' } },
+          { id: 'blank', annotationType: 15, contentsObj: { str: '  ' } },
+        ],
+      },
+    });
+    const icons = () => page.querySelectorAll('.abyss-pdf-comment-indicator');
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()).toHaveLength(1);
+    const icon = icons()[0];
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()[0]).toBe(icon);
+    original.dataset['comment'] = ' ';
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()).toHaveLength(0);
+    delete original.dataset['comment'];
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()).toHaveLength(1);
+    deleted.add('note');
+    dispatchAnnotationLayer(runtime, 1);
+    expect(icons()).toHaveLength(0);
+    await viewport.destroy();
+  });
   it('converts every selection client rectangle through its rendered page viewport', async () => {
     const { host, viewport } = await mountedViewport(3);
     const page = host.querySelector<HTMLElement>('[data-page-number="1"]');

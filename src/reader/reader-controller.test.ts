@@ -3200,6 +3200,12 @@ describe('ReaderController', () => {
         .querySelector('[data-annotation-tool="select"]')
         ?.getAttribute('aria-pressed'),
     ).toBe('true');
+    expect(shell.created.annotationToolbar?.hasTool('rectangle')).toBe(false);
+    Object.assign(state.value, { annotations: { tools: ['ink', 'arrow'] } });
+    controller.refreshReadingSettings();
+    expect(shell.created.annotationToolbar?.hasTool('rectangle')).toBe(true);
+    expect(shell.created.annotationToolbar?.hasTool('ellipse')).toBe(true);
+    expect(shell.created.root.querySelectorAll('[data-annotation-group="shapes"]')).toHaveLength(1);
     await controller.close();
   });
 

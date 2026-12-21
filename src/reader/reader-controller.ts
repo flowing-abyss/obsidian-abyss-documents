@@ -58,6 +58,8 @@ import {
   ANNOTATION_TOOLS,
   DEFAULT_PALETTE,
   DEFAULT_TOOLS,
+  SHAPES,
+  isShape,
   type AnnotationPaletteEntry,
 } from '../settings.js';
 import type {
@@ -2053,8 +2055,9 @@ export class ReaderController {
 
   private visibleTools(editor: AnnotationEditor | null): readonly WritableAnnotationTool[] {
     const tools = this.profileState.annotations?.tools ?? DEFAULT_TOOLS;
-    return editor?.setMarkupColor === undefined
-      ? tools.filter((tool) => !isMarkupTool(tool))
+    if (editor?.setMarkupColor === undefined) return tools.filter((tool) => !isMarkupTool(tool));
+    return tools.some(isShape)
+      ? [...tools.filter((tool) => !isShape(tool)), ...SHAPES.map((shape) => shape.tool)]
       : tools;
   }
 

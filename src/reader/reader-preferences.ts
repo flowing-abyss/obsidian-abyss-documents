@@ -3,6 +3,8 @@ import {
   ANNOTATION_TOOLS,
   DEFAULT_PALETTE,
   DEFAULT_TOOLS,
+  SHAPES,
+  isShape,
   validPalette,
   type AnnotationPaletteEntry,
   type PageColors,
@@ -162,19 +164,26 @@ function toolsDraft(host: HTMLElement, tools: readonly WritableAnnotationTool[])
     text: 'Choose which tools to show. In a narrow pane, open More options to switch tools.',
   });
   const grid = host.createDiv({ cls: 'abyss-tool-grid' });
-  const controls = ANNOTATION_TOOLS.map(({ icon, label, tool }) => {
+  const pins = [
+    ...ANNOTATION_TOOLS.filter(({ tool }) => !isShape(tool)),
+    { label: 'Shapes', icon: 'shapes', tool: 'shapes' } as const,
+  ];
+  const controls = pins.map(({ icon, label, tool }) => {
+    const variants = tool === 'shapes' ? SHAPES.map((shape) => shape.tool) : [tool];
     const row = grid.createEl('label', { cls: 'abyss-tool-option' });
     const input = row.createEl('input', {
       type: 'checkbox',
       attr: { 'aria-label': label, 'data-tool': tool },
     });
-    input.checked = tools.includes(tool);
+    input.checked = variants.some((variant) => tools.includes(variant));
     const mark = row.createSpan({ cls: 'abyss-tool-icon', attr: { 'aria-hidden': 'true' } });
     setIcon(mark, icon);
     row.createSpan({ text: label });
-    return { tool, input };
+    return { variants, input };
   });
-  return () => ({ tools: controls.filter(({ input }) => input.checked).map(({ tool }) => tool) });
+  return () => ({
+    tools: controls.filter(({ input }) => input.checked).flatMap(({ variants }) => variants),
+  });
 }
 
 function customDraft(host: HTMLElement, colors: PageColors): Draft {

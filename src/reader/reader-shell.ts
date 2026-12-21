@@ -209,6 +209,7 @@ export class ReaderShell implements AnnotationInteractionHost {
     tools?: readonly WritableAnnotationTool[],
   ): AnnotationToolbar {
     const penStyle = this.annotationToolbarValue?.penStyle;
+    const shape = this.annotationToolbarValue?.shape;
     this.annotationToolbarValue?.destroy();
     this.annotationToolbarValue = new AnnotationToolbar(
       this.toolbar.annotationHost,
@@ -220,6 +221,7 @@ export class ReaderShell implements AnnotationInteractionHost {
         supportsEraser: typeof support === 'boolean' ? support : support.eraser,
         supportsPenStyle: typeof support === 'boolean' || support.penStyle,
         penStyle,
+        shape,
       },
     );
     this.toolbar.attachAnnotations(this.annotationToolbarValue);

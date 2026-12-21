@@ -151,6 +151,33 @@ describe('PDF markup tools', () => {
     expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({ id: '7R', deleted: false });
     s.layer.destroy();
   });
+  it('shows one comment icon on a shape through undo and remount and removes it when cleared', () => {
+    const s = setup();
+    s.layer.setTool('ellipse');
+    s.pointer('pointerdown');
+    s.pointer('pointerup', 100, 125);
+    const id = s.div.querySelector('[data-abyss-markup]')?.getAttribute('data-annotation-id');
+    if (id == null) throw new Error('Missing shape');
+    const icons = () => s.div.querySelectorAll('.abyss-pdf-comment-indicator');
+    expect(icons()).toHaveLength(0);
+    s.layer.update(id, { comment: 'note' });
+    expect(icons()).toHaveLength(1);
+    expect(icons()[0]?.getAttribute('aria-label')).toBe('Has comment');
+    const icon = s.div.querySelector<HTMLElement>('.abyss-pdf-comment-indicator');
+    expect(icon?.style.getPropertyValue('--abyss-comment-x')).toBe('25%');
+    expect(icon?.style.getPropertyValue('--abyss-comment-y')).toBe('10%');
+    s.layer.update(id, { comment: '   ' });
+    expect(icons()).toHaveLength(0);
+    s.commands[s.commands.length - 1]?.undo();
+    expect(icons()).toHaveLength(1);
+    s.div.replaceChildren();
+    s.layer.render(0);
+    s.layer.render(0);
+    expect(icons()).toHaveLength(1);
+    s.layer.remove(id);
+    expect(icons()).toHaveLength(0);
+    s.layer.destroy();
+  });
   it('cleans up detached cached pages on undo and keeps copied pages independent', () => {
     const s = setup();
     s.layer.setTool('rectangle');
