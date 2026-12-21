@@ -533,7 +533,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   }
 
   private handleReaderShortcut(event: KeyboardEvent): void {
-    if (this.handlePagedNavigationShortcut(event)) return;
+    if (this.handleNavigationShortcut(event)) return;
     if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
     const key = event.key.toLocaleLowerCase();
     if (key === 'f' && this.features.tabs.includes('search')) {
@@ -571,43 +571,59 @@ export class ReaderShell implements AnnotationInteractionHost {
     );
   }
 
-  private handlePagedNavigationShortcut(event: KeyboardEvent): boolean {
-    const intent = this.pagedNavigationIntent(event);
-    if (intent === null) return false;
+  private handleNavigationShortcut(event: KeyboardEvent): boolean {
+    const { key } = event;
+    const axis = this.navigationAxis(key);
+    if (axis === null || !this.navigationEnabled(event)) return false;
+    const viewport =
+      this.documentHost.querySelector<HTMLElement>('[data-document-viewport]') ?? this.documentHost;
     event.preventDefault();
     event.stopPropagation();
-    // PDF.js removes the current text layer when turning a page. Keep focus
-    // inside this leaf so subsequent keys still reach the reader.
+    // Scrolling or turning a page can detach the focused text layer.
     const active = this.root.doc.activeElement;
-    if (active !== null && this.documentHost.contains(active)) {
-      const viewport = this.documentHost.querySelector<HTMLElement>('[data-document-viewport]');
-      (viewport ?? this.documentHost).focus({ preventScroll: true });
+    if (active !== viewport && this.documentHost.contains(active))
+      viewport.focus({ preventScroll: true });
+    if (axis === 'vertical') {
+      // Native key repeat advances the same scroll container across page boundaries.
+      viewport.scrollTop += key === 'ArrowDown' ? 40 : -40;
+      return true;
     }
-    this.intentHandler(intent);
+    this.intentHandler({ type: key === 'ArrowLeft' ? 'previous-page' : 'next-page' });
     return true;
   }
 
-  private pagedNavigationIntent(event: KeyboardEvent): ReaderShellIntent | null {
-    if (!this.pagedNavigationEnabled(event)) return null;
-    const target = event.target;
-    const owner = this.root.ownerDocument.defaultView;
-    if (owner === null || !(target instanceof owner.Element)) return null;
-    if (target.closest('[data-region="sidebar"], [data-region="toolbar"]') !== null) return null;
-    if (event.key === 'ArrowLeft') return { type: 'previous-page' };
-    return event.key === 'ArrowRight' ? { type: 'next-page' } : null;
+  private navigationAxis(key: string): 'horizontal' | 'vertical' | null {
+    if (key === 'ArrowLeft' || key === 'ArrowRight') return 'horizontal';
+    if (this.currentLayout.scrolling === 'continuous' && (key === 'ArrowDown' || key === 'ArrowUp'))
+      return 'vertical';
+    return null;
   }
 
-  private pagedNavigationEnabled(event: KeyboardEvent): boolean {
+  private navigationEnabled(event: KeyboardEvent): boolean {
+    if (
+      !this.features.pages ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.shiftKey
+    )
+      return false;
     return (
-      this.features.pages &&
-      this.currentLayout.scrolling === 'page-by-page' &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      !event.altKey &&
-      !event.shiftKey &&
       !this.annotationEditor.isOpen &&
       !hasOpenReaderMenu(this.root) &&
-      !isTextEditingTarget(event.target, this.root)
+      this.navigationTarget(event.target)
+    );
+  }
+
+  private navigationTarget(target: EventTarget | null): boolean {
+    const owner = this.root.ownerDocument.defaultView;
+    if (owner === null || !(target instanceof owner.Element)) return false;
+    return (
+      target.closest(
+        '[data-region="sidebar"], [data-region="toolbar"], button, a[href], [role="button"], [role="slider"], [role="textbox"]',
+      ) === null && !isTextEditingTarget(target, this.root)
     );
   }
 

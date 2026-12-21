@@ -4,6 +4,7 @@ import { isMarkupTool } from '../document-core/annotations.js';
 import type { DocumentLocation } from '../document-core/document.js';
 import { maximizeReaderCounter, recordReaderPerformanceSample } from '../reader-performance.js';
 import { ANNOTATION_TOOLS } from '../settings.js';
+import { AnnotationMotion } from './annotation-motion.js';
 import type { AnnotationProjectionRow } from './annotation-projection.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { ownerWindow, type ReaderOwnerWindow } from './owner-dom.js';
@@ -97,6 +98,7 @@ export interface AnnotationsPanelOptions {
 export class AnnotationsPanel {
   readonly root: HTMLElement;
 
+  private readonly motion = new AnnotationMotion();
   private readonly controls: HTMLElement;
   private readonly contextStatus: HTMLElement;
   private readonly footer: HTMLElement;
@@ -148,6 +150,7 @@ export class AnnotationsPanel {
   private destroyed = false;
   private readonly onScroll = (): void => {
     if (this.destroyed || !this.updateWindowFromScroll()) return;
+    this.motion.cancel();
     this.render();
   };
   private readonly onResize = (): void => {
@@ -231,6 +234,7 @@ export class AnnotationsPanel {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.motion.cancel();
     this.menus.unload();
     this.clearColors.onclick = null;
     this.pruneCardBindings(new Set());
@@ -285,6 +289,7 @@ export class AnnotationsPanel {
     this.clearResolutionFeedback();
     this.clearLoadingTimer();
     this.loadingVisible = false;
+    this.motion.cancel();
     this.state = 'loading';
     this.renderState();
     this.loadingTimer = ownerWindow(this.root).setTimeout(() => {
@@ -331,6 +336,12 @@ export class AnnotationsPanel {
     this.clearResolutionFeedback();
     this.clearLoadingTimer();
     this.loadingVisible = false;
+    const animate = this.motion.capture(
+      this.scrollHost,
+      this.cardRows,
+      this.state === 'loading' ? null : this.projectionRows,
+      rows,
+    );
     const roving = this.captureProjectionRoving();
     this.projectionRows = rows;
     this.provisionalRowIds.clear();
@@ -352,6 +363,7 @@ export class AnnotationsPanel {
     this.renderFacets();
     this.applyFilter();
     this.restoreProjectionRoving(roving);
+    animate?.();
   }
 
   private retainProjectionState(retainedKeys: ReadonlySet<string>): void {
@@ -500,7 +512,10 @@ export class AnnotationsPanel {
 
   private applyFilter(invalidateMeasurements = false): void {
     const startedAt = ownerWindow(this.root).performance.now();
-    if (invalidateMeasurements) this.clearMeasurements();
+    if (invalidateMeasurements) {
+      this.motion.cancel();
+      this.clearMeasurements();
+    }
     const query = normalize(this.filter.query.trim());
     const colors = new Set(Array.from(this.filter.colors, normalize));
     this.filtered = this.annotations.filter((annotation) => {
@@ -907,7 +922,12 @@ export class AnnotationsPanel {
 
   private cardThumbnail(annotation: DocumentAnnotation, rowId: string): HTMLImageElement | null {
     const current = this.thumbnails.get(rowId);
-    if (annotation.type === 'area' && current?.anchor === annotation.anchor) return current.image;
+    if (
+      annotation.type === 'area' &&
+      current !== undefined &&
+      sameArea(current.anchor, annotation.anchor)
+    )
+      return current.image;
     current?.destroy();
     this.thumbnails.delete(rowId);
     const render = this.options.renderAreaThumbnail;
@@ -1678,6 +1698,26 @@ export class AnnotationsPanel {
   }
 }
 
+function sameArea(a: DocumentAnnotation['anchor'], b: DocumentAnnotation['anchor']): boolean {
+  if (a === b) return true;
+  if (a.kind !== 'fixed-page' || b.kind !== 'fixed-page' || a.pageIndex !== b.pageIndex)
+    return false;
+  if (a.geometry.kind !== 'rectangle' || b.geometry.kind !== 'rectangle') return false;
+  const left = a.geometry.rectangle;
+  const right = b.geometry.rectangle;
+  return (
+    left.x === right.x &&
+    left.y === right.y &&
+    left.width === right.width &&
+    left.height === right.height
+  );
+}
+
+function sameCardPreview(current: DocumentAnnotation, next: DocumentAnnotation): boolean {
+  if (next.type === 'ink') return current.anchor === next.anchor;
+  return next.type !== 'area' || sameArea(current.anchor, next.anchor);
+}
+
 function sameCardContent(
   current: DocumentAnnotation | undefined,
   next: DocumentAnnotation,
@@ -1687,7 +1727,7 @@ function sameCardContent(
     (current !== undefined &&
       annotationPage(current) === annotationPage(next) &&
       current.type === next.type &&
-      (!['ink', 'area'].includes(next.type) || current.anchor === next.anchor) &&
+      sameCardPreview(current, next) &&
       current.externalType === next.externalType &&
       current.color === next.color &&
       nonEmpty(current.selectedText) === nonEmpty(next.selectedText) &&
@@ -1805,7 +1845,7 @@ function createColorFacetControls(owner: ReaderOwnerWindow): {
 
 function createStatus(owner: ReaderOwnerWindow): HTMLElement {
   const status = owner.createDiv();
-  status.className = 'abyss-annotations-status';
+  status.className = 'abyss-reader-sidebar-empty abyss-annotations-status';
   status.setAttribute('aria-live', 'polite');
   status.dataset['annotationsStatus'] = '';
   return status;

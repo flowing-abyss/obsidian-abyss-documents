@@ -93,6 +93,66 @@ async function nestedTextFixture() {
 }
 
 describe('PDF.js highlight text', () => {
+  it('caps opaque appearance streams for display without changing stored opacity, printing or other marks', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([600, 800]);
+    const ctx = pdf.context;
+    const marks = [
+      ['Highlight', 1],
+      ['Highlight', 0.17],
+      ['Highlight', null],
+      ['Underline', 1],
+    ];
+    const annots = marks.map(([Subtype, opacity], i) => {
+      const left = 10 + i * 120;
+      const mark = {
+        Type: 'Annot',
+        Subtype,
+        Rect: [left, 10, left + 100, 30],
+        QuadPoints: [left, 30, left + 100, 30, left, 10, left + 100, 10],
+        C: [0, 1, 0],
+        F: 4,
+        P: page.ref,
+      };
+      if (opacity !== null) {
+        mark.CA = opacity;
+        const ap = ctx.register(
+          ctx.stream('/GS gs 0 1 0 rg 0 0 100 20 re f', {
+            Subtype: 'Form',
+            Type: 'XObject',
+            BBox: [0, 0, 100, 20],
+            Resources: { ExtGState: { GS: { ca: opacity, BM: 'Multiply' } } },
+          }),
+        );
+        mark.AP = { N: ap };
+      }
+      return ctx.register(ctx.obj(mark));
+    });
+    page.node.set(ctx.obj('Annots'), ctx.obj(annots));
+    const result = await inspectWorker(
+      await pdf.save(),
+      `
+      const alphas=async intent=>{
+        const {fnArray,argsArray}=await page.getOperatorList({intent});
+        let alpha=1;
+        const values=[];
+        fnArray.forEach((op,index)=>{
+          if(op===OPS.beginAnnotation)alpha=1;
+          if(op===OPS.setGState)for(const [type,value] of argsArray[index][0])if(type==='ca')alpha=value;
+          if(op===OPS.endAnnotation)values.push(alpha);
+        });
+        return values;
+      };
+      const display=await alphas('display');
+      const print=await alphas('print');
+      const raw=(await page.getAnnotations()).map(mark=>mark.opacity);
+      process.stdout.write(JSON.stringify({display,print,raw}));`,
+    );
+    expect(result.print).toEqual([1, 0.17, 1, 1]);
+    expect(result.raw.slice(0, 3)).toEqual([1, 0.17, 1]);
+    expect(result.display).toEqual([0.4, 0.17, 0.4, 1]);
+  });
+
   it('rejects a changed or already patched form binding', () => {
     const changed = worker.replace(
       'stateManager: xObjStateManager,\n                includeMarkedContent,',
@@ -102,12 +162,26 @@ describe('PDF.js highlight text', () => {
     expect(() => adaptPdfjsWorkerSource(adaptPdfjsWorkerSource(worker))).toThrow(/Form text/u);
   });
   it('recovers the marked lines once across reused nested Form XObjects', async () => {
-    // Use an isolated worker so the patched module cannot leak into other PDF tests.
-    const script = `
+    const [quote, lines] = inspectWorker(
+      await nestedTextFixture(),
+      `
+        const [mark] = await page.getAnnotations();
+        const text = await page.getTextContent();
+        process.stdout.write(JSON.stringify([mark.overlaidText, text.items.map(item => item.str)]));
+`,
+    );
+    expect(lines).toEqual(['First line', 'Second line', 'First line', 'Second line']);
+    expect(quote).toBe('First line\nSecond line');
+  });
+});
+
+function inspectWorker(input, inspect) {
+  // Use an isolated worker so the patched module cannot leak into other PDF tests.
+  const script = `
       import { registerHooks } from 'node:module';
       import { readFileSync } from 'node:fs';
       import { adaptPdfjsWorkerSource } from './scripts/pdfjs-worker-plugin.mjs';
-      import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
+      import { getDocument,OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
       const worker = import.meta.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
       registerHooks({
         load(url, context, next) {
@@ -119,19 +193,14 @@ describe('PDF.js highlight text', () => {
       const task = getDocument({ data: new Uint8Array(readFileSync(0)), verbosity: 0 });
       try {
         const page = await (await task.promise).getPage(1);
-        const [mark] = await page.getAnnotations();
-        const text = await page.getTextContent();
-        process.stdout.write(JSON.stringify([mark.overlaidText, text.items.map(item => item.str)]));
+        ${inspect}
       } finally {
         await task.destroy();
       }
     `;
-    const result = execFileSync(process.execPath, ['--input-type=module', '--eval', script], {
-      input: await nestedTextFixture(),
-      encoding: 'utf8',
-    });
-    const [quote, lines] = JSON.parse(result);
-    expect(lines).toEqual(['First line', 'Second line', 'First line', 'Second line']);
-    expect(quote).toBe('First line\nSecond line');
+  const result = execFileSync(process.execPath, ['--input-type=module', '--eval', script], {
+    input,
+    encoding: 'utf8',
   });
-});
+  return JSON.parse(result);
+}

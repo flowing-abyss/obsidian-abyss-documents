@@ -374,7 +374,7 @@ describe('ReaderShell', () => {
     host.remove();
   });
 
-  it('uses horizontal arrow keys for page navigation only in paged reading mode', () => {
+  it('uses horizontal arrows for page navigation in both scrolling modes', () => {
     const host = document.body.createDiv();
     const intents: unknown[] = [];
     const shell = new ReaderShell(host, (intent) => intents.push(intent));
@@ -393,7 +393,52 @@ describe('ReaderShell', () => {
     shell.documentHost.dispatchEvent(
       new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }),
     );
-    expect(intents).toEqual([]);
+    shell.documentHost.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'ArrowLeft',
+        repeat: true,
+      }),
+    );
+    expect(intents).toEqual([{ type: 'next-page' }, { type: 'previous-page' }]);
+    shell.destroy();
+    host.remove();
+  });
+
+  it('scrolls the continuous viewport on vertical repeats and respects controls and modified keys', () => {
+    const host = document.body.createDiv();
+    const send = vi.fn();
+    const shell = new ReaderShell(host, send);
+    const view = shell.documentHost.createDiv({
+      attr: { 'data-document-viewport': '', tabindex: '-1' },
+    });
+    const press = (key: string, target: HTMLElement = view, extra: KeyboardEventInit = {}) =>
+      target.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key, ...extra }),
+      );
+    const textLayer = view.createDiv({ attr: { tabindex: '-1' } });
+    textLayer.focus();
+    expect(press('ArrowDown', textLayer)).toBe(false);
+    textLayer.remove();
+    expect(document.activeElement).toBe(view);
+    const step = view.scrollTop;
+    expect(step).toBeGreaterThan(0);
+    expect(press('ArrowDown', view, { repeat: true })).toBe(false);
+    expect(view.scrollTop).toBe(2 * step);
+    expect(press('ArrowUp')).toBe(false);
+    expect(view.scrollTop).toBe(step);
+    expect(press('ArrowUp', view, { shiftKey: true })).toBe(true);
+    expect(press('ArrowDown', view.createEl('textarea'))).toBe(true);
+    expect(press('ArrowRight', view.createEl('input'))).toBe(true);
+    expect(press('ArrowRight', view.createEl('button'))).toBe(true);
+    expect(press('ArrowUp', shell.root.createDiv({ attr: { 'data-region': 'sidebar' } }))).toBe(
+      true,
+    );
+    shell.setLayout({ pages: 'single', scrolling: 'page-by-page' });
+    expect(press('ArrowDown')).toBe(true);
+    expect(view.scrollTop).toBe(step);
+    expect(send).not.toHaveBeenCalled();
     shell.destroy();
     host.remove();
   });

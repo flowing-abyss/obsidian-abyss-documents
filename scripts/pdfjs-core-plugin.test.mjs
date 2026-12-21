@@ -15,6 +15,31 @@ function loadPinnedFixture(source, context = {}) {
 }
 
 describe('PDF.js rendering with the main window hidden', () => {
+  it('uses a translucent marker and caps only the SVG presentation of imported colors', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf('class DrawingOptions {');
+    const end = source.indexOf('class DrawingEditor extends', start);
+    const highlights = source.indexOf('class HighlightDrawingOptions extends');
+    const editor = source.indexOf('class HighlightEditor extends', highlights);
+    const Options = loadPinnedFixture(
+      `${source.slice(start, end)}${source.slice(highlights, editor)}; HighlightDrawingOptions`,
+    );
+    expect(source.slice(editor, editor + 500)).toContain('static _DEFAULT_OPACITY = 0.4;');
+    for (const opacity of [0.18, 0.4, 1]) {
+      const options = new Options({ 'fill-opacity': opacity, fill: '#5fb236' });
+      expect(options.toSVGProperties().root).toMatchObject({
+        'fill-opacity': Math.min(opacity, 0.4),
+        fill: '#5fb236',
+      });
+      expect(options['fill-opacity']).toBe(opacity);
+    }
+    expect(() =>
+      adaptPdfjsCoreSource(
+        coreSource.replace('class HighlightDrawingOptions extends', 'class Unknown extends'),
+      ),
+    ).toThrow(/highlight/iu);
+  });
+
   it('commits managed handwriting without selecting it or scrolling to its bounds', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     const start = source.indexOf(

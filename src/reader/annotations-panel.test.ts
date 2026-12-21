@@ -84,6 +84,93 @@ function cardMenuChoices() {
 }
 
 describe('AnnotationsPanel', () => {
+  it('animates only inserted, departing and displaced cards without keeping a second interactive row', () => {
+    const host = document.body.createDiv();
+    const panel = new AnnotationsPanel(host, { onNavigate: vi.fn() });
+    const rows = [0, 1, 2].map((index) => ({
+      key: `row-${index}`,
+      annotation: annotation(index),
+      nativeId: `id-${index}`,
+      writable: true,
+    }));
+    const original = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'animate');
+    const calls: HTMLElement[] = [];
+    const cancel = vi.fn();
+    const running: Animation[] = [];
+    const frames: unknown[] = [];
+    HTMLElement.prototype.animate = function (this: HTMLElement, keyframes) {
+      frames.push(keyframes);
+      calls.push(this);
+      const effect = { cancel } as unknown as Animation;
+      running.push(effect);
+      return effect;
+    };
+    try {
+      const motion = vi.fn(() => ({ matches: false }));
+      vi.stubGlobal('matchMedia', motion);
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+        this: HTMLElement,
+      ) {
+        const index = Number(
+          this.querySelector<HTMLElement>('[data-annotation-index]')?.dataset['annotationIndex'] ??
+            0,
+        );
+        return new DOMRect(
+          0,
+          index * 60,
+          300,
+          this.matches('.abyss-annotation-card-row') ? 60 : 360,
+        );
+      });
+      const base = rows.filter((row) => row.key !== 'row-1');
+      panel.setProjectedAnnotations(base);
+      expect(calls).toHaveLength(0);
+      panel.setProjectedAnnotations(rows);
+      expect(calls.map((node) => node.dataset['annotationRowId'])).toEqual(['row-2', 'row-1']);
+      calls.length = 0;
+      panel.setProjectedAnnotations(
+        rows.map((row) => ({ ...row, annotation: { ...row.annotation, comment: 'changed' } })),
+      );
+      expect(calls).toHaveLength(0);
+      panel.setProjectedAnnotations(base);
+      const leaving = host.querySelector<HTMLElement>('.abyss-annotation-departure');
+      expect(leaving?.getAttribute('aria-hidden')).toBe('true');
+      expect(leaving?.querySelector('button,textarea,[tabindex]')).toBeNull();
+      expect(host.querySelectorAll('.abyss-annotation-card')).toHaveLength(2);
+      expect(calls).toContain(leaving);
+      for (const effect of running)
+        effect.onfinish?.call(effect, new Event('finish') as AnimationPlaybackEvent);
+      expect(leaving?.isConnected).toBe(false);
+      calls.length = 0;
+      motion.mockReturnValue({ matches: true });
+      frames.length = 0;
+      panel.setProjectedAnnotations(rows);
+      expect(calls.map((node) => node.dataset['annotationRowId'])).toEqual(['row-1']);
+      panel.setProjectedAnnotations(base);
+      expect(frames).toEqual([
+        [{ opacity: 0 }, { opacity: 1 }],
+        [{ opacity: 1 }, { opacity: 0 }],
+      ]);
+      motion.mockReturnValue({ matches: false });
+      panel.setProjectedAnnotations([]);
+      panel.setProjectedAnnotations(base);
+      calls.length = 0;
+      panel.setProjectedAnnotations([...rows].reverse());
+      expect(calls).toHaveLength(0);
+      panel.setProjectedAnnotations([...base].reverse());
+      panel.destroy();
+      expect(cancel).toHaveBeenCalled();
+      expect(host.querySelector('.abyss-annotation-departure')).toBeNull();
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(HTMLElement.prototype, 'animate');
+      else Object.defineProperty(HTMLElement.prototype, 'animate', original);
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+      panel.destroy();
+      host.remove();
+    }
+  });
+
   it('isolates annotation filters from PDF.js global Backspace and clipboard handlers', () => {
     const root = createDiv();
     root.doc.body.append(root);
@@ -546,6 +633,11 @@ describe('AnnotationsPanel', () => {
     panel.setAnnotations([]);
 
     expect(root.querySelector('[data-annotations-status]')?.textContent).toBe('No annotations');
+    expect(
+      root
+        .querySelector('[data-annotations-status]')
+        ?.classList.contains('abyss-reader-sidebar-empty'),
+    ).toBe(true);
     expect(root.querySelector<HTMLInputElement>('[data-annotation-search]')?.hidden).toBe(false);
     expect(root.querySelector('[data-section="tags"]')).toBeNull();
     expect(root.querySelector('.abyss-annotation-card')).toBeNull();
@@ -2594,7 +2686,14 @@ describe('area cards', () => {
       expect(root.querySelector('img')?.src).toBe('blob:test');
     });
     expect(renderAreaThumbnail).toHaveBeenCalledWith(row.annotation);
+    const preview = root.querySelector('img');
+    panel.setProjectedAnnotations([
+      { ...row, annotation: area() },
+      { key: 'other', nativeId: '13R', annotation: annotation(1), writable: true },
+    ]);
+    expect(root.querySelector('img')).toBe(preview);
     panel.setProjectedAnnotations([{ ...row, annotation: { ...row.annotation, comment: 'Note' } }]);
+    expect(root.querySelector('img')).toBe(preview);
     expect(revokeObjectURL).not.toHaveBeenCalled();
     const resized = { ...row, annotation: area(33) };
     panel.setProjectedAnnotations([resized]);

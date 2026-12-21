@@ -616,6 +616,7 @@ describe('OutlinePanel', () => {
     expect(status?.parentElement).toBe(panel.root);
     expect(status?.getAttribute('role')).toBe('status');
     expect(status?.textContent).toBe('No outline available.');
+    expect(status?.classList.contains('abyss-reader-sidebar-empty')).toBe(true);
 
     panel.render(searchableOutline);
     expect(tree?.hidden).toBe(false);

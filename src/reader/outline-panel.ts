@@ -106,7 +106,7 @@ export class OutlinePanel {
     this.tree.setAttribute('role', 'tree');
     this.tree.setAttribute('aria-label', 'Document outline');
     this.status = owner.createEl('p');
-    this.status.className = 'abyss-reader-sidebar-empty abyss-reader-outline-empty';
+    this.status.className = 'abyss-reader-sidebar-empty';
     this.status.dataset['outlineStatus'] = '';
     this.status.setAttribute('role', 'status');
     this.status.hidden = true;

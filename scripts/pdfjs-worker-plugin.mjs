@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { adaptHighlightDisplay } from './pdfjs-highlight.mjs';
 import { createMarkupClass } from './pdfjs-markup.mjs';
 
 function bindMarkup(source) {
@@ -43,7 +44,7 @@ export function adaptPdfjsWorkerSource(source) {
   // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/core/evaluator.js
   const form = 'stateManager: xObjStateManager,\n                includeMarkedContent,';
   if (source.split(form).length !== 2) throw new Error('PDF.js Form text binding changed.');
-  return bindMarkup(source)
+  return adaptHighlightDisplay(bindMarkup(source))
     .replace(marker, '$& freetext.delete("AP");')
     .replace(form, 'stateManager: xObjStateManager, intersector, includeMarkedContent,');
 }

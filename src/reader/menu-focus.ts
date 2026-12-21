@@ -1,4 +1,5 @@
 import { Menu } from 'obsidian';
+import { ownerWindow } from './owner-dom.js';
 
 const INTERACTIVE_FOCUS_TARGET = [
   'a[href]',
@@ -31,7 +32,7 @@ export function bindMenuTriggerEvents(
   activeTrigger: () => HTMLButtonElement | null,
   close: () => void,
 ): () => void {
-  const owner = host.win;
+  const owner = ownerWindow(host);
   const onKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== 'Enter' && event.key !== 'Escape') return;
     // The menu scope can consume Enter before the button receives it, or miss
@@ -39,6 +40,28 @@ export function bindMenuTriggerEvents(
     if (event.target !== activeTrigger()) return;
     event.preventDefault();
     close();
+  };
+  const onPointerDown = (event: PointerEvent): void => {
+    const trigger = activeTrigger();
+    if (trigger === null) return;
+    const path = event.composedPath();
+    if (
+      path.includes(trigger) ||
+      path.some((node) => node instanceof owner.Element && node.matches('.menu'))
+    )
+      return;
+    close();
+    if (event.button !== 0 || !(event.target instanceof owner.Element)) return;
+    const viewport = event.target.closest<HTMLElement>('[data-document-viewport]');
+    if (
+      viewport === null ||
+      event.target.closest('a,button,input,textarea,select,[contenteditable=true]') !== null
+    )
+      return;
+    // The press that dismisses a menu must not also draw a dot or place a sticky note.
+    event.stopPropagation();
+    event.preventDefault();
+    viewport.focus({ preventScroll: true });
   };
   const onTouchEnd = (event: TouchEvent): void => {
     // A touch pointerup or long press may already have opened the menu.
@@ -48,9 +71,12 @@ export function bindMenuTriggerEvents(
   };
   host.addEventListener('touchend', onTouchEnd, { passive: false });
   owner.addEventListener('keydown', onKeyDown, true);
+  // Drawing tools cancel pointerdown, suppressing the mousedown Obsidian uses to dismiss menus.
+  owner.addEventListener('pointerdown', onPointerDown, true);
   return () => {
     host.removeEventListener('touchend', onTouchEnd);
     owner.removeEventListener('keydown', onKeyDown, true);
+    owner.removeEventListener('pointerdown', onPointerDown, true);
   };
 }
 

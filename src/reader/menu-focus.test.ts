@@ -2,6 +2,58 @@ import { describe, expect, it, vi } from 'vitest';
 import { bindMenuTriggerEvents, ReaderMenu } from './menu-focus.js';
 
 describe('ReaderMenu', () => {
+  it.each(['mouse', 'touch', 'pen'])(
+    'dismisses outside on %s before the PDF can consume the press',
+    (pointerType) => {
+      const host = document.body.createDiv();
+      const trigger = host.createEl('button');
+      const page = host.createDiv({ attr: { 'data-document-viewport': '' } });
+      const menu = document.body.createDiv({ cls: 'menu' });
+      const close = vi.fn();
+      const cleanup = bindMenuTriggerEvents(host, () => trigger, close);
+      page.onpointerdown = (event) => {
+        event.stopImmediatePropagation();
+        event.preventDefault();
+      };
+      const press = (target: HTMLElement) =>
+        target.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerType }),
+        );
+      press(menu.createDiv());
+      press(trigger.createSpan());
+      expect(close).not.toHaveBeenCalled();
+      press(page);
+      expect(close).toHaveBeenCalledOnce();
+      cleanup();
+      press(page);
+      expect(close).toHaveBeenCalledOnce();
+      host.remove();
+      menu.remove();
+    },
+  );
+
+  it('returns focus to the viewport without drawing a mark on the dismissal press', () => {
+    const host = document.body.createDiv();
+    const trigger = host.createEl('button');
+    const page = host.createDiv({
+      attr: { 'data-document-viewport': '', 'data-drawing-markup': '', tabindex: '0' },
+    });
+    const draw = vi.fn();
+    page.onpointerdown = draw;
+    trigger.focus();
+    const cleanup = bindMenuTriggerEvents(host, () => trigger, vi.fn());
+    try {
+      const press = new PointerEvent('pointerdown', { button: 0, bubbles: true, cancelable: true });
+      page.createDiv().dispatchEvent(press);
+      expect(draw).not.toHaveBeenCalled();
+      expect(press.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(page);
+    } finally {
+      cleanup();
+      host.remove();
+    }
+  });
+
   it('suppresses a synthetic tap only on the active trigger until cleanup', () => {
     const host = document.createElement('div');
     const trigger = host.createEl('button');

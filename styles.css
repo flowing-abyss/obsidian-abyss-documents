@@ -6909,6 +6909,7 @@
   --abyss-annotation-action-height: 28px;
   --abyss-annotation-color-chip-height: 24px;
 
+  position: relative;
   display: flex;
   min-width: 0;
   flex-direction: column;
@@ -7038,10 +7039,6 @@
   color: var(--text-faint);
 }
 
-.abyss-documents .abyss-reader-outline-empty {
-  margin: var(--size-4-2) var(--size-4-1);
-}
-
 .abyss-documents .abyss-reader-search-count {
   min-height: calc(1em * var(--line-height-normal));
   flex: 0 0 auto;
@@ -7070,12 +7067,6 @@
   list-style: none;
 }
 
-.abyss-documents .abyss-annotations-status,
-.abyss-documents .abyss-annotations-context-status {
-  padding: var(--size-4-2);
-  color: var(--text-muted);
-}
-
 .abyss-documents .abyss-annotation-footer {
   /* stylelint-disable-next-line plugin/no-unsupported-browser-features -- This div is a layout wrapper with no semantic accessibility role. */
   display: contents;
@@ -7086,6 +7077,7 @@
 }
 
 .abyss-documents .abyss-annotations-context-status {
+  color: var(--text-muted);
   margin: var(--size-4-2) var(--size-4-2) 0;
   padding: var(--size-2-2) var(--size-4-2);
   border-radius: var(--abyss-control-radius);
@@ -7209,16 +7201,7 @@
 }
 
 .abyss-documents .abyss-annotations-status {
-  display: flex;
   min-height: 100%;
-  align-items: center;
-  justify-content: center;
-  gap: var(--size-4-2);
-  text-align: center;
-}
-
-.abyss-documents .abyss-annotations-status[hidden] {
-  display: none;
 }
 
 .abyss-documents .abyss-annotations-context-status[hidden] {
@@ -7240,7 +7223,17 @@
   flex: 0 0 auto;
 }
 
-.abyss-documents .abyss-annotation-card {
+.abyss-documents .abyss-annotation-departure {
+  position: absolute;
+  z-index: 1;
+  background: var(--background-primary);
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.abyss-documents .abyss-annotation-card,
+.abyss-documents .abyss-annotation-departure {
   display: flex;
   width: 100%;
   min-width: 0;
@@ -7520,8 +7513,21 @@
 /* stylelint-enable selector-class-pattern */
 
 .abyss-documents .abyss-reader-sidebar-empty {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: var(--size-4-2);
+  margin: 0;
   padding: var(--size-4-2);
   color: var(--text-muted);
+  font-size: var(--abyss-label);
+  line-height: var(--line-height-normal);
+  text-align: center;
+}
+
+.abyss-documents .abyss-reader-sidebar-empty[hidden] {
+  display: none;
 }
 
 .abyss-documents .abyss-reader-announcer {
