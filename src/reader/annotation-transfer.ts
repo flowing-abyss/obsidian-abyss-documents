@@ -41,11 +41,29 @@ export interface AnnotationTransferFailure {
 }
 
 export interface AnnotationTransferServiceOptions {
-  readonly fileManager: Pick<FileManager, 'generateMarkdownLink'>;
-  readonly workspace: Pick<Workspace, 'activeEditor' | 'getMostRecentLeaf'>;
+  readonly fileManager: Pick<FileManager, 'generateMarkdownLink'> &
+    Partial<Pick<FileManager, 'getAvailablePathForAttachment'>>;
+  readonly workspace: Pick<Workspace, 'activeEditor' | 'getMostRecentLeaf'> &
+    Partial<Pick<Workspace, 'getLeavesOfType'>>;
   readonly clipboard: Pick<Clipboard, 'writeText'>;
   readonly template: () => string;
   readonly onFailure: (failure: AnnotationTransferFailure) => void;
+}
+
+interface ImageTarget {
+  readonly note: TFile;
+  readonly editor: NonNullable<MarkdownFileInfo['editor']>;
+  readonly href: string;
+  readonly check: () => void;
+}
+
+async function copyAreaImage(doc: Document, render: () => Promise<Blob>): Promise<void> {
+  const owner = doc.defaultView;
+  const clipboard = owner?.navigator.clipboard;
+  if (typeof owner?.ClipboardItem !== 'function' || typeof clipboard?.write !== 'function')
+    throw new Error('Image clipboard unavailable. Save as PNG instead.');
+  // Start the write within the user gesture, before PDF.js finishes the crop.
+  await clipboard.write([new owner.ClipboardItem({ 'image/png': render() })]);
 }
 
 export class AnnotationTransferService {
@@ -99,6 +117,84 @@ export class AnnotationTransferService {
     } catch (cause) {
       this.reportFailure('insert', annotation, file, cause);
     }
+  }
+
+  async transferAreaImage(
+    annotation: DocumentAnnotation,
+    file: TFile,
+    action: 'copy' | 'save' | 'insert',
+    { doc, render }: { doc: Document; render: () => Promise<Blob> },
+  ): Promise<TFile | null> {
+    if (annotation.type !== 'area' || annotation.anchor.kind !== 'fixed-page')
+      throw new Error('Select an area annotation.');
+    if (action === 'copy') {
+      await copyAreaImage(doc, render);
+      return null;
+    }
+    const target = action === 'insert' ? this.imageTarget(doc, annotation) : null;
+    const sourcePath = target?.note.path ?? file.path;
+    const data = await (await render()).arrayBuffer();
+    const name = `${file.basename} - page ${annotation.anchor.pageIndex + 1}.png`;
+    const path = await this.attachmentPath(name, sourcePath);
+    target?.check();
+    const image = await file.vault.createBinary(path, data);
+    return target === null ? image : this.insertAreaImage(target, image, file);
+  }
+
+  private insertAreaImage(target: ImageTarget, image: TFile, file: TFile): TFile {
+    try {
+      target.check();
+      const manager = this.options.fileManager;
+      const embed = manager.generateMarkdownLink(image, target.note.path).replace(/^!/u, '');
+      const link = manager
+        .generateMarkdownLink(file, target.note.path, target.href)
+        .replace(/^!/u, '');
+      target.editor.replaceRange(`!${embed}\n${link}`, target.editor.getCursor());
+      return target.note;
+    } catch (cause) {
+      const reason = cause instanceof Error ? cause.message : String(cause);
+      throw new Error(`${reason} The image was saved to ${image.path}.`);
+    }
+  }
+
+  private attachmentPath(name: string, sourcePath: string): Promise<string> {
+    const manager = this.options.fileManager;
+    if (manager.getAvailablePathForAttachment === undefined)
+      throw new Error('Attachment storage is unavailable.');
+    return manager.getAvailablePathForAttachment(name, sourcePath);
+  }
+
+  private imageTarget(doc: Document, annotation: DocumentAnnotation): ImageTarget {
+    const href = annotationHref(annotation, true);
+    const view = this.imageEditor(doc);
+    if (view?.editor === undefined || view.file === null)
+      throw new Error('Open one Markdown note in this window.');
+    const { editor, file: note } = view;
+    const check = (): void => {
+      const current = this.imageEditor(doc);
+      if (current?.file !== note || current.editor !== editor)
+        throw new Error('The destination note changed.');
+    };
+    return { href, note, editor, check };
+  }
+
+  private imageEditor(doc: Document): MarkdownFileInfo | null {
+    const recent = this.markdownEditor();
+    if (recent instanceof MarkdownView && recent.containerEl.doc === doc) return recent;
+    const views = this.options.workspace
+      .getLeavesOfType?.('markdown')
+      .map(({ view }) => view)
+      .filter(
+        (view): view is MarkdownView =>
+          view instanceof MarkdownView && view.containerEl.doc === doc,
+      );
+    if (recent !== null) {
+      const match = views?.find(
+        (view) => view.file === recent.file && view.editor === recent.editor,
+      );
+      if (match !== undefined) return match;
+    }
+    return views?.length === 1 ? (views[0] ?? null) : null;
   }
 
   private markdownEditor(): MarkdownFileInfo | null {

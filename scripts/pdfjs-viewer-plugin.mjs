@@ -66,6 +66,14 @@ $&`,
   return source;
 }
 
+// Reuse the annotation layer's page read, including at a new zoom level.
+export function bindMarkupLayer(source) {
+  const marker = '#annotations = null;';
+  if (source.split(marker).length !== 2)
+    throw new Error('PDF.js annotation layer binding changed.');
+  return source.replace(marker, '$&\n  get abyssAnnotations() { return this.#annotations; }');
+}
+
 export function createPdfjsViewerPlugin() {
   return {
     name: 'bind-pdfjs-viewer-core',
@@ -76,7 +84,7 @@ export function createPdfjsViewerPlugin() {
       }));
       build.onLoad({ filter: /.*/, namespace: 'bound-pdfjs-viewer' }, ({ path: viewerPath }) => ({
         contents: adaptViewerOwner(
-          bindPdfjsSearch(bindPdfjsViewerSource(readFileSync(viewerPath, 'utf8'))),
+          bindMarkupLayer(bindPdfjsSearch(bindPdfjsViewerSource(readFileSync(viewerPath, 'utf8')))),
         ),
         loader: 'js',
         resolveDir: path.dirname(viewerPath),

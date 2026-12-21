@@ -1,0 +1,263 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { AnnotationFocus, TextSelection } from '../../document-core/annotation-interaction.js';
+import { PdfMarkup } from './pdf-markup.js';
+
+function setup(raw: unknown[] = []) {
+  const root = document.createElement('div'),
+    div = document.createElement('div');
+  document.body.append(root);
+  div.setPointerCapture = vi.fn();
+  div.className = 'page';
+  div.dataset['pageNumber'] = '1';
+  root.append(div);
+  const view = {
+    annotationLayer: { abyssAnnotations: raw },
+    div,
+    pdfPage: { getAnnotations: vi.fn(() => raw) },
+    viewport: {
+      width: 400,
+      height: 600,
+      transform: [2, 0, 0, -2, -20, 640],
+      convertToPdfPoint: (x: number, y: number) => [10 + x / 2, 320 - y / 2],
+      rawDims: { pageX: 10, pageWidth: 200, pageHeight: 300, pageY: 20 },
+    },
+  };
+  const storage = { setValue: vi.fn<(key: string, payload: object) => void>(), remove: vi.fn() };
+  const commands: Array<{ cmd: () => void; undo: () => void }> = [];
+  const focus = vi.fn<(focus: AnnotationFocus) => void>(),
+    change = vi.fn(),
+    fail = vi.fn();
+  const layer = new PdfMarkup({
+    root,
+    storage,
+    view: () => view,
+    command: (cmd, undo) => {
+      commands.push({ cmd, undo });
+      cmd();
+    },
+    focus,
+    clear: vi.fn(),
+    change,
+    fail,
+  });
+  function pointer(type: string, x = 30, y = 60, extra: PointerEventInit = {}) {
+    const ev = new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      isPrimary: true,
+      clientX: x,
+      clientY: y,
+      ...extra,
+    });
+    div.dispatchEvent(ev);
+    return ev;
+  }
+  function annotation() {
+    return focus.mock.lastCall?.[0].annotations[0];
+  }
+  return { layer, storage, commands, focus, change, fail, pointer, root, div, view, annotation };
+}
+describe('PDF markup tools', () => {
+  it.each(['area', 'rectangle', 'ellipse', 'arrow', 'text-note'] as const)(
+    'creates %s in PDF space and shares one undo command with the editor',
+    (tool) => {
+      const s = setup();
+      s.layer.setTool(tool);
+      s.layer.color = '#ff8000';
+      s.pointer('pointerdown');
+      s.pointer('pointermove', 140, 170);
+      expect(s.div.querySelector('svg')).not.toBeNull();
+      s.pointer('pointerup', 150, 180);
+      expect(s.annotation()).toMatchObject({
+        type: tool,
+        color: '#ff8000',
+        anchor: { pageIndex: 0 },
+      });
+      const entry = s.storage.setValue.mock.calls[0];
+      if (entry === undefined) throw new Error('Missing PDF storage entry');
+      const [key, payload] = entry;
+      expect(key).toMatch(/^pdfjs_internal_editor_/u);
+      expect(payload).toMatchObject({ pageIndex: 0, abyssKind: tool, color: [255, 128, 0] });
+      if (tool === 'arrow') expect(payload).toMatchObject({ lineCoordinates: [25, 290, 85, 230] });
+      if (tool === 'area') expect(payload).toMatchObject({ rect: [25, 230, 85, 290] });
+      const id = String((payload as { key: string }).key);
+      expect(s.layer.select(id)).toBe(true);
+      expect(s.layer.anchor(id)).not.toBeNull();
+      s.commands[0]?.undo();
+      expect(s.storage.remove).toHaveBeenCalledWith(key);
+      expect(s.layer.has(id)).toBe(false);
+      s.commands[0]?.cmd();
+      s.div.replaceChildren();
+      s.layer.render(0);
+      expect(s.layer.anchor(id)).not.toBeNull();
+      expect(s.layer.update(id, { comment: 'Привет!', color: '#1188ff' })).toBe(true);
+      expect(s.layer.activate(id, { kind: 'sidebar', rowId: 'card' })).toBe(true);
+      expect(s.annotation()).toMatchObject({ comment: 'Привет!', color: '#1188ff' });
+      expect(s.focus.mock.lastCall?.[0].activation).toEqual({ kind: 'sidebar', rowId: 'card' });
+      expect(s.layer.remove(id)).toBe(true);
+      expect(s.layer.has(id)).toBe(false);
+      s.commands[s.commands.length - 1]?.undo();
+      expect(s.layer.has(id)).toBe(true);
+      s.layer.destroy();
+    },
+  );
+  it.each(['underline', 'strikeout'] as const)(
+    'retains the exact %s text and every line',
+    (tool) => {
+      const s = setup();
+      const r = { left: 10, top: 60, right: 100, bottom: 80, width: 90, height: 20 };
+      const selection: TextSelection = {
+        pageIndex: 0,
+        text: 'two lines',
+        clientRects: [r, { ...r, top: 80, bottom: 100 }],
+        clientRect: r,
+        token: 's',
+        input: 'pointer',
+      };
+      expect(s.layer.selection(selection)).toBe(false);
+      s.layer.setTool(tool);
+      expect(s.layer.selection(selection)).toBe(true);
+      expect(s.annotation()).toMatchObject({ selectedText: 'two lines', type: tool });
+      expect(s.storage.setValue.mock.calls[0]?.[1]).toMatchObject({
+        quadPoints: [15, 290, 60, 290, 15, 280, 60, 280, 15, 280, 60, 280, 15, 270, 60, 270],
+      });
+      s.layer.destroy();
+    },
+  );
+  it('keeps the original object ref for editing an imported mark and undoing its deletion', () => {
+    const name = '91445e11-18ac-4acf-a433-d570914eb551';
+    const id = `${name}@0`;
+    const s = setup([
+      {
+        id: '7R',
+        abyssKind: 'text-note',
+        abyssId: name,
+        annotationType: 1,
+        rect: [33, 66, 55, 88],
+        color: new Uint8ClampedArray([255, 0, 0]),
+        contentsObj: { str: 'prior' },
+      },
+      { id: '4R', annotationType: 1 },
+    ]);
+    s.layer.render(0);
+    expect(s.layer.activate(id, { kind: 'root-click', clientPosition: { x: 1, y: 3 } })).toBe(true);
+    expect(s.annotation()).toMatchObject({ comment: 'prior', identity: { id }, type: 'text-note' });
+    s.layer.remove(id);
+    expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({ id: '7R', deleted: true });
+    s.layer.render(0);
+    expect(s.layer.has(id)).toBe(false);
+    s.commands[0]?.undo();
+    expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({ id: '7R', deleted: false });
+    s.layer.destroy();
+  });
+  it('cleans up detached cached pages on undo and keeps copied pages independent', () => {
+    const s = setup();
+    s.layer.setTool('rectangle');
+    s.pointer('pointerdown');
+    s.pointer('pointerup', 100, 120);
+    s.div.remove();
+    s.commands[0]?.undo();
+    s.root.append(s.div);
+    expect(s.div.querySelector('svg')).toBeNull();
+    s.commands[0]?.cmd();
+    expect(s.div.querySelectorAll('svg')).toHaveLength(1);
+    s.layer.render(0);
+    expect(s.view.pdfPage.getAnnotations).not.toHaveBeenCalled();
+    s.layer.destroy();
+  });
+  it('cancels a gesture on a tool change or pointer cancellation and ignores tiny or secondary gestures', () => {
+    const s = setup();
+    s.layer.setTool('area');
+    s.pointer('pointerdown');
+    s.pointer('pointerup');
+    s.pointer('pointerdown');
+    s.pointer('pointercancel');
+    s.pointer('pointerup', 100, 120);
+    s.pointer('pointerdown');
+    s.pointer('pointermove', 50, 50);
+    s.layer.setTool('select');
+    s.pointer('pointerup', 100, 120);
+    s.layer.setTool('rectangle');
+    s.pointer('pointerdown', 30, 20, { button: 2 });
+    s.pointer('pointerup', 88, 90);
+    s.layer.destroy();
+    s.pointer('pointerdown');
+    s.pointer('pointerup', 66, 80);
+    expect(s.commands).toHaveLength(0);
+    expect(s.div.querySelector('svg')).toBeNull();
+  });
+});
+
+it('keeps duplicate names separate across pages and blocks ambiguous edits on a single page', () => {
+  const mark = {
+    abyssId: 'name',
+    abyssKind: 'text-note',
+    rect: [10, 30, 50, 80],
+    color: [20, 30, 50],
+    id: '8R',
+  };
+  const s = setup([mark]);
+  s.layer.render(0);
+  s.layer.load([{ ...mark, id: '9R' }], 1);
+  s.layer.update('name@0', { comment: 'one' });
+  expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({ id: '8R' });
+  s.layer.load([{ ...mark, id: '10R' }], 1);
+  expect(() => s.layer.activate('name@1', { kind: 'sidebar' })).toThrow(/duplicate/iu);
+  expect(s.layer.activate('missing', { kind: 'root-click' })).toBe(false);
+  expect(s.layer.update('missing', {})).toBe(false);
+  expect(s.layer.remove('missing')).toBe(false);
+  expect(s.layer.select(null)).toBe(false);
+  s.layer.destroy();
+});
+it('rotates all four text corners and discards a collapsed selection', () => {
+  const s = setup();
+  s.view.viewport.convertToPdfPoint = (x, y) => [10 + y / 2, x / 2 + 20];
+  s.layer.setTool('underline');
+  const r = { left: 10, top: 60, right: 100, bottom: 80, width: 90, height: 20 };
+  const text: TextSelection = {
+    pageIndex: 0,
+    text: 'Rotated',
+    clientRects: [],
+    clientRect: r,
+    token: 's',
+    input: 'touch',
+  };
+  expect(s.layer.selection(text)).toBe(true);
+  expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({
+    quadPoints: [40, 25, 40, 70, 50, 25, 50, 70],
+  });
+  expect(s.div.querySelector('path')?.getAttribute('d')).toBe('M49 25L49 70');
+  expect(s.layer.selection({ ...text, clientRect: { ...r, bottom: r.top } })).toBe(false);
+  s.layer.destroy();
+});
+it('uses owner-window fallback for WebViews without randomUUID, handles storage failure, and consumes the synthetic click', () => {
+  const s = setup();
+  const crypto = Object.create(null) as Crypto;
+  Object.assign(crypto, { getRandomValues: (bytes: Uint8Array) => bytes.fill(5) });
+  const mock = vi.spyOn(s.root.win, 'crypto', 'get').mockReturnValue(crypto);
+  s.layer.setTool('arrow');
+  s.pointer('pointerdown');
+  expect(s.layer.pending).toBe(true);
+  s.pointer('pointerup', 100, 60);
+  expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({
+    abyssId: '05050505-0505-4505-8505-050505050505',
+  });
+  expect(s.div.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(
+    false,
+  );
+  expect(s.div.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(
+    true,
+  );
+  s.storage.setValue.mockImplementationOnce(() => {
+    throw new Error('Storage');
+  });
+  s.pointer('pointerdown');
+  s.pointer('pointerup', 100, 120);
+  expect(s.fail).toHaveBeenCalledOnce();
+  s.pointer('pointerdown');
+  s.pointer('pointerdown', 30, 20, { pointerId: 2 });
+  expect(s.layer.pending).toBe(false);
+  mock.mockRestore();
+  s.layer.destroy();
+});

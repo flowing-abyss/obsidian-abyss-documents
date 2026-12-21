@@ -6,14 +6,18 @@ import type {
   AnnotationPoint,
   AnnotationType,
   DocumentAnnotation,
+  MarkupTool,
   UtcTimestamp,
 } from '../../document-core/annotations.js';
-import { asAnnotationId, asUtcTimestamp } from '../../document-core/annotations.js';
+import { asAnnotationId, asUtcTimestamp, isMarkupTool } from '../../document-core/annotations.js';
 import { recordReaderPerformanceSample } from '../../reader-performance.js';
 
 type AnnotationBatch = (batch: readonly DocumentAnnotation[]) => void;
 
 interface PdfAnnotationData {
+  readonly abyssId?: unknown;
+  readonly abyssKind?: unknown;
+  readonly abyssQuote?: unknown;
   readonly annotationType?: unknown;
   readonly color?: unknown;
   readonly contentsObj?: unknown;
@@ -184,19 +188,26 @@ function flushBatch(
   recordReaderPerformanceSample('extractionBatchMs', performance.now() - startedAt);
 }
 
-function mapPdfAnnotation(
+// PDF names (/NM) are unique within a page. Copying a page can preserve every name.
+export function markupIdentity(name: string, pageIndex: number): string {
+  return `${name}@${pageIndex}`;
+}
+
+export function mapPdfAnnotation(
   source: PdfAnnotationData,
   page: Pick<PDFPageProxy, 'view'>,
   pageIndex: number,
   annotationIndex: number,
 ): DocumentAnnotation {
-  const type = annotationType(source.annotationType);
+  const managed = managedIdentity(source, pageIndex);
+  const type = managed?.tool ?? annotationType(source.annotationType);
+  const id = managed?.id ?? source.id;
   const { comment, text, displayColor } = annotationContent(source, type);
   const tokens = parseAnnotationTokens(comment);
   return Object.freeze({
     identity:
-      typeof source.id === 'string' && source.id.length > 0
-        ? Object.freeze({ kind: 'stable' as const, id: asAnnotationId(source.id) })
+      typeof id === 'string' && id.length > 0
+        ? Object.freeze({ kind: 'stable' as const, id: asAnnotationId(id) })
         : Object.freeze({
             kind: 'legacy' as const,
             fingerprint: `${pageIndex}:${annotationIndex}:${JSON.stringify(source.rect ?? null)}`,
@@ -217,7 +228,10 @@ function mapPdfAnnotation(
     comment,
     tags: Object.freeze(tokens.tags.map(({ display }) => display)),
     links: Object.freeze(tokens.links),
-    capabilities: annotationCapabilities(type, source.isEditable, comment),
+    capabilities:
+      managed !== null
+        ? EDITABLE_CAPABILITIES
+        : annotationCapabilities(type, source.isEditable, comment),
   });
 }
 
@@ -233,7 +247,7 @@ function annotationContent(
   if (type !== 'free-text')
     return {
       comment: contents,
-      text: selectedText(source.overlaidText ?? source.textContent),
+      text: selectedText(source.abyssQuote ?? source.overlaidText ?? source.textContent),
       displayColor: source.color,
     };
   const label = freeTextLabel(source, contents);
@@ -416,4 +430,15 @@ export function inkGeometry(
     };
   }
   return undefined;
+}
+
+function managedIdentity(
+  source: PdfAnnotationData,
+  pageIndex: number,
+): { id: string; tool: MarkupTool } | null {
+  const managed =
+    isMarkupTool(source.abyssKind) && typeof source.abyssId === 'string'
+      ? { id: markupIdentity(source.abyssId, pageIndex), tool: source.abyssKind }
+      : null;
+  return managed;
 }

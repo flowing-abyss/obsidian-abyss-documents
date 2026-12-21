@@ -2,6 +2,7 @@ import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
 import type {
   AnnotationCapability,
   AnnotationUnavailableReason,
+  MarkupTool,
 } from '../../document-core/annotations.js';
 import type { DocumentEditingCapabilities } from '../../document-core/editable-document.js';
 
@@ -21,7 +22,7 @@ type PdfAnnotationCapability =
   | { readonly available: true }
   | { readonly available: false; readonly reason: PdfAnnotationCapabilityReason };
 
-type PdfAnnotationType = 'highlight' | 'ink' | 'free-text' | 'underline' | 'text-note';
+type PdfAnnotationType = 'highlight' | 'ink' | 'free-text' | MarkupTool;
 
 interface PdfAnnotationTypeCapabilities {
   readonly visible: true;
@@ -45,13 +46,6 @@ interface PermissionFlags {
 
 const AVAILABLE: PdfAnnotationCapability = Object.freeze({ available: true });
 const CORE_AVAILABLE: AnnotationCapability = Object.freeze({ available: true });
-const CORE_UNSUPPORTED_CREATE: AnnotationCapability = Object.freeze({
-  available: false,
-  reason: Object.freeze({
-    code: 'unsupported-annotation',
-    message: 'PDF.js cannot create this annotation type.',
-  }),
-});
 const ENGINE_UNSUPPORTED = unavailable(
   'engine-unsupported',
   'PDF.js cannot create, edit, or convert this annotation type.',
@@ -81,8 +75,13 @@ export async function loadPdfAnnotationCapabilities(
         highlight: coreNative,
         ink: coreNative,
         'free-text': coreNative,
-        underline: CORE_UNSUPPORTED_CREATE,
-        'text-note': CORE_UNSUPPORTED_CREATE,
+        area: coreNative,
+        rectangle: coreNative,
+        ellipse: coreNative,
+        arrow: coreNative,
+        'text-note': coreNative,
+        underline: coreNative,
+        strikeout: coreNative,
       }),
     }),
     readOnlyReason,
@@ -90,8 +89,13 @@ export async function loadPdfAnnotationCapabilities(
       highlight: nativeCapabilities(native),
       ink: nativeCapabilities(native),
       'free-text': nativeCapabilities(native),
-      underline: unsupportedCapabilities(),
-      'text-note': unsupportedCapabilities(),
+      area: nativeCapabilities(native),
+      rectangle: nativeCapabilities(native),
+      ellipse: nativeCapabilities(native),
+      arrow: nativeCapabilities(native),
+      'text-note': nativeCapabilities(native),
+      underline: nativeCapabilities(native),
+      strikeout: nativeCapabilities(native),
     }),
   });
 }
@@ -129,16 +133,6 @@ function nativeCapabilities(write: PdfAnnotationCapability): PdfAnnotationTypeCa
     indexable: true,
     create: write,
     edit: write,
-    convert: ENGINE_UNSUPPORTED,
-  });
-}
-
-function unsupportedCapabilities(): PdfAnnotationTypeCapabilities {
-  return Object.freeze({
-    visible: true,
-    indexable: true,
-    create: ENGINE_UNSUPPORTED,
-    edit: ENGINE_UNSUPPORTED,
     convert: ENGINE_UNSUPPORTED,
   });
 }

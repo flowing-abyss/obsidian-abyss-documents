@@ -1,7 +1,9 @@
 import { setIcon, type Menu } from 'obsidian';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
+import { isMarkupTool } from '../document-core/annotations.js';
 import type { DocumentLocation } from '../document-core/document.js';
 import { maximizeReaderCounter, recordReaderPerformanceSample } from '../reader-performance.js';
+import { ANNOTATION_TOOLS } from '../settings.js';
 import type { AnnotationProjectionRow } from './annotation-projection.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { ownerWindow, type ReaderOwnerWindow } from './owner-dom.js';
@@ -67,11 +69,21 @@ export interface ResolvedAnnotationPanelActivation extends AnnotationPanelActiva
   readonly clientPosition: { readonly x: number; readonly y: number };
 }
 
+type AreaImageAction = 'copy' | 'save' | 'insert';
+
+interface AreaThumbnail {
+  readonly anchor: DocumentAnnotation['anchor'];
+  image: HTMLImageElement | null;
+  destroy(): void;
+}
+
 export interface AnnotationsPanelOptions {
   readonly canCopyText?: boolean;
   readonly readOnly?: boolean;
   readonly colorMeanings?: Readonly<Record<string, string>>;
   readonly colorNames?: Readonly<Record<string, string>>;
+  readonly renderAreaThumbnail?: (annotation: DocumentAnnotation) => Promise<Blob>;
+  readonly onAreaImage?: (annotation: DocumentAnnotation, action: AreaImageAction) => void;
   readonly onCopy?: (annotation: DocumentAnnotation, kind: 'quote' | 'link') => void;
   readonly onActivate?: (activation: AnnotationPanelActivation) => void;
   readonly onNavigate: (location: DocumentLocation) => void;
@@ -89,6 +101,7 @@ export class AnnotationsPanel {
   private readonly contextStatus: HTMLElement;
   private readonly footer: HTMLElement;
   private readonly menus: ReaderMenus;
+  private readonly thumbnails = new Map<string, AreaThumbnail>();
   private readonly gestures = new Map<string, LongPressMenuGesture>();
   private readonly clearColors: HTMLButtonElement;
   private readonly list: HTMLElement;
@@ -220,7 +233,7 @@ export class AnnotationsPanel {
     this.destroyed = true;
     this.menus.unload();
     this.clearColors.onclick = null;
-    this.pruneGestures(new Set());
+    this.pruneCardBindings(new Set());
     this.colorFocus?.unload();
     this.scrollHost.removeEventListener('scroll', this.onScroll);
     ownerWindow(this.root).removeEventListener('resize', this.onResize);
@@ -303,7 +316,7 @@ export class AnnotationsPanel {
     this.rowIds = new WeakMap();
     this.nativeIds = new WeakMap();
     this.nextRowId = 0;
-    this.pruneGestures(new Set());
+    this.pruneCardBindings(new Set());
     this.cardButtons.clear();
     this.cardEditButtons.clear();
     this.cardRows.clear();
@@ -695,9 +708,11 @@ export class AnnotationsPanel {
       this.lastFocusedVisualAnchor = null;
   }
 
-  private pruneGestures(retained: ReadonlySet<string>): void {
+  private pruneCardBindings(retained: ReadonlySet<string>): void {
     for (const [key, gesture] of this.gestures) {
       if (retained.has(key)) continue;
+      this.thumbnails.get(key)?.destroy();
+      this.thumbnails.delete(key);
       gesture.destroy();
       this.gestures.delete(key);
     }
@@ -705,7 +720,7 @@ export class AnnotationsPanel {
 
   private pruneCardCache(retainedRowIds: ReadonlySet<string>): void {
     this.pruneFocusTracking(retainedRowIds);
-    this.pruneGestures(retainedRowIds);
+    this.pruneCardBindings(retainedRowIds);
     for (const key of this.cardButtons.keys()) {
       if (!retainedRowIds.has(key)) this.cardButtons.delete(key);
     }
@@ -796,9 +811,11 @@ export class AnnotationsPanel {
       button.toggleAttribute('data-comment-editable', editable);
       button.replaceChildren(
         this.cardHeader(annotation),
-        ...[this.cardQuote(annotation), this.cardComment(annotation)].filter(
-          (element): element is HTMLElement => element !== null,
-        ),
+        ...[
+          this.cardQuote(annotation),
+          this.cardThumbnail(annotation, rowId),
+          this.cardComment(annotation),
+        ].filter((element): element is HTMLElement => element !== null),
       );
     }
   }
@@ -836,6 +853,17 @@ export class AnnotationsPanel {
     this.onKeyDown(event, Number(button.dataset['annotationIndex'] ?? 0));
   }
 
+  private markupIcon(header: HTMLElement, annotation: DocumentAnnotation): void {
+    const item = ANNOTATION_TOOLS.find(({ tool }) => tool === annotation.type);
+    if (item === undefined) return;
+    const icon = header.createSpan({ cls: 'abyss-annotation-kind' });
+    setIcon(icon, item.icon);
+    icon.setAttribute('role', 'img');
+    icon.setAttribute('aria-label', item.label);
+    if (annotation.color !== null && nonEmpty(annotation.selectedText) === null)
+      icon.style.color = annotation.color;
+  }
+
   private cardHeader(annotation: DocumentAnnotation): HTMLElement {
     const owner = ownerWindow(this.root);
     const header = owner.createSpan();
@@ -852,23 +880,82 @@ export class AnnotationsPanel {
     meaning.className = 'abyss-annotation-card-meaning';
     meaning.dataset['annotationMeaning'] = '';
     meaning.textContent = annotationMeaning(annotation, this.options.colorMeanings);
+    if (isMarkupTool(annotation.type)) this.markupIcon(header, annotation);
     const ink = inkPreview(header, annotation);
     if (ink !== null) {
       header.append(page, separator, meaning, ink);
       return header;
     }
     const color = nonEmpty(annotation.color);
-    if (color === null || nonEmpty(annotation.selectedText) !== null) {
+    if (
+      isMarkupTool(annotation.type) ||
+      color === null ||
+      nonEmpty(annotation.selectedText) !== null
+    ) {
       header.append(page, separator, meaning);
       return header;
     }
-    const swatch = owner.createSpan();
-    swatch.className = 'abyss-annotation-card-swatch';
-    swatch.dataset['annotationColorSwatch'] = '';
+    header.append(page, separator);
+    const swatch = header.createSpan({
+      cls: 'abyss-annotation-card-swatch',
+      attr: { 'data-annotation-color-swatch': '', 'aria-hidden': 'true' },
+    });
     swatch.style.setProperty('--abyss-annotation-color', color);
-    swatch.setAttribute('aria-hidden', 'true');
-    header.append(page, separator, swatch, meaning);
+    header.append(meaning);
     return header;
+  }
+
+  private cardThumbnail(annotation: DocumentAnnotation, rowId: string): HTMLImageElement | null {
+    const current = this.thumbnails.get(rowId);
+    if (annotation.type === 'area' && current?.anchor === annotation.anchor) return current.image;
+    current?.destroy();
+    this.thumbnails.delete(rowId);
+    const render = this.options.renderAreaThumbnail;
+    const owner = this.root.doc.defaultView;
+    if (
+      !this.canUseImage(annotation) ||
+      render === undefined ||
+      typeof owner?.IntersectionObserver !== 'function'
+    )
+      return null;
+
+    const image = ownerWindow(this.root).createEl('img');
+    image.className = 'abyss-annotation-area-preview';
+    image.alt = '';
+    image.draggable = false;
+    let url: string | null = null;
+    const load = async (): Promise<void> => {
+      const blob = await render(annotation);
+      if (thumbnail.image === null) return;
+      url = owner.URL.createObjectURL(blob);
+      image.src = url;
+    };
+    const failed = (): void => {
+      if (thumbnail.image === null) return;
+      thumbnail.destroy();
+      image.remove();
+      this.scheduleMeasurement();
+    };
+    const observer = new owner.IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting) || thumbnail.image === null) return;
+      observer.disconnect();
+      load().catch(failed);
+    });
+    const thumbnail: AreaThumbnail = {
+      anchor: annotation.anchor,
+      image,
+      destroy() {
+        observer.disconnect();
+        image.onerror = null;
+        thumbnail.image = null;
+        if (url !== null) owner.URL.revokeObjectURL(url);
+        url = null;
+      },
+    };
+    image.onerror = failed;
+    this.thumbnails.set(rowId, thumbnail);
+    observer.observe(image);
+    return image;
   }
 
   private cardQuote(annotation: DocumentAnnotation): HTMLElement | null {
@@ -1061,6 +1148,7 @@ export class AnnotationsPanel {
         this.activate(annotation, cardPosition(card));
       });
     this.addCopyActions(item, id, add);
+    this.addImageActions(item, id, add);
     edit('Delete annotation', 'trash-2', 'delete');
   }
 
@@ -1077,6 +1165,36 @@ export class AnnotationsPanel {
           if (this.canCopyLink(annotation, id)) this.options.onCopy?.(annotation, 'link');
         });
     }
+  }
+
+  private canUseImage(annotation: DocumentAnnotation): boolean {
+    return (
+      this.options.canCopyText === true &&
+      annotation.type === 'area' &&
+      annotation.anchor.kind === 'fixed-page' &&
+      annotation.anchor.geometry.kind === 'rectangle'
+    );
+  }
+
+  private addImageActions(
+    item: DocumentAnnotation,
+    id: string,
+    add: (title: string, icon: string, run: (annotation: DocumentAnnotation) => void) => void,
+  ): void {
+    if (this.options.onAreaImage === undefined || !this.canUseImage(item)) return;
+    const action = (title: string, icon: string, kind: AreaImageAction): void => {
+      add(title, icon, (annotation) => {
+        if (
+          !this.canUseImage(annotation) ||
+          (kind === 'insert' && !this.canCopyLink(annotation, id))
+        )
+          return;
+        this.options.onAreaImage?.(annotation, kind);
+      });
+    };
+    action('Copy image', 'image', 'copy');
+    action('Save as PNG', 'download', 'save');
+    if (this.canCopyLink(item, id)) action('Insert into note', 'file-input', 'insert');
   }
 
   private canCopyLink(annotation: DocumentAnnotation, id: string): boolean {
@@ -1569,7 +1687,7 @@ function sameCardContent(
     (current !== undefined &&
       annotationPage(current) === annotationPage(next) &&
       current.type === next.type &&
-      (next.type !== 'ink' || current.anchor === next.anchor) &&
+      (!['ink', 'area'].includes(next.type) || current.anchor === next.anchor) &&
       current.externalType === next.externalType &&
       current.color === next.color &&
       nonEmpty(current.selectedText) === nonEmpty(next.selectedText) &&
@@ -1805,12 +1923,21 @@ function inkPreview(header: HTMLElement, annotation: DocumentAnnotation): SVGSVG
   return svg;
 }
 
+const ANNOTATION_LABELS = {
+  highlight: 'Highlight',
+  underline: 'Underline',
+  ink: 'Ink',
+  'text-note': 'Sticky Note',
+  'free-text': 'Free text',
+  area: 'Area',
+  rectangle: 'Rectangle',
+  ellipse: 'Ellipse',
+  arrow: 'Arrow',
+  strikeout: 'Strikethrough',
+};
+
 function annotationTypeLabel(annotation: DocumentAnnotation): string {
-  if (annotation.type === 'highlight') return 'Highlight';
-  if (annotation.type === 'underline') return 'Underline';
-  if (annotation.type === 'ink') return 'Ink';
-  if (annotation.type === 'text-note') return 'Text note';
-  if (annotation.type === 'free-text') return 'Free text';
+  if (annotation.type !== 'unsupported') return ANNOTATION_LABELS[annotation.type];
   const externalType = nonEmpty(annotation.externalType);
   return externalType === null || normalize(externalType) === 'unsupported'
     ? 'Annotation'

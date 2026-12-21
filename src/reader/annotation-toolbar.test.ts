@@ -22,7 +22,7 @@ describe('AnnotationToolbar', () => {
   it('shows semantic Quick Highlight color and pressed state', () => {
     const host = document.body.createDiv();
     const onIntent = vi.fn();
-    const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+    const toolbar = new AnnotationToolbar(host, palette, onIntent);
     expect(toolbar.tool).toBe('select');
     expect(toolbar.color).toBe('#ffd400');
 
@@ -30,9 +30,7 @@ describe('AnnotationToolbar', () => {
       Array.from(host.querySelectorAll<HTMLElement>('[data-annotation-tool]')).map(
         (button) => button.dataset['annotationTool'],
       ),
-    ).toEqual(['select', 'highlight', 'ink', 'freetext']);
-    expect(host.textContent).not.toContain('Underline');
-    expect(host.textContent).not.toContain('Text Note');
+    ).toEqual(['select', 'highlight', 'ink', 'freetext', 'area']);
     expect(
       host.querySelector('[data-annotation-tool="freetext"]')?.getAttribute('aria-label'),
     ).toContain('Text, Yellow, Key idea');
@@ -67,7 +65,7 @@ describe('AnnotationToolbar', () => {
     addIcon('mouse-pointer-2', '<path data-select-icon="true" />');
     const host = document.body.createDiv();
     const onIntent = vi.fn();
-    const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+    const toolbar = new AnnotationToolbar(host, palette, onIntent);
     const select = host.querySelector<HTMLButtonElement>('[data-annotation-tool="select"]');
 
     expect(toolbar.root.firstElementChild).toBe(select);
@@ -89,8 +87,8 @@ describe('AnnotationToolbar', () => {
 
   it('offers one accessible menu trigger per tool without disclosure buttons', () => {
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
-    expect(host.querySelectorAll('button')).toHaveLength(4);
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn());
+    expect(host.querySelectorAll('button')).toHaveLength(5);
     for (const trigger of host.querySelectorAll('button:not([data-annotation-tool="select"])')) {
       expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
       expect(trigger.getAttribute('aria-keyshortcuts')).toContain('ArrowDown');
@@ -103,7 +101,7 @@ describe('AnnotationToolbar', () => {
 
   it('names Select and Sticky Highlight as explicit mutually exclusive modes', () => {
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn());
     const highlight = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
 
     expect(toolbar.root.dataset['annotationMode']).toBe('select');
@@ -153,7 +151,7 @@ describe('AnnotationToolbar', () => {
     });
     const host = document.body.createDiv();
     const onIntent = vi.fn();
-    const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+    const toolbar = new AnnotationToolbar(host, palette, onIntent);
     expect(host.querySelector('.abyss-annotation-colors')).toBeNull();
     expect(host.querySelector('[data-annotation-color]')).toBeNull();
     host
@@ -208,14 +206,13 @@ describe('AnnotationToolbar', () => {
     });
     const host = document.body.createDiv();
     const onIntent = vi.fn();
-    const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
-    toolbar.supportsEraser = true;
+    const toolbar = new AnnotationToolbar(host, palette, onIntent, { supportsEraser: true });
 
     host
       .querySelector<HTMLButtonElement>('[data-annotation-tool="ink"]')
       ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
     expect(marks).toEqual(['Yellow, Key idea', 'Red', 'Eraser']);
-    expect(separator).toHaveBeenCalledOnce();
+    expect(separator).toHaveBeenCalledTimes(3);
     choices.find(({ title }) => title === 'Eraser')?.click();
     expect(onIntent).toHaveBeenLastCalledWith(
       expect.objectContaining({ tool: 'ink', erase: true }),
@@ -253,7 +250,7 @@ describe('AnnotationToolbar', () => {
 
   it('shows a stable independent color marker on every writable tool', () => {
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn());
     toolbar.setColor('highlight', '#ffd400');
     toolbar.setColor('ink', '#ff6666');
     toolbar.setColor('freetext', '#5fb236');
@@ -279,7 +276,7 @@ describe('AnnotationToolbar', () => {
   it('opens the Quick Highlight palette from a touch pointer without a duplicate click menu', () => {
     const addItem = vi.spyOn(Menu.prototype, 'addItem');
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn());
     const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (trigger === null) throw new Error('Expected Quick Highlight menu.');
     const OwnerPointerEvent = (trigger.win as Window & { PointerEvent: typeof PointerEvent })
@@ -316,7 +313,7 @@ describe('AnnotationToolbar', () => {
     const addItem = vi.spyOn(Menu.prototype, 'addItem');
     const close = vi.spyOn(Menu.prototype, 'hide');
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn());
     const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (trigger === null) throw new Error('Expected Quick Highlight menu.');
 
@@ -335,7 +332,7 @@ describe('AnnotationToolbar', () => {
 
   it('consumes Escape on the focused menu trigger only while the palette is open', () => {
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn());
     try {
       const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
       if (trigger === null) throw new Error('Expected Quick Highlight menu.');
@@ -357,7 +354,7 @@ describe('AnnotationToolbar', () => {
   it('opens the Quick Highlight palette with ArrowDown and leaves other keys untouched', () => {
     const addItem = vi.spyOn(Menu.prototype, 'addItem');
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn());
     const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (trigger === null) throw new Error('Expected Quick Highlight menu.');
 
@@ -384,7 +381,7 @@ describe('AnnotationToolbar', () => {
     const addItem = vi.spyOn(Menu.prototype, 'addItem');
     const host = document.body.createDiv();
     const onIntent = vi.fn();
-    const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+    const toolbar = new AnnotationToolbar(host, palette, onIntent);
     const primary = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (primary === null) throw new Error('Expected Quick Highlight.');
 
@@ -418,7 +415,7 @@ describe('AnnotationToolbar', () => {
       const onIntent = vi.fn();
       const bubbledClicks = vi.fn();
       host.addEventListener('click', bubbledClicks);
-      const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+      const toolbar = new AnnotationToolbar(host, palette, onIntent);
       const primary = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
       if (primary === null) throw new Error('Expected Quick Highlight.');
       const capturedPointers = new Set<number>();
@@ -493,7 +490,7 @@ describe('AnnotationToolbar', () => {
       const addItem = vi.spyOn(Menu.prototype, 'addItem');
       const host = document.body.createDiv();
       const onIntent = vi.fn();
-      const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+      const toolbar = new AnnotationToolbar(host, palette, onIntent);
       const primary = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
       if (primary === null) throw new Error('Expected Quick Highlight.');
       const OwnerPointerEvent = (primary.win as Window & { PointerEvent: typeof PointerEvent })
@@ -547,7 +544,7 @@ describe('AnnotationToolbar', () => {
   it('toggles active Quick Highlight and Ink tools back to Select', () => {
     const host = document.body.createDiv();
     const onIntent = vi.fn();
-    const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+    const toolbar = new AnnotationToolbar(host, palette, onIntent);
 
     toolbar.setTool('highlight');
     host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]')?.click();
@@ -563,12 +560,9 @@ describe('AnnotationToolbar', () => {
 
   it('keeps tools visible but disabled with a stable qualified read-only reason', () => {
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(
-      host,
-      palette,
-      'Signed PDF documents are opened read-only to preserve signatures.',
-      vi.fn(),
-    );
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn(), {
+      readOnlyReason: 'Signed PDF documents are opened read-only to preserve signatures.',
+    });
     expect(host.querySelector<HTMLButtonElement>('[data-annotation-tool="select"]')?.disabled).toBe(
       false,
     );
@@ -601,7 +595,7 @@ describe('AnnotationToolbar', () => {
     });
     const menu = captureMenuHide();
     const host = document.body.createDiv();
-    const toolbar = new AnnotationToolbar(host, palette, null, vi.fn());
+    const toolbar = new AnnotationToolbar(host, palette, vi.fn());
     const trigger = host.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]');
     if (trigger === null) throw new Error('Expected Quick Highlight menu.');
     const outside = document.body.createEl('button', { text: 'Outside control', type: 'button' });
@@ -640,7 +634,7 @@ describe('AnnotationToolbar', () => {
   it('keeps Undo Redo and Delete out of the toolbar', () => {
     const host = document.body.createDiv();
     const onIntent = vi.fn();
-    const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+    const toolbar = new AnnotationToolbar(host, palette, onIntent);
     expect(host.querySelector('[data-action="undo-annotation"]')).toBeNull();
     expect(host.querySelector('[data-action="redo-annotation"]')).toBeNull();
     expect(host.querySelector('[data-action="delete-annotation"]')).toBeNull();
@@ -652,7 +646,7 @@ describe('AnnotationToolbar', () => {
   it('uses native button keyboard activation, case-insensitive color state, empty palettes, and idempotent teardown', () => {
     const host = document.body.createDiv();
     const onIntent = vi.fn();
-    const toolbar = new AnnotationToolbar(host, palette, null, onIntent);
+    const toolbar = new AnnotationToolbar(host, palette, onIntent);
     toolbar.setColor('#FF6666');
     expect(toolbar.color).toBe('#FF6666');
     expect(
@@ -665,7 +659,7 @@ describe('AnnotationToolbar', () => {
     toolbar.destroy();
     toolbar.destroy();
 
-    const empty = new AnnotationToolbar(host, [], null, vi.fn());
+    const empty = new AnnotationToolbar(host, [], vi.fn());
     expect(empty.root.querySelector('[data-annotation-color]')).toBeNull();
     expect(
       empty.root.querySelector('[data-annotation-tool="highlight"]')?.getAttribute('aria-label'),

@@ -1,4 +1,4 @@
-import type { DocumentAnnotation } from './annotations.js';
+import type { DocumentAnnotation, MarkupTool } from './annotations.js';
 export interface SelectionRect {
   readonly left: number;
   readonly top: number;
@@ -102,9 +102,11 @@ export interface AnnotationInteraction {
   updateAnnotations(update: AnnotationUpdate): boolean;
 }
 
-export type AnnotationTool = 'select' | 'highlight' | 'ink' | 'freetext';
+export type AnnotationTool = MarkupTool | 'select' | 'highlight' | 'ink' | 'freetext';
 
 export interface AnnotationEditor {
+  setMarkupColor?(color: string): void;
+  setPenStyle?(thickness: number, opacity: number): Promise<void>;
   setInkEraser?(active: boolean): void;
   readonly erasingInk?: boolean;
   setTool(tool: AnnotationTool): Promise<void>;

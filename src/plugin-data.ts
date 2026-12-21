@@ -6,15 +6,19 @@ import {
 } from './document-core/reading.js';
 import { DEFAULT_CUSTOM_PROFILE } from './reader/reading-profiles.js';
 import {
+  ANNOTATION_TOOLS,
   DEFAULT_PALETTE,
+  DEFAULT_TOOLS,
   isColor,
   validPalette,
   type AnnotationPaletteEntry,
   type PageColors,
+  type WritableAnnotationTool,
 } from './settings.js';
 
 export interface PluginData {
   readonly schemaVersion: 3;
+  readonly tools: readonly WritableAnnotationTool[];
   readonly palette: readonly AnnotationPaletteEntry[];
   readonly custom: PageColors;
   readonly profileByFingerprint: Readonly<Record<string, ReadingProfileId>>;
@@ -24,6 +28,7 @@ export interface PluginData {
 
 export const DEFAULT_DATA: PluginData = {
   schemaVersion: 3,
+  tools: DEFAULT_TOOLS,
   palette: DEFAULT_PALETTE,
   custom: {
     background: DEFAULT_CUSTOM_PROFILE.background,
@@ -55,6 +60,12 @@ function documentChoices(
   return { layoutByFingerprint, profileByFingerprint };
 }
 
+function readTools(value: unknown): readonly WritableAnnotationTool[] {
+  if (!Array.isArray(value)) return DEFAULT_TOOLS;
+  const tools = ANNOTATION_TOOLS.map(({ tool }) => tool).filter((tool) => value.includes(tool));
+  return tools.length === value.length ? tools : DEFAULT_TOOLS;
+}
+
 function readData(value: unknown): PluginData {
   const data = record(value);
   if (data['schemaVersion'] !== DEFAULT_DATA.schemaVersion) return DEFAULT_DATA;
@@ -62,6 +73,7 @@ function readData(value: unknown): PluginData {
   const { background, foreground } = record(data['custom']);
   return {
     schemaVersion: DEFAULT_DATA.schemaVersion,
+    tools: readTools(data['tools']),
     custom:
       isColor(background) && isColor(foreground) ? { background, foreground } : DEFAULT_DATA.custom,
     palette: validPalette(palette)

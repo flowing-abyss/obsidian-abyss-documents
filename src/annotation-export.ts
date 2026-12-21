@@ -14,6 +14,7 @@ import type {
   AnnotationIdentity,
   DocumentAnnotation,
 } from './document-core/annotations.js';
+import { isMarkupTool } from './document-core/annotations.js';
 import { buildAnnotationTransfer, renderAnnotationMarkdown } from './reader/annotation-transfer.js';
 import { ChoiceModal } from './reader/choice-modal.js';
 import { ownerWindow } from './reader/owner-dom.js';
@@ -343,7 +344,17 @@ function renderExport(request: AnnotationExportRequest, destination: string): st
 }
 
 export type AnnotationTypeJsonV1 =
-  'highlight' | 'underline' | 'ink' | 'text-note' | 'free-text' | 'unsupported';
+  | 'area'
+  | 'strikeout'
+  | 'rectangle'
+  | 'ellipse'
+  | 'arrow'
+  | 'highlight'
+  | 'underline'
+  | 'ink'
+  | 'text-note'
+  | 'free-text'
+  | 'unsupported';
 
 interface AnnotationJsonV1 {
   readonly identity: AnnotationIdentityJsonV1;
@@ -463,11 +474,10 @@ function annotationJsonV1(annotation: DocumentAnnotation): AnnotationJsonV1 {
 }
 
 function annotationTypeJsonV1(type: DocumentAnnotation['type']): AnnotationTypeJsonV1 {
+  if (isMarkupTool(type)) return type;
   switch (type) {
     case 'highlight':
-    case 'underline':
     case 'ink':
-    case 'text-note':
     case 'free-text':
     case 'unsupported':
       return type;

@@ -475,17 +475,14 @@ describe('PDF.js style build', () => {
     expect(mobileDeclarations(narrow, ".abyss-documents [data-control='next-page']")).toEqual({});
     expect(mobileDeclarations(narrow, ".abyss-documents [data-control='page-field']")).toEqual({});
     expect(
-      mobileDeclarations(
-        narrow,
-        ".abyss-documents .abyss-annotation-toolbar[data-annotation-mode='select'] > [aria-haspopup='menu']:not([data-annotation-tool='highlight'])",
+      topLevelDeclarations(
+        root,
+        '.abyss-documents .abyss-annotation-tool[data-inactive-tool]:not([hidden])',
       ),
-    ).toMatchObject({ display: 'none' });
-    expect(
-      mobileDeclarations(
-        narrow,
-        ".abyss-documents .abyss-annotation-toolbar:not([data-annotation-mode='select']) > [aria-haspopup='menu']:not([aria-pressed='true'])",
-      ),
-    ).toMatchObject({ display: 'none' });
+    ).toMatchObject({ display: 'var(--abyss-inactive-tool-display, flex)' });
+    expect(mobileDeclarations(narrow, '.abyss-documents .abyss-annotation-toolbar')).toMatchObject({
+      '--abyss-inactive-tool-display': 'none',
+    });
     expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-reader-toolbar-button'),
     ).toMatchObject({
@@ -544,11 +541,8 @@ describe('PDF.js style build', () => {
       'padding-block': '0',
     });
     expect(
-      mobileDeclarations(
-        coarsePointer,
-        ".abyss-documents .abyss-annotation-toolbar[data-annotation-mode='select'] > [aria-haspopup='menu']:not([data-annotation-tool='highlight'])",
-      ),
-    ).toMatchObject({ display: 'none' });
+      mobileDeclarations(coarsePointer, '.abyss-documents .abyss-annotation-toolbar'),
+    ).toMatchObject({ '--abyss-inactive-tool-display': 'none' });
     expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-reader-toolbar-zoom-button'),
     ).toEqual({});

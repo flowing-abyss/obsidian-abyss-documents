@@ -46,6 +46,7 @@ export interface AnnotationEditorCloseContext {
 }
 
 export interface AnnotationEditorPopoverRequest {
+  readonly onCopyImage?: ((annotation: DocumentAnnotation) => void) | undefined;
   readonly target: AnnotationEditorTarget;
   readonly palette: readonly AnnotationPaletteEntry[];
   readonly color?: string | undefined;
@@ -216,6 +217,11 @@ export class AnnotationEditorPopover {
     this.listen(this.element, 'click', (event) => {
       const target = event.target;
       if (!(target instanceof ownerWindow(this.host).Element)) return;
+      if (
+        target.closest('[data-action="copy-image"]') !== null &&
+        this.active?.target.kind === 'annotation'
+      )
+        this.active.onCopyImage?.(this.active.target.annotation);
       if (target.closest('[data-action="delete-annotation"]') !== null) this.deleteTarget();
       if (target.closest('[data-action="dismiss-selection"]') !== null) this.dismissSelection();
     });
@@ -987,6 +993,15 @@ export class AnnotationEditorPopover {
       return;
     }
     if (target.kind !== 'annotation' && target.kind !== 'multiple') return;
+    if (
+      target.kind === 'annotation' &&
+      target.annotation.type === 'area' &&
+      this.active?.onCopyImage !== undefined
+    ) {
+      const copy = this.contextAction('Copy image', 'copy');
+      copy.dataset['action'] = 'copy-image';
+      this.actionsElement.append(copy);
+    }
     const label = target.kind === 'multiple' ? 'Delete annotations' : 'Delete annotation';
     const button = this.contextAction(label, 'trash-2');
     button.dataset['action'] = 'delete-annotation';
@@ -995,7 +1010,7 @@ export class AnnotationEditorPopover {
     this.actionsElement.append(button);
   }
 
-  private contextAction(label: string, icon: 'trash-2' | 'x'): HTMLButtonElement {
+  private contextAction(label: string, icon: 'trash-2' | 'x' | 'copy'): HTMLButtonElement {
     const button = createIconButton(this.actionsElement, {
       label,
       icon,

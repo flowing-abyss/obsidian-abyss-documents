@@ -1,14 +1,17 @@
 import { App, Notice } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_PALETTE } from '../settings.js';
+import { DEFAULT_PALETTE, type WritableAnnotationTool } from '../settings.js';
 import { ReaderPreferencesModal } from './reader-preferences.js';
 
-function setup(section: 'palette' | 'custom' = 'palette') {
+function setup(
+  section: 'palette' | 'custom' | 'tools' = 'palette',
+  tools: readonly WritableAnnotationTool[] = ['arrow', 'ink'],
+) {
   const save = vi.fn(async (_change: unknown) => {});
   const modal = new ReaderPreferencesModal(
     App.createConfigured__().asOriginalType__(),
     section,
-    { custom: { background: '#cccccc', foreground: '#222222' }, palette: DEFAULT_PALETTE },
+    { tools, custom: { background: '#cccccc', foreground: '#222222' }, palette: DEFAULT_PALETTE },
     save,
   );
   document.body.append(modal.containerEl);
@@ -23,6 +26,35 @@ function setup(section: 'palette' | 'custom' = 'palette') {
   return { modal, save, click, field };
 }
 describe('reader preferences', () => {
+  it('edits named toolbar choices as one draft and permits hiding every optional tool', async () => {
+    const { modal, save, click, field } = setup('tools');
+    expect(field('Arrow').checked).toBe(true);
+    expect(field('Ink').checked).toBe(true);
+    expect(field('Sticky Highlight').checked).toBe(false);
+    expect(modal.contentEl.querySelectorAll('input[type="checkbox"]')).toHaveLength(10);
+    field('Arrow').click();
+    field('Ink').click();
+    expect(save).not.toHaveBeenCalled();
+    click('save');
+    await expect(modal.waitForChoice()).resolves.toBe(true);
+    expect(save).toHaveBeenCalledExactlyOnceWith({ tools: [] });
+  });
+
+  it('resets the toolbar draft without saving until confirmed', async () => {
+    const { modal, save, click, field } = setup('tools', []);
+    expect(field('Area').checked).toBe(false);
+    click('reset');
+    expect(field('Area').checked).toBe(true);
+    expect(field('Sticky Note').checked).toBe(false);
+    field('Sticky Note').click();
+    expect(save).not.toHaveBeenCalled();
+    click('save');
+    await expect(modal.waitForChoice()).resolves.toBe(true);
+    expect(save).toHaveBeenCalledWith({
+      tools: ['highlight', 'ink', 'freetext', 'area', 'text-note'],
+    });
+  });
+
   it('adds, reorders and removes colors without losing unsaved input or focus', async () => {
     const { modal, save, click, field } = setup();
     function move(row: number, direction: string): void {

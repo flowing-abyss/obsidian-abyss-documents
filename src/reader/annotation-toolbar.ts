@@ -1,6 +1,11 @@
 import { setIcon, type IconName, type Menu } from 'obsidian';
 import type { AnnotationTool } from '../document-core/annotation-interaction.js';
-import type { AnnotationPaletteEntry } from '../settings.js';
+import {
+  ANNOTATION_TOOLS,
+  DEFAULT_TOOLS,
+  type AnnotationPaletteEntry,
+  type WritableAnnotationTool,
+} from '../settings.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { ownerWindow } from './owner-dom.js';
 import { ReaderMenus } from './reader-menus.js';
@@ -18,54 +23,49 @@ export type AnnotationToolbarIntent =
       readonly tool: WritableAnnotationTool;
       readonly color: string;
     }
+  | ({ readonly type: 'set-pen-style' } & PenStyle)
   | { readonly type: 'undo-annotation' }
   | { readonly type: 'redo-annotation' };
 
-type WritableAnnotationTool = Exclude<AnnotationTool, 'select'>;
-
-interface ToolChoice {
-  readonly icon: IconName;
-  readonly label: string;
-  readonly tool: 'freetext' | 'ink';
+interface PenStyle {
+  readonly thickness: number;
+  readonly opacity: number;
 }
 
-const HIGHLIGHT = { icon: 'highlighter', label: 'Sticky Highlight', tool: 'highlight' } as const;
-const TOOLS: readonly ToolChoice[] = [
-  { icon: 'pen-tool', label: 'Ink', tool: 'ink' },
-  { icon: 'type', label: 'Text', tool: 'freetext' },
-];
+interface AnnotationToolbarOptions {
+  readonly tools?: readonly WritableAnnotationTool[] | undefined;
+  readonly readOnlyReason?: string | null;
+  readonly supportsEraser?: boolean;
+  readonly supportsPenStyle?: boolean;
+  readonly penStyle?: PenStyle | undefined;
+}
 
 export class AnnotationToolbar {
   readonly root: HTMLElement;
   onToolChange: (() => void) | undefined;
 
-  private readonly cleanups: Array<() => void> = [];
   private readonly menus: ReaderMenus;
-  private readonly palette: readonly AnnotationPaletteEntry[];
-  private readonly toolColors: Record<WritableAnnotationTool, string>;
+  private readonly choices: ReadonlyArray<(typeof ANNOTATION_TOOLS)[number]>;
+  private readonly toolColors = new Map<WritableAnnotationTool, string>();
+  private style: PenStyle;
 
   private currentTool: AnnotationTool = 'select';
-  supportsEraser = false;
   private erasing = false;
   private destroyed = false;
 
   constructor(
     host: HTMLElement,
-    palette: readonly AnnotationPaletteEntry[],
-    private readonly readOnlyReason: string | null,
+    private readonly palette: readonly AnnotationPaletteEntry[],
     private readonly onIntent: (intent: AnnotationToolbarIntent) => void,
+    private readonly options: AnnotationToolbarOptions = {},
   ) {
-    this.palette = palette;
-    const defaultColor = palette[0]?.color ?? '#ffd400';
-    this.toolColors = {
-      freetext: defaultColor,
-      highlight: defaultColor,
-      ink: defaultColor,
-    };
+    const { tools = DEFAULT_TOOLS, readOnlyReason = null } = options;
+    this.style = options.penStyle ?? { thickness: 1, opacity: 100 };
+    this.choices = ANNOTATION_TOOLS.filter(({ tool }) => tools.includes(tool));
     this.root = ownerWindow(host).createDiv();
     this.root.className = 'abyss-annotation-toolbar';
+    this.root.toggleAttribute('data-many-tools', this.choices.length > 6);
     this.root.dataset['region'] = 'annotation-toolbar';
-    this.root.dataset['annotationMode'] = 'select';
     this.root.setAttribute('role', 'group');
     this.root.setAttribute('aria-label', 'Annotation tools');
     if (readOnlyReason !== null) this.root.setAttribute('aria-description', readOnlyReason);
@@ -73,25 +73,28 @@ export class AnnotationToolbar {
     this.menus = new ReaderMenus(this.root);
     this.createSelectControl();
     this.addToolControls(readOnlyReason);
-    this.refreshToolPresentations();
+    this.setTool('select');
   }
 
   private createSelectControl(): void {
     const select = this.iconButton('Select', 'mouse-pointer-2');
     select.dataset['annotationTool'] = 'select';
-    select.setAttribute('aria-pressed', 'true');
-    this.listen(select, 'click', () => {
+    this.menus.registerDomEvent(select, 'click', () => {
       this.chooseTool('select');
     });
   }
 
   private addToolControls(readOnlyReason: string | null): void {
-    for (const choice of [HIGHLIGHT, ...TOOLS]) {
+    for (const choice of this.choices) {
       const button = this.iconButton(choice.label, choice.icon);
       button.dataset['annotationTool'] = choice.tool;
       button.disabled = readOnlyReason !== null;
-      button.setAttribute('aria-pressed', 'false');
-      button.setAttribute('aria-description', 'Right-click, hold or press Down for colors');
+      button.setAttribute(
+        'aria-description',
+        choice.tool === 'ink' && this.options.supportsPenStyle !== false
+          ? 'Right-click, hold or press Down for colors, thickness and opacity'
+          : 'Right-click, hold or press Down for colors',
+      );
       this.addToolColorMarker(button);
       this.menus.bindPrimary(
         button,
@@ -105,14 +108,19 @@ export class AnnotationToolbar {
     }
   }
 
+  private get compactTool(): WritableAnnotationTool | undefined {
+    return this.currentTool === 'select' || !this.hasTool(this.currentTool)
+      ? this.choices[0]?.tool
+      : this.currentTool;
+  }
+
   addCompactChoices(menu: Menu): void {
-    if (this.destroyed || this.readOnlyReason !== null) return;
-    const visible = this.currentTool === 'select' ? 'highlight' : this.currentTool;
+    if (this.destroyed || this.options.readOnlyReason != null || this.choices.length < 2) return;
     menu.addItem((item) =>
       item.setTitle('Tools').setIsLabel(true).setSection('abyss-documents-tools'),
     );
-    for (const choice of [HIGHLIGHT, ...TOOLS]) {
-      if (choice.tool === visible) continue;
+    for (const choice of this.choices) {
+      if (choice.tool === this.compactTool) continue;
       menu.addItem((item) => {
         item
           .setTitle(choice.label)
@@ -126,16 +134,28 @@ export class AnnotationToolbar {
     menu.addSeparator();
   }
 
+  hasTool(tool: AnnotationTool): boolean {
+    return tool === 'select' || this.choices.some((choice) => choice.tool === tool);
+  }
+
+  get penStyle(): PenStyle {
+    return this.style;
+  }
+
+  setPenStyle(thickness: number, opacity: number): void {
+    this.style = { thickness, opacity };
+  }
+
   get tool(): AnnotationTool {
     return this.currentTool;
   }
 
   get color(): string {
-    return this.toolColors.highlight;
+    return this.colorFor('highlight');
   }
 
   colorFor(tool: WritableAnnotationTool): string {
-    return this.toolColors[tool];
+    return this.toolColors.get(tool) ?? this.palette[0]?.color ?? '#ffd400';
   }
 
   setTool(tool: AnnotationTool, erase = false): void {
@@ -145,8 +165,9 @@ export class AnnotationToolbar {
     for (const button of Array.from(
       this.root.querySelectorAll<HTMLElement>('[data-annotation-tool]'),
     )) {
-      const active = button.dataset['annotationTool'] === tool;
-      button.setAttribute('aria-pressed', String(active));
+      const key = button.dataset['annotationTool'];
+      button.setAttribute('aria-pressed', String(key === tool));
+      button.toggleAttribute('data-inactive-tool', key !== 'select' && key !== this.compactTool);
     }
     this.refreshToolPresentations();
     this.onToolChange?.();
@@ -157,7 +178,7 @@ export class AnnotationToolbar {
   setColor(toolOrColor: string, nextColor?: string): void {
     const tool = nextColor === undefined ? 'highlight' : (toolOrColor as WritableAnnotationTool);
     const color = nextColor ?? toolOrColor;
-    this.toolColors[tool] = color;
+    this.toolColors.set(tool, color);
     this.refreshToolPresentation(tool);
   }
 
@@ -165,17 +186,18 @@ export class AnnotationToolbar {
     if (this.destroyed) return;
     this.destroyed = true;
     this.onToolChange = undefined;
-    for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.menus.unload();
     this.root.remove();
   }
 
   private chooseTool(tool: AnnotationTool): void {
+    // More may still be open in a second reader when its toolbar is rebuilt.
+    if (this.destroyed) return;
     if (tool === 'select') {
       this.onIntent({ type: 'set-annotation-tool', tool });
       return;
     }
-    this.onIntent({ color: this.toolColors[tool], type: 'set-annotation-tool', tool });
+    this.onIntent({ color: this.colorFor(tool), type: 'set-annotation-tool', tool });
   }
 
   private chooseColor(tool: WritableAnnotationTool, color: string): void {
@@ -183,8 +205,7 @@ export class AnnotationToolbar {
   }
 
   private refreshToolPresentations(): void {
-    for (const tool of ['highlight', 'ink', 'freetext'] as const)
-      this.refreshToolPresentation(tool);
+    for (const { tool } of this.choices) this.refreshToolPresentation(tool);
   }
 
   private refreshToolPresentation(tool: WritableAnnotationTool): void {
@@ -207,12 +228,12 @@ export class AnnotationToolbar {
   }
 
   private updateColorLabel(button: HTMLButtonElement, tool: WritableAnnotationTool): void {
-    const currentColor = this.toolColors[tool];
+    const currentColor = this.colorFor(tool);
     const entry = this.palette.find(
       ({ color }) => color.toLocaleLowerCase() === currentColor.toLocaleLowerCase(),
     );
     const semantic = entry === undefined ? currentColor : paletteLabel(entry);
-    const label = [HIGHLIGHT, ...TOOLS].find((choice) => choice.tool === tool)?.label ?? tool;
+    const label = this.choices.find((choice) => choice.tool === tool)?.label ?? tool;
     updateIconButtonLabel(button, `${label}, ${semantic}`);
     button.style.setProperty('--abyss-annotation-tool-color', currentColor);
   }
@@ -231,14 +252,15 @@ export class AnnotationToolbar {
           .setTitle(this.paletteMenuTitle(entry))
           .setChecked(
             !(tool === 'ink' && this.erasing) &&
-              entry.color.toLocaleLowerCase() === this.toolColors[tool].toLocaleLowerCase(),
+              entry.color.toLocaleLowerCase() === this.colorFor(tool).toLocaleLowerCase(),
           )
           .onClick(() => {
             this.chooseColor(tool, entry.color);
           });
       });
     }
-    if (tool === 'ink' && this.supportsEraser) {
+    if (tool !== 'ink') return;
+    if (this.options.supportsEraser === true) {
       if (this.palette.length > 0) menu.addSeparator();
       menu.addItem((item) =>
         item
@@ -249,8 +271,39 @@ export class AnnotationToolbar {
               type: 'set-annotation-tool',
               tool: 'ink',
               erase: true,
-              color: this.toolColors.ink,
+              color: this.colorFor('ink'),
             });
+          }),
+      );
+    }
+    if (this.options.supportsPenStyle === false) return;
+    this.addPenChoices(menu, 'thickness', [1, 2, 4, 8]);
+    this.addPenChoices(menu, 'opacity', [25, 50, 75, 100]);
+  }
+
+  private addPenChoices(menu: Menu, property: keyof PenStyle, choices: readonly number[]): void {
+    menu.addSeparator();
+    const owner = ownerWindow(this.root);
+    for (const value of choices) {
+      const style = { ...this.style, [property]: value };
+      const title = owner.createFragment();
+      const sample = owner.createSpan();
+      sample.className = 'abyss-documents abyss-pen-preview';
+      sample.setAttribute('aria-hidden', 'true');
+      sample.setCssProps({
+        '--abyss-pen-thickness': `${style.thickness}px`,
+        '--abyss-pen-opacity': String(style.opacity / 100),
+      });
+      title.append(
+        sample,
+        property === 'thickness' ? `Thickness · ${value} pt` : `Opacity · ${value}%`,
+      );
+      menu.addItem((item) =>
+        item
+          .setTitle(title)
+          .setChecked(this.style[property] === value)
+          .onClick(() => {
+            this.onIntent({ type: 'set-pen-style', ...style });
           }),
       );
     }
@@ -284,17 +337,6 @@ export class AnnotationToolbar {
       classes: ['abyss-annotation-tool'],
       icon,
       label,
-    });
-  }
-
-  private listen<K extends keyof HTMLElementEventMap>(
-    target: HTMLElement,
-    type: K,
-    listener: (event: HTMLElementEventMap[K]) => void,
-  ): void {
-    target.addEventListener(type, listener);
-    this.cleanups.push(() => {
-      target.removeEventListener(type, listener);
     });
   }
 }

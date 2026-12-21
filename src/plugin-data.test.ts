@@ -9,6 +9,22 @@ function setup(value: unknown) {
   return { store: new PluginDataStore(persistence), ...persistence };
 }
 describe('reader preferences', () => {
+  it('keeps an empty toolbar choice and validates saved tool lists on load', async () => {
+    const saved = setup({ schemaVersion: 3, tools: ['underline', 'arrow'] });
+    expect((await saved.store.load()).tools).toEqual(['underline', 'arrow']);
+    expect(saved.saveData).not.toHaveBeenCalled();
+    const empty = setup({ schemaVersion: 3, tools: [] });
+    expect((await empty.store.load()).tools).toEqual([]);
+    for (const tools of [undefined, 'ink', ['unknown'], ['select'], ['ink', 'ink']]) {
+      expect((await setup({ schemaVersion: 3, tools }).store.load()).tools).toEqual([
+        'highlight',
+        'ink',
+        'freetext',
+        'area',
+      ]);
+    }
+  });
+
   it('round trips the palette, custom theme and document choices without saving on load', async () => {
     const data = {
       ...DEFAULT_DATA,

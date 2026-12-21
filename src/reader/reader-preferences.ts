@@ -1,9 +1,12 @@
-import { Notice, type App } from 'obsidian';
+import { Notice, setIcon, type App } from 'obsidian';
 import {
+  ANNOTATION_TOOLS,
   DEFAULT_PALETTE,
+  DEFAULT_TOOLS,
   validPalette,
   type AnnotationPaletteEntry,
   type PageColors,
+  type WritableAnnotationTool,
 } from '../settings.js';
 import { ChoiceModal } from './choice-modal.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
@@ -13,8 +16,10 @@ import { SortableRows } from './sortable-rows.js';
 interface Preferences {
   readonly palette: readonly AnnotationPaletteEntry[];
   readonly custom: PageColors;
+  readonly tools: readonly WritableAnnotationTool[];
 }
-type Change = Pick<Preferences, 'custom'> | Pick<Preferences, 'palette'>;
+type Change =
+  Pick<Preferences, 'custom'> | Pick<Preferences, 'palette'> | Pick<Preferences, 'tools'>;
 type Draft = () => Change | { error: string };
 
 function field(
@@ -151,6 +156,27 @@ function paletteDraft(
   return () => paletteChange(rows);
 }
 
+function toolsDraft(host: HTMLElement, tools: readonly WritableAnnotationTool[]): Draft {
+  host.createDiv({
+    cls: 'abyss-tool-hint',
+    text: 'Choose which tools to show. In a narrow pane, open More options to switch tools.',
+  });
+  const grid = host.createDiv({ cls: 'abyss-tool-grid' });
+  const controls = ANNOTATION_TOOLS.map(({ icon, label, tool }) => {
+    const row = grid.createEl('label', { cls: 'abyss-tool-option' });
+    const input = row.createEl('input', {
+      type: 'checkbox',
+      attr: { 'aria-label': label, 'data-tool': tool },
+    });
+    input.checked = tools.includes(tool);
+    const mark = row.createSpan({ cls: 'abyss-tool-icon', attr: { 'aria-hidden': 'true' } });
+    setIcon(mark, icon);
+    row.createSpan({ text: label });
+    return { tool, input };
+  });
+  return () => ({ tools: controls.filter(({ input }) => input.checked).map(({ tool }) => tool) });
+}
+
 function customDraft(host: HTMLElement, colors: PageColors): Draft {
   const sample = host.createDiv({ cls: 'abyss-paper-sample' });
   sample.createEl('strong', { cls: 'abyss-sample-title', text: 'Chapter one' });
@@ -215,7 +241,11 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
 
   override onOpen(): void {
     this.contentEl.addClass('abyss-documents-settings');
-    this.setTitle(this.section === 'palette' ? 'Annotation colors' : 'Custom theme');
+    this.setTitle(
+      { tools: 'Customize tools', palette: 'Annotation colors', custom: 'Custom theme' }[
+        this.section
+      ],
+    );
     this.render(this.initial);
   }
 
@@ -230,12 +260,17 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
         this.order?.unload();
         this.order = order;
       });
-    } else draft = customDraft(host, data.custom);
+    } else if (this.section === 'tools') draft = toolsDraft(host, data.tools);
+    else draft = customDraft(host, data.custom);
     const error = host.createDiv({ cls: 'abyss-preference-error', attr: { role: 'alert' } });
     const reset = this.button('Reset', 'reset', () => {
-      this.render({ palette: DEFAULT_PALETTE, custom: DEFAULT_CUSTOM_PROFILE });
+      this.render({
+        palette: DEFAULT_PALETTE,
+        custom: DEFAULT_CUSTOM_PROFILE,
+        tools: DEFAULT_TOOLS,
+      });
     });
-    const save = this.button(palette ? 'Save' : 'Apply', 'save', () => {
+    const save = this.button(this.section === 'custom' ? 'Apply' : 'Save', 'save', () => {
       const change = draft();
       if ('error' in change) {
         error.textContent = change.error;

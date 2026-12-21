@@ -431,3 +431,166 @@ describe('annotation transfer and deep links', () => {
     expect(failures).toEqual(['copy']);
   });
 });
+
+describe('area image transfers', () => {
+  const item: DocumentAnnotation = { ...annotation('12R'), type: 'area', selectedText: null };
+
+  function imageFixture() {
+    const source = file();
+    const replaceRange = vi.fn();
+    const note = { path: 'Books/Study.md' };
+    const editor = { getCursor: () => ({ line: 1, ch: 2 }), replaceRange };
+    const view: MarkdownView = Object.assign(
+      Object.create(MarkdownView.prototype) as MarkdownView,
+      {
+        file: note,
+        editMode: { editor },
+        containerEl: createDiv(),
+      },
+    );
+    const leaves = [{ view }];
+    const getAvailablePathForAttachment = vi.fn(async () => 'Books/Clip 2.png');
+    const getMostRecentLeaf = vi.fn<() => WorkspaceLeaf | null>(() => null);
+    const service = new AnnotationTransferService({
+      fileManager: {
+        getAvailablePathForAttachment,
+        generateMarkdownLink: (target, _source, href) => `![[${target.name}${href ?? ''}]]`,
+      },
+      workspace: {
+        activeEditor: null,
+        getMostRecentLeaf,
+        getLeavesOfType: () => leaves as unknown as WorkspaceLeaf[],
+      },
+      clipboard: { writeText: vi.fn() },
+      template: () => '',
+      onFailure: vi.fn(),
+    });
+    const render = vi.fn(
+      async () => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }),
+    );
+    return {
+      source,
+      service,
+      getMostRecentLeaf,
+      view,
+      note,
+      leaves,
+      replaceRange,
+      getAvailablePathForAttachment,
+      render,
+    };
+  }
+
+  it('writes the original PNG to a unique attachment path relative to the PDF', async () => {
+    const { service, source, render, getAvailablePathForAttachment } = imageFixture();
+    const saved = await service.transferAreaImage(item, source, 'save', { doc: document, render });
+    expect(getAvailablePathForAttachment).toHaveBeenCalledWith(
+      expect.stringMatching(/Book.*2\.png$/u),
+      source.path,
+    );
+    if (saved === null) throw new Error('Missing PNG');
+    expect(saved.path).toBe('Books/Clip 2.png');
+    expect([...new Uint8Array(await source.vault.readBinary(saved))]).toEqual([
+      0x89, 0x50, 0x4e, 0x47,
+    ]);
+    await expect(
+      service.transferAreaImage(item, source, 'save', { doc: document, render }),
+    ).rejects.toThrow(/exists/u);
+  });
+
+  it('embeds a PNG with a non-embedded source backlink in the sole open note', async () => {
+    const { service, source, render, note, replaceRange, getAvailablePathForAttachment } =
+      imageFixture();
+    const destination = await service.transferAreaImage(item, source, 'insert', {
+      doc: document,
+      render,
+    });
+    expect(destination).toBe(note);
+    expect(getAvailablePathForAttachment).toHaveBeenCalledWith(expect.any(String), note.path);
+    expect(replaceRange).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /^!\[\[Clip 2\.png\]\]\n+\[\[Book\.pdf#annotation=12R&page=2&fingerprint=~[a-z0-9]+\]\]/u,
+      ),
+      { line: 1, ch: 2 },
+    );
+  });
+
+  it('skips rendering when no single note is available or the area has no stable ID', async () => {
+    const { service, source, render, leaves, view } = imageFixture();
+    const legacy = { ...item, identity: { kind: 'legacy', fingerprint: 'runtime' } } as const;
+    await expect(
+      service.transferAreaImage(legacy, source, 'insert', { doc: document, render }),
+    ).rejects.toThrow(/save/iu);
+    leaves.push({ view });
+    await expect(
+      service.transferAreaImage(item, source, 'insert', { doc: document, render }),
+    ).rejects.toThrow(/note/iu);
+    leaves.length = 0;
+    await expect(
+      service.transferAreaImage(item, source, 'insert', { doc: document, render }),
+    ).rejects.toThrow(/note/iu);
+    expect(render).not.toHaveBeenCalled();
+  });
+
+  it('never inserts into a replacement note during rendering', async () => {
+    const { service, source, render, view, replaceRange } = imageFixture();
+    const result = service.transferAreaImage(item, source, 'insert', { doc: document, render });
+    view.file = source;
+    await expect(result).rejects.toThrow(/note/iu);
+    expect(replaceRange).not.toHaveBeenCalled();
+    expect(source.vault.getFileByPath('Books/Clip 2.png')).toBeNull();
+  });
+
+  it('reports the saved attachment path if the destination changes during the vault write', async () => {
+    const { service, source, render, view, replaceRange } = imageFixture();
+    const ref = source.vault.on('create', () => {
+      view.file = null;
+    });
+    try {
+      await expect(
+        service.transferAreaImage(item, source, 'insert', { doc: document, render }),
+      ).rejects.toThrow(/Books\/Clip 2\.png/u);
+      expect(replaceRange).not.toHaveBeenCalled();
+      expect(source.vault.getFileByPath('Books/Clip 2.png')).not.toBeNull();
+    } finally {
+      source.vault.offref(ref);
+    }
+  });
+
+  it('does not silently insert into the most recent note of another window', async () => {
+    const { service, source, render, view, getMostRecentLeaf } = imageFixture();
+    getMostRecentLeaf.mockReturnValue({ view } as unknown as WorkspaceLeaf);
+    const doc = document.implementation.createHTMLDocument();
+    await expect(
+      service.transferAreaImage(item, source, 'insert', { doc, render }),
+    ).rejects.toThrow(/note/iu);
+    expect(render).not.toHaveBeenCalled();
+  });
+
+  it('initiates a clipboard write within the gesture in the reader window, without creating an attachment', async () => {
+    const { service, source, render, getAvailablePathForAttachment } = imageFixture();
+    let data: Promise<Blob> | undefined;
+    const write = vi.fn(async () => undefined);
+    const doc = {
+      defaultView: {
+        ClipboardItem: class {
+          constructor(payload: Record<string, Promise<Blob>>) {
+            data = payload['image/png'];
+          }
+        },
+        navigator: { clipboard: { write } },
+      },
+    } as unknown as Document;
+    const copied = service.transferAreaImage(item, source, 'copy', { doc, render });
+    expect(write).toHaveBeenCalledOnce();
+    await expect(copied).resolves.toBeNull();
+    expect((await data)?.type).toBe('image/png');
+    expect(getAvailablePathForAttachment).not.toHaveBeenCalled();
+    await expect(
+      service.transferAreaImage(item, source, 'copy', {
+        doc: document.implementation.createHTMLDocument(),
+        render,
+      }),
+    ).rejects.toThrow(/clipboard/iu);
+  });
+});

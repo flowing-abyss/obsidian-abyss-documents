@@ -10,8 +10,20 @@ export type GeneratedAnnotationId = AnnotationId & {
 };
 export type UtcTimestamp = string & { readonly [utcTimestampBrand]: true };
 
-export type AnnotationType =
-  'highlight' | 'underline' | 'ink' | 'text-note' | 'free-text' | 'unsupported';
+const MARKUP_TOOLS = [
+  'area',
+  'underline',
+  'text-note',
+  'strikeout',
+  'rectangle',
+  'ellipse',
+  'arrow',
+] as const;
+export type MarkupTool = (typeof MARKUP_TOOLS)[number];
+export function isMarkupTool(value: unknown): value is MarkupTool {
+  return MARKUP_TOOLS.some((tool) => tool === value);
+}
+export type AnnotationType = 'highlight' | 'ink' | 'free-text' | MarkupTool | 'unsupported';
 
 export type ConvertibleAnnotationType = 'highlight' | 'underline';
 export type WritableAnnotationType = 'highlight' | 'ink' | 'free-text';

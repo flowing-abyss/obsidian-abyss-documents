@@ -60,6 +60,29 @@ function annotationFooter(root: HTMLElement): HTMLElement {
   return footer;
 }
 
+function cardMenuChoices() {
+  const choices = new Map<string, () => void>();
+  vi.spyOn(Menu.prototype, 'addItem').mockImplementation(function (this: Menu, callback) {
+    let title = '';
+    const item = {
+      setTitle(text: string) {
+        title = text;
+        return item;
+      },
+      setIcon() {
+        return item;
+      },
+      onClick(action: () => void) {
+        choices.set(title, action);
+        return item;
+      },
+    };
+    callback(item as never);
+    return this;
+  });
+  return choices;
+}
+
 describe('AnnotationsPanel', () => {
   it('isolates annotation filters from PDF.js global Backspace and clipboard handlers', () => {
     const root = createDiv();
@@ -1570,25 +1593,7 @@ describe('AnnotationsPanel', () => {
   });
 
   it('exposes only supported native menu actions and routes edits by row', () => {
-    const choices = new Map<string, () => void>();
-    vi.spyOn(Menu.prototype, 'addItem').mockImplementation(function (this: Menu, callback) {
-      let title = '';
-      const item = {
-        setTitle(text: string) {
-          title = text;
-          return item;
-        },
-        setIcon() {
-          return item;
-        },
-        onClick(action: () => void) {
-          choices.set(title, action);
-          return item;
-        },
-      };
-      callback(item as never);
-      return this;
-    });
+    const choices = cardMenuChoices();
     const root = createDiv();
     const onActivate = vi.fn();
     const onCopy = vi.fn();
@@ -2447,4 +2452,209 @@ it('can filter the same IME text again after clearing the annotation filter', ()
     panel.destroy();
     host.remove();
   }
+});
+
+describe('area cards', () => {
+  function area(y = 5) {
+    return annotation(0, {
+      type: 'area',
+      selectedText: null,
+      comment: '',
+      anchor: {
+        kind: 'fixed-page',
+        pageIndex: 0,
+        coordinateSpace: 'page-points-top-left',
+        geometry: {
+          kind: 'rectangle',
+          rectangle: { x: 10, y, width: 120, height: 50 },
+        },
+      },
+    });
+  }
+
+  function previewEnvironment() {
+    const observers = new Map<Element, (intersects: boolean) => void>();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        target?: Element;
+        constructor(
+          private readonly callback: (entries: Array<{ isIntersecting: boolean }>) => void,
+        ) {}
+        observe(target: Element) {
+          this.target = target;
+          observers.set(target, (isIntersecting) => {
+            this.callback([{ isIntersecting }]);
+          });
+        }
+        disconnect() {
+          if (this.target !== undefined) observers.delete(this.target);
+        }
+      },
+    );
+    const createObjectURL = vi.fn(() => 'blob:test');
+    const revokeObjectURL = vi.fn();
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
+    function show(intersects = true) {
+      const notify = [...observers.values()][0];
+      if (notify === undefined) throw new Error('Missing thumbnail observer');
+      notify(intersects);
+    }
+    return { observers, show, createObjectURL, revokeObjectURL };
+  }
+
+  it('names area, shape, strikethrough and sticky note cards', () => {
+    const root = createDiv();
+    const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
+    const types = ['area', 'rectangle', 'ellipse', 'arrow', 'strikeout', 'text-note'] as const;
+    panel.setAnnotations(
+      types.map((type, index) => annotation(index, { type, selectedText: null })),
+    );
+    expect(
+      Array.from(root.querySelectorAll('[data-annotation-meaning]')).map(
+        (node) => node.textContent,
+      ),
+    ).toEqual(['Area', 'Rectangle', 'Ellipse', 'Arrow', 'Strikethrough', 'Sticky Note']);
+    panel.destroy();
+  });
+
+  it('offers image actions alongside copy link and rechecks the row and saved identity', () => {
+    const root = createDiv();
+    const choices = cardMenuChoices();
+    const onAreaImage = vi.fn();
+    const panel = new AnnotationsPanel(root, {
+      onNavigate: vi.fn(),
+      onCopy: vi.fn(),
+      onAreaImage,
+      canCopyText: true,
+    });
+    const saved = { key: 'row', nativeId: '12R', writable: true, annotation: area() };
+    panel.setProjectedAnnotations([saved]);
+    const button = root.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit');
+    button?.click();
+    expect(choices.has('Copy link')).toBe(true);
+    choices.get('Copy image')?.();
+    choices.get('Save as PNG')?.();
+    choices.get('Insert into note')?.();
+    expect(onAreaImage.mock.calls).toEqual([
+      [saved.annotation, 'copy'],
+      [saved.annotation, 'save'],
+      [saved.annotation, 'insert'],
+    ]);
+    panel.setProjectedAnnotations([{ ...saved, runtimeId: '12R' }]);
+    choices.get('Insert into note')?.();
+    expect(onAreaImage).toHaveBeenCalledTimes(3);
+    choices.clear();
+    root
+      .querySelector<HTMLButtonElement>('.abyss-annotation-card')
+      ?.dispatchEvent(new MouseEvent('contextmenu'));
+    expect(choices.has('Insert into note')).toBe(false);
+    expect(choices.has('Save as PNG')).toBe(true);
+    panel.setProjectedAnnotations([{ ...saved, annotation: annotation(0) }]);
+    choices.get('Copy image')?.();
+    expect(onAreaImage).toHaveBeenCalledTimes(3);
+    panel.destroy();
+  });
+
+  it('requires explicit copy permission for image exports and previews', () => {
+    const root = createDiv();
+    const choices = cardMenuChoices();
+    const { observers } = previewEnvironment();
+    const panel = new AnnotationsPanel(root, {
+      onNavigate: vi.fn(),
+      onCopy: vi.fn(),
+      onAreaImage: vi.fn(),
+      renderAreaThumbnail: vi.fn(),
+    });
+    panel.setAnnotations([area()]);
+    root.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit')?.click();
+    expect(choices.has('Copy link')).toBe(true);
+    expect(choices.has('Copy image')).toBe(false);
+    expect(choices.has('Save as PNG')).toBe(false);
+    expect(choices.has('Insert into note')).toBe(false);
+    expect(observers.size).toBe(0);
+    panel.destroy();
+  });
+
+  it('renders only visible crops, reuses them on comment edits, and revokes URLs on resize and removal', async () => {
+    const root = createDiv();
+    const { observers, show, revokeObjectURL } = previewEnvironment();
+    const renderAreaThumbnail = vi.fn(async () => new Blob(['image']));
+    const panel = new AnnotationsPanel(root, {
+      onNavigate: vi.fn(),
+      canCopyText: true,
+      renderAreaThumbnail,
+    });
+    const row = { key: 'row', nativeId: '12R', writable: true, annotation: area() };
+    panel.setProjectedAnnotations([row]);
+    show(false);
+    expect(renderAreaThumbnail).not.toHaveBeenCalled();
+    show();
+    await vi.waitFor(() => {
+      expect(root.querySelector('img')?.src).toBe('blob:test');
+    });
+    expect(renderAreaThumbnail).toHaveBeenCalledWith(row.annotation);
+    panel.setProjectedAnnotations([{ ...row, annotation: { ...row.annotation, comment: 'Note' } }]);
+    expect(revokeObjectURL).not.toHaveBeenCalled();
+    const resized = { ...row, annotation: area(33) };
+    panel.setProjectedAnnotations([resized]);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:test');
+    show();
+    await vi.waitFor(() => {
+      expect(root.querySelector('img')?.src).toBe('blob:test');
+    });
+    expect(renderAreaThumbnail).toHaveBeenLastCalledWith(resized.annotation);
+    panel.setProjectedAnnotations([]);
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2);
+    panel.setAnnotations([area()]);
+    panel.destroy();
+    expect(observers.size).toBe(0);
+  });
+
+  it('discards an undecodable preview without losing the area card or revoking its URL twice', async () => {
+    const root = createDiv();
+    const { show, revokeObjectURL } = previewEnvironment();
+    const panel = new AnnotationsPanel(root, {
+      onNavigate: vi.fn(),
+      canCopyText: true,
+      renderAreaThumbnail: async () => new Blob(['invalid']),
+    });
+    panel.setAnnotations([area()]);
+    show();
+    await vi.waitFor(() => {
+      expect(root.querySelector('img')?.src).toBe('blob:test');
+    });
+    root.querySelector('img')?.dispatchEvent(new Event('error'));
+    expect(root.querySelector('img')).toBeNull();
+    expect(root.querySelector('[data-annotation-meaning]')?.textContent).toBe('Area');
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:test');
+    panel.destroy();
+    expect(revokeObjectURL).toHaveBeenCalledOnce();
+  });
+
+  it('ignores late renders and keeps cards usable if the renderer fails', async () => {
+    const root = createDiv();
+    const { show, createObjectURL } = previewEnvironment();
+    const renderAreaThumbnail = vi
+      .fn(async () => new Blob(['image']))
+      .mockRejectedValueOnce(new Error('Broken page'));
+    const onNavigate = vi.fn();
+    const panel = new AnnotationsPanel(root, {
+      onNavigate,
+      canCopyText: true,
+      renderAreaThumbnail,
+    });
+    panel.setAnnotations([area()]);
+    show();
+    await vi.waitFor(() => {
+      expect(root.querySelector('img')).toBeNull();
+    });
+    root.querySelector<HTMLButtonElement>('.abyss-annotation-card')?.click();
+    expect(onNavigate).toHaveBeenCalledOnce();
+    panel.setAnnotations([area()]);
+    show();
+    panel.destroy();
+    await Promise.resolve();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
 });

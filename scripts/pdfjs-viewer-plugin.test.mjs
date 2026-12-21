@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { bindPdfjsSearch, bindPdfjsViewerSource } from './pdfjs-viewer-plugin.mjs';
+import { bindMarkupLayer, bindPdfjsSearch, bindPdfjsViewerSource } from './pdfjs-viewer-plugin.mjs';
 
 describe('bindPdfjsViewerSource', () => {
   it('keeps targeted find on the cached match index without native page scrolling', () => {
@@ -8,6 +8,8 @@ describe('bindPdfjsViewerSource', () => {
       new URL(import.meta.resolve('pdfjs-dist/legacy/web/pdf_viewer.mjs')),
       'utf8',
     );
+    expect(bindMarkupLayer(source)).toContain('get abyssAnnotations()');
+    expect(() => bindMarkupLayer('')).toThrow(/annotation layer/u);
     const bound = bindPdfjsSearch(source);
     expect(bound).toContain('case "abyss-hit":');
     expect(bound).toContain('this._scrollMatches = this.#state.type === "again"');

@@ -8,6 +8,7 @@ import type {
   TextSelection,
 } from '../document-core/annotation-interaction.js';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
+import { isMarkupTool } from '../document-core/annotations.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import type {
   AnnotationEditorCloseContext,
@@ -47,6 +48,7 @@ export interface AnnotationInteractionControllerOptions {
   ) => void;
   readonly onModeChange?: (mode: AnnotationLogicalMode) => void;
   readonly onToolColorChange?: (tool: 'ink' | 'freetext', color: string) => void;
+  readonly onCopyImage?: ((annotation: DocumentAnnotation) => void) | undefined;
   readonly onAnnotationPreview?: (update: AnnotationEditorUpdate) => void;
   readonly onAnnotationDelete?: (annotations: readonly DocumentAnnotation[]) => void;
   readonly onAnnotationUpdate?: (update: AnnotationEditorUpdate) => void;
@@ -132,7 +134,17 @@ export class AnnotationInteractionController {
     return this.nativeNeutralization;
   }
 
+  private disarmForMarkup(tool: AnnotationTool): void {
+    if (this.destroyed || !isMarkupTool(tool)) return;
+    this.discardQueuedStickySelection();
+    this.quickRequestRevision += 1;
+    this.stickyArming = false;
+    this.stickyArmed = false;
+    this.publishQuickHighlightState();
+  }
+
   requestTool(tool: AnnotationTool, color?: string): boolean {
+    this.disarmForMarkup(tool);
     if (this.destroyed || (tool !== 'highlight' && tool !== 'select')) return false;
     if (this.activeEditorKind !== 'annotation' && !this.closeActiveSelection()) return false;
     this.quickColorPending = false;
@@ -394,6 +406,7 @@ export class AnnotationInteractionController {
           if (neutralizeOnClose && reason !== 'native-edit') this.neutralizeNativeEditor(context);
         },
         onCreate: () => 'dismissed' as const,
+        onCopyImage: this.options.onCopyImage,
         onDelete: (annotations) => this.deleteAnnotations(annotations),
         onPreviewRevert: (update) => this.options.onAnnotationPreview?.(update),
         onPreviewUpdate: (update) => this.options.onAnnotationPreview?.(update),
@@ -879,7 +892,7 @@ function activationUnavailable(destroyed: boolean, source: AnnotationActivationS
 function annotationToolForType(
   type: DocumentAnnotation['type'],
 ): 'highlight' | 'ink' | 'freetext' | null {
-  if (type === 'highlight' || type === 'underline') return 'highlight';
+  if (type === 'highlight') return 'highlight';
   if (type === 'ink') return 'ink';
   if (type === 'free-text') return 'freetext';
   return null;

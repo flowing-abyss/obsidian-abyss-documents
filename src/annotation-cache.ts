@@ -8,6 +8,7 @@ import type {
   AnnotationPoint,
   DocumentAnnotation,
 } from './document-core/annotations.js';
+import { isMarkupTool } from './document-core/annotations.js';
 
 export interface AnnotationCacheV2 {
   readonly version: 2;
@@ -196,9 +197,8 @@ function isIdentity(value: unknown): value is AnnotationIdentity {
 function isAnnotationType(value: unknown): boolean {
   return (
     value === 'highlight' ||
-    value === 'underline' ||
+    isMarkupTool(value) ||
     value === 'ink' ||
-    value === 'text-note' ||
     value === 'free-text' ||
     value === 'unsupported'
   );

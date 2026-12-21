@@ -3123,6 +3123,86 @@ describe('ReaderController', () => {
       expect.objectContaining({ status: 'ambiguous', candidates: ['dupe-a', 'dupe-b'] }),
     );
   });
+  it('copies a focused Area from the open PDF and clears a hidden drawing tool', async () => {
+    const [pdf] = files('Books/Area.pdf');
+    if (pdf === undefined) throw new Error('Expected a PDF fixture.');
+    const created = interactiveViewport();
+    const setMarkupColor = vi.fn();
+    const setPenStyle = vi.fn(async () => undefined);
+    Object.assign(created.editor, { setMarkupColor, setPenStyle });
+    created.setQuickHighlight.mockResolvedValue(undefined);
+    const source = session(pdf.path, created);
+    const renderAreaImage = vi.fn(async () => new Blob());
+    Object.assign(source.value, {
+      annotationCapabilities: { readOnlyReason: null, canCopyText: true },
+      capabilities: new Set(['annotation-write']),
+      renderAreaImage,
+    });
+    const shell = capturingShellFactory();
+    const state = profileState();
+    const transferAreaImage = vi.fn(async () => null);
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, source).value]),
+      shell.createShell,
+      state.value,
+      {
+        annotationTransfer: {
+          transferAreaImage,
+          build: vi.fn(),
+          copyAnnotationQuote: vi.fn(),
+          copyAnnotationLink: vi.fn(),
+          insertAnnotationIntoActiveMarkdown: vi.fn(),
+        },
+      },
+    );
+    await controller.open(pdf, createDiv());
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    expect(shell.created.sidebar?.annotationsPanel).toBeDefined();
+    const area = {
+      ...annotationRecord('area-1', 0, {
+        kind: 'rectangle',
+        rectangle: { x: 10, y: 20, width: 100, height: 12 },
+      }),
+      type: 'area' as const,
+    };
+    created.emitAnnotationFocus({
+      annotations: [area],
+      editable: true,
+      position: { x: 20, y: 32 },
+    });
+    shell.created.root.querySelector<HTMLButtonElement>('[data-action="copy-image"]')?.click();
+    expect(transferAreaImage).toHaveBeenCalledWith(
+      area,
+      pdf,
+      'copy',
+      expect.objectContaining({ doc: shell.created.root.ownerDocument }),
+    );
+    expect(renderAreaImage).not.toHaveBeenCalled();
+    shell.created.closeAnnotationEditor();
+    shell.send({ type: 'set-pen-style', thickness: 4, opacity: 50 });
+    expect(setPenStyle).toHaveBeenCalledWith(4, 50);
+    shell.send({ type: 'set-annotation-tool', tool: 'area', color: '#ffd400' });
+    await vi.waitFor(() => {
+      expect(setMarkupColor).toHaveBeenCalledWith('#ffd400');
+    });
+    shell.send({ type: 'set-annotation-color', tool: 'area', color: '#111111' });
+    expect(setMarkupColor).toHaveBeenLastCalledWith('#111111');
+    Object.assign(state.value, { annotations: { tools: ['ink'] } });
+    controller.refreshReadingSettings();
+    await vi.waitFor(() => {
+      expect(created.setQuickHighlight).toHaveBeenCalledWith(
+        expect.objectContaining({ enabled: false }),
+      );
+    });
+    expect(shell.created.annotationToolbar?.hasTool('area')).toBe(false);
+    expect(
+      shell.created.root
+        .querySelector('[data-annotation-tool="select"]')
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    await controller.close();
+  });
+
   it('configures the native annotation toolbar and forwards only supported tools and colors', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');

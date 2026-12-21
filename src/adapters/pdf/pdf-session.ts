@@ -1,6 +1,6 @@
 import type { TFile } from 'obsidian';
 import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
-import type { AnnotationSink } from '../../document-core/annotations.js';
+import type { AnnotationSink, DocumentAnnotation } from '../../document-core/annotations.js';
 import type {
   DocumentCapability,
   DocumentDescriptor,
@@ -14,6 +14,7 @@ import type { BaseToken, NativeEditableSaveSession } from '../../document-core/s
 import type { PdfAnnotationCapabilities } from './pdf-annotation-capabilities.js';
 import type { PdfAnnotationEditor } from './pdf-annotation-editor.js';
 import { extractAnnotations } from './pdf-annotations.js';
+import { renderAreaImage } from './pdf-area-image.js';
 import { PdfEditableSession } from './pdf-editable-session.js';
 import { isPdfAbortFailure, mapPdfOutline } from './pdf-mappers.js';
 import type { PdfRuntime } from './pdf-runtime.js';
@@ -111,6 +112,17 @@ export class PdfDocumentSession implements DocumentSession {
         cause,
       );
     }
+  }
+
+  async renderAreaImage(
+    annotation: DocumentAnnotation,
+    doc: Document,
+    thumbnail = false,
+  ): Promise<Blob> {
+    this.assertOpen();
+    if (this.annotationCapabilities.canCopyText !== true)
+      throw new Error('This PDF does not allow copying.');
+    return renderAreaImage(this.pdf, annotation, doc, thumbnail);
   }
 
   async listAnnotations(signal: AbortSignal, sink: AnnotationSink): Promise<void> {

@@ -1,5 +1,6 @@
 import { Menu } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
+import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
 import { asAnnotationId, type DocumentAnnotation } from '../document-core/annotations.js';
 import type { AnnotationEditorPopoverRequest } from './annotation-editor-popover.js';
@@ -84,6 +85,102 @@ function openFromSidebar(
 }
 
 describe('ReaderShell', () => {
+  it('keeps Customize tools reachable at 320px with no pinned tools and ignores stale choices', () => {
+    const entries = captureMenuItems();
+    const host = document.body.createDiv();
+    const send = vi.fn();
+    const shell = new ReaderShell(host, send);
+    const root = shell.toolbar.root;
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 44));
+    shell.toolbar.setPreferences({ background: '#ffffff', foreground: '#000000' }, []);
+    shell.configureAnnotationToolbar([], null, false, ['ink', 'arrow']);
+    const more = root.querySelector<HTMLButtonElement>('[data-control=overflow]');
+    more?.click();
+    const arrow = entries.find((entry) => entry.title === 'Arrow');
+    expect(arrow).toBeDefined();
+    more?.click();
+    entries.length = 0;
+    shell.configureAnnotationToolbar([], null, false, []);
+    arrow?.click();
+    expect(send).not.toHaveBeenCalled();
+    const select = root.querySelector<HTMLButtonElement>('[data-annotation-tool=select]');
+    select?.focus();
+    select?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(document.activeElement).toBe(more);
+    more?.click();
+    expect(entries.some((entry) => entry.section === 'abyss-documents-tools')).toBe(false);
+    entries.find((entry) => entry.title === 'Customize tools…')?.click();
+    expect(send).toHaveBeenCalledExactlyOnceWith({ type: 'edit-preferences', section: 'tools' });
+    shell.destroy();
+    host.remove();
+  });
+
+  it('changes pen settings independently and retains them across toolbar updates', () => {
+    const entries = captureMenuItems();
+    const host = document.body.createDiv();
+    const send = vi.fn();
+    const shell = new ReaderShell(host, send);
+    const open = () =>
+      shell.root
+        .querySelector<HTMLButtonElement>('[data-annotation-tool=ink]')
+        ?.dispatchEvent(new MouseEvent('contextmenu'));
+    const toolbar = shell.configureAnnotationToolbar([], null, true);
+    open();
+    expect(entries.find((entry) => entry.title === 'Opacity · 100%')?.checked).toBe(true);
+    entries.find((entry) => entry.title === 'Thickness · 4 pt')?.click();
+    expect(send).toHaveBeenCalledWith({ type: 'set-pen-style', thickness: 4, opacity: 100 });
+    toolbar.setPenStyle(4, 100);
+    shell.configureAnnotationToolbar([], null, true, ['ink']);
+    entries.length = 0;
+    open();
+    expect(entries.find((entry) => entry.title === 'Thickness · 4 pt')?.checked).toBe(true);
+    entries.find((entry) => entry.title === 'Opacity · 50%')?.click();
+    expect(send).toHaveBeenLastCalledWith({ type: 'set-pen-style', thickness: 4, opacity: 50 });
+    shell.destroy();
+    host.remove();
+  });
+
+  it.each([
+    ['area', 'Area'],
+    ['underline', 'Underline'],
+    ['text-note', 'Sticky Note'],
+    ['strikeout', 'Strikethrough'],
+    ['rectangle', 'Rectangle'],
+    ['ellipse', 'Ellipse'],
+    ['arrow', 'Arrow'],
+  ] as const)('activates and recolors %s from one accessible button', (tool, label) => {
+    const entries = captureMenuItems();
+    const host = document.body.createDiv();
+    const send = vi.fn();
+    const shell = new ReaderShell(host, send);
+    const toolbar = shell.configureAnnotationToolbar(
+      [
+        { color: '#123456', name: 'Blue', meaning: '' },
+        { color: '#aa0000', name: 'Red', meaning: '' },
+      ],
+      null,
+      false,
+      [tool],
+    );
+    const button = toolbar.root.querySelector<HTMLButtonElement>(
+      `[data-annotation-tool="${tool}"]`,
+    );
+    expect(button?.getAttribute('aria-label')).toBe(`${label}, Blue`);
+    button?.click();
+    expect(send).toHaveBeenLastCalledWith({ type: 'set-annotation-tool', tool, color: '#123456' });
+    toolbar.setTool(tool);
+    expect(button?.getAttribute('aria-pressed')).toBe('true');
+    button?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown' }));
+    entries.find((entry) => entry.title === 'Red')?.click();
+    expect(send).toHaveBeenLastCalledWith({ type: 'set-annotation-color', tool, color: '#aa0000' });
+    toolbar.setColor(tool, '#aa0000');
+    expect(button?.getAttribute('aria-label')).toBe(`${label}, Red`);
+    button?.click();
+    expect(send).toHaveBeenLastCalledWith({ type: 'set-annotation-tool', tool: 'select' });
+    shell.destroy();
+    host.remove();
+  });
+
   it('docks the shared editor with the sidebar and limits direct actions to the bound row', () => {
     const host = document.body.createDiv();
     const shell = new ReaderShell(host);

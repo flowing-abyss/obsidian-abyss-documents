@@ -10,7 +10,11 @@ import type {
   ProjectedAnnotation,
   TextSelection,
 } from '../document-core/annotation-interaction.js';
-import type { AnnotationExportRecord, DocumentAnnotation } from '../document-core/annotations.js';
+import {
+  isMarkupTool,
+  type AnnotationExportRecord,
+  type DocumentAnnotation,
+} from '../document-core/annotations.js';
 import type { DocumentAdapterRegistry } from '../document-core/document-adapter.js';
 import type {
   DocumentLocation,
@@ -50,7 +54,12 @@ import {
   readerPerformanceSnapshot,
   recordSuccessfulAnnotationSave,
 } from '../reader-performance.js';
-import { DEFAULT_PALETTE, type AnnotationPaletteEntry } from '../settings.js';
+import {
+  ANNOTATION_TOOLS,
+  DEFAULT_PALETTE,
+  DEFAULT_TOOLS,
+  type AnnotationPaletteEntry,
+} from '../settings.js';
 import type {
   AnnotationEditorCreation,
   AnnotationEditorUpdate,
@@ -98,7 +107,10 @@ export type ShellFactory = (
 ) => ReaderShell;
 
 export interface ReaderProfileState {
-  readonly annotations?: { readonly palette: readonly AnnotationPaletteEntry[] };
+  readonly annotations?: {
+    readonly tools?: readonly WritableAnnotationTool[];
+    readonly palette: readonly AnnotationPaletteEntry[];
+  };
   readonly reading: { readonly custom: typeof DEFAULT_CUSTOM_PROFILE };
   readonly profileByFingerprint: Readonly<Record<string, ReadingProfileId>>;
   readonly imageInversionByFingerprint?: Readonly<Record<string, boolean>>;
@@ -166,7 +178,7 @@ const DEFAULT_PROFILE_STATE: ReaderProfileState = {
 };
 
 interface ReaderControllerServices {
-  readonly editPreferences?: (section: 'palette' | 'custom') => Promise<boolean>;
+  readonly editPreferences?: (section: 'tools' | 'palette' | 'custom') => Promise<boolean>;
   readonly annotationCache?: AnnotationCache;
   readonly profileService?: ReadingProfileService;
   readonly saveCoordinator?: Pick<DocumentSaveCoordinator, 'save'> &
@@ -177,7 +189,8 @@ interface ReaderControllerServices {
   readonly annotationTransfer?: Pick<
     AnnotationTransferService,
     'build' | 'copyAnnotationQuote' | 'copyAnnotationLink' | 'insertAnnotationIntoActiveMarkdown'
-  >;
+  > &
+    Partial<Pick<AnnotationTransferService, 'transferAreaImage'>>;
   readonly annotationExporter?: {
     run(source: TFile, records: readonly AnnotationExportRecord[]): Promise<TFile | null>;
   };
@@ -848,6 +861,7 @@ export class ReaderController {
         this.annotationToolColors[tool] = color;
         shell.annotationToolbar?.setColor(tool, color);
       },
+      onCopyImage: this.copyImageAction(),
       onAnnotationPreview: (update) => {
         this.projectAnnotationPreview(viewport, shell, update);
       },
@@ -1915,7 +1929,7 @@ export class ReaderController {
     }
   }
 
-  private editPreferences(section: 'custom' | 'palette', features: ReaderFeatures): void {
+  private editPreferences(section: 'tools' | 'custom' | 'palette', features: ReaderFeatures): void {
     if (!(section === 'custom' ? features.appearance : features.writable)) return;
     const session = this.session;
     this.services
@@ -2000,6 +2014,9 @@ export class ReaderController {
 
   private handleAnnotationToolbarIntent(intent: AnnotationToolbarIntent): void {
     switch (intent.type) {
+      case 'set-pen-style':
+        this.applyPenStyle(intent.thickness, intent.opacity);
+        return;
       case 'set-annotation-tool':
         this.setAnnotationTool(
           intent.tool,
@@ -2008,7 +2025,7 @@ export class ReaderController {
         );
         return;
       case 'set-annotation-color':
-        this.setAnnotationColor(intent.tool, intent.color);
+        this.containAnnotationAction(this.setAnnotationColor(intent.tool, intent.color));
         return;
       case 'undo-annotation':
         this.containAnnotationAction(this.runAnnotationHistory('undo'));
@@ -2017,6 +2034,28 @@ export class ReaderController {
         this.containAnnotationAction(this.runAnnotationHistory('redo'));
         return;
     }
+  }
+
+  private applyPenStyle(thickness: number, opacity: number): void {
+    const editor = annotationEditorOf(this.viewport);
+    const toolbar = this.shell?.annotationToolbar;
+    if (editor?.setPenStyle === undefined || toolbar == null) return;
+    const previous = toolbar.penStyle;
+    toolbar.setPenStyle(thickness, opacity);
+    editor.setPenStyle(thickness, opacity).catch((cause: unknown) => {
+      if (annotationEditorOf(this.viewport) !== editor) return;
+      const current = this.shell?.annotationToolbar;
+      if (current?.penStyle.thickness === thickness && current.penStyle.opacity === opacity)
+        current.setPenStyle(previous.thickness, previous.opacity);
+      this.reportAnnotationFailure('set pen style', cause, { thickness, opacity });
+    });
+  }
+
+  private visibleTools(editor: AnnotationEditor | null): readonly WritableAnnotationTool[] {
+    const tools = this.profileState.annotations?.tools ?? DEFAULT_TOOLS;
+    return editor?.setMarkupColor === undefined
+      ? tools.filter((tool) => !isMarkupTool(tool))
+      : tools;
   }
 
   private configureAnnotationToolbar(
@@ -2031,7 +2070,11 @@ export class ReaderController {
     shell.configureAnnotationToolbar(
       palette,
       annotationReadOnlyReason(session, annotationEditor),
-      annotationEditor?.setInkEraser !== undefined,
+      {
+        eraser: annotationEditor?.setInkEraser !== undefined,
+        penStyle: annotationEditor?.setPenStyle !== undefined,
+      },
+      this.visibleTools(annotationEditor),
     );
   }
 
@@ -2072,10 +2115,12 @@ export class ReaderController {
     const toolbar = shell.configureAnnotationToolbar(
       palette,
       annotationReadOnlyReason(session, editor),
-      editor?.setInkEraser !== undefined,
+      { eraser: editor?.setInkEraser !== undefined, penStyle: editor?.setPenStyle !== undefined },
+      this.visibleTools(editor),
     );
     for (const tool of writableAnnotationTools())
       toolbar.setColor(tool, this.annotationToolColors[tool]);
+    if (!toolbar.hasTool(this.currentAnnotationTool)) this.setAnnotationTool('select');
     toolbar.setTool(this.currentAnnotationTool, editor?.erasingInk);
     const interactionController = this.annotationInteractionController;
     if (interactionController !== null) {
@@ -2085,11 +2130,16 @@ export class ReaderController {
     }
   }
 
+  private reflectQuickTool(tool: AnnotationTool): void {
+    if (tool === 'select') this.shell?.annotationToolbar?.setTool('select');
+  }
+
   private setAnnotationTool(tool: AnnotationTool, requestedColor?: string, erase = false): void {
     const color = this.annotationToolRequestColor(tool, requestedColor);
     if (this.annotationInteractionController?.requestTool(tool, color ?? undefined) === true) {
       this.annotationToolRequestRevision += 1;
       this.currentAnnotationTool = tool;
+      this.reflectQuickTool(tool);
       return;
     }
     const editor = annotationEditorOf(this.viewport);
@@ -2121,7 +2171,7 @@ export class ReaderController {
     return color;
   }
 
-  private setAnnotationColor(tool: WritableAnnotationTool, color: string): void {
+  private async setAnnotationColor(tool: WritableAnnotationTool, color: string): Promise<void> {
     if (tool === 'highlight' && this.annotationInteractionController?.selectColor(color) === true) {
       this.annotationToolColors.highlight = color;
       this.lastAnnotationFailureKey = null;
@@ -2129,31 +2179,33 @@ export class ReaderController {
     }
     const editor = annotationEditorOf(this.viewport);
     const toolbar = this.shell?.annotationToolbar;
-    if (toolbar === undefined || toolbar === null) return;
+    if (toolbar == null) return;
     if (editor === null || tool !== this.currentAnnotationTool) {
       this.annotationToolColors[tool] = color;
       toolbar.setColor(tool, color);
       return;
     }
     try {
-      editor.setParameter(annotationColorParameter(tool), color).then(
-        () => {
-          if (annotationEditorOf(this.viewport) !== editor) return;
-          if (tool === 'ink' && editor.erasingInk === true) {
-            editor.setInkEraser?.(false);
-            toolbar.setTool(tool);
-          }
-          this.annotationToolColors[tool] = color;
-          toolbar.setColor(tool, color);
-          this.lastAnnotationFailureKey = null;
-        },
-        (cause: unknown) => {
-          this.reportAnnotationFailure('change annotation color', cause, { color, tool });
-        },
-      );
+      await setToolColor(editor, tool, color);
+      if (annotationEditorOf(this.viewport) === editor) this.commitToolColor(editor, tool, color);
     } catch (cause) {
       this.reportAnnotationFailure('change annotation color', cause, { color, tool });
     }
+  }
+
+  private commitToolColor(
+    editor: AnnotationEditor,
+    tool: WritableAnnotationTool,
+    color: string,
+  ): void {
+    const toolbar = this.shell?.annotationToolbar;
+    if (tool === 'ink' && editor.erasingInk === true) {
+      editor.setInkEraser?.(false);
+      toolbar?.setTool(tool);
+    }
+    this.annotationToolColors[tool] = color;
+    toolbar?.setColor(tool, color);
+    this.lastAnnotationFailureKey = null;
   }
 
   private async commitAnnotationTool(request: AnnotationToolRequest): Promise<void> {
@@ -2172,7 +2224,7 @@ export class ReaderController {
     const { color, editor, revision, shell, tool, viewport } = request;
     if (!this.isCurrentAnnotationRequest(viewport, revision)) return;
     if (!request.erase && tool !== 'select' && color !== null)
-      await editor.setParameter(annotationColorParameter(tool), color);
+      await setToolColor(editor, tool, color);
     if (!this.isCurrentAnnotationRequest(viewport, revision)) return;
     this.currentAnnotationTool = tool;
     editor.setInkEraser?.(request.erase);
@@ -2256,11 +2308,58 @@ export class ReaderController {
     }
   }
 
+  private copyImageAction(): ((annotation: DocumentAnnotation) => void) | undefined {
+    if (this.session === null) return undefined;
+    const action = this.areaImageCallbacks(this.session).onAreaImage;
+    if (action === undefined) return undefined;
+    return (annotation) => {
+      action(annotation, 'copy');
+    };
+  }
+
+  private areaImageCallbacks(session: DocumentSession): Partial<ReaderSidebarCallbacks> {
+    const transfer = this.services.annotationTransfer;
+    const doc = this.shell?.root.ownerDocument;
+    if (
+      doc === undefined ||
+      session.annotationCapabilities?.canCopyText !== true ||
+      session.renderAreaImage === undefined ||
+      transfer?.transferAreaImage === undefined
+    )
+      return {};
+    const render = session.renderAreaImage.bind(session);
+    return {
+      renderAreaThumbnail: (annotation) => render(annotation, doc, true),
+      onAreaImage: (annotation, action) => {
+        const file = this.currentFile;
+        if (this.session !== session || file === null) return;
+        transfer
+          .transferAreaImage?.(annotation, file, action, {
+            doc,
+            render: () => render(annotation, doc),
+          })
+          .then((result) => {
+            this.lastAnnotationFailureKey = null;
+            if (result !== null)
+              new Notice(
+                action === 'insert' ? `Inserted image into ${result.path}` : `Saved ${result.path}`,
+              );
+          })
+          .catch((cause: unknown) => {
+            this.reportAnnotationFailure(`${action} image`, cause, {
+              annotation: annotationIdentity(annotation),
+            });
+          });
+      },
+    };
+  }
+
   private annotationTransferCallbacks(session: DocumentSession): Partial<ReaderSidebarCallbacks> {
     const transfer = this.services.annotationTransfer;
     const file = this.currentFile;
     if (transfer === undefined || file === null) return {};
     return {
+      ...this.areaImageCallbacks(session),
       canCopyText: session.annotationCapabilities?.canCopyText === true,
       onAnnotationCopy: (annotation, kind) => {
         if (
@@ -3491,6 +3590,16 @@ function annotationReadOnlyReason(
     : null;
 }
 
+function setToolColor(
+  editor: AnnotationEditor,
+  tool: WritableAnnotationTool,
+  color: string,
+): Promise<void> {
+  if (!isMarkupTool(tool)) return editor.setParameter(annotationColorParameter(tool), color);
+  editor.setMarkupColor?.(color);
+  return Promise.resolve();
+}
+
 function annotationColorParameter(
   tool: Exclude<AnnotationTool, 'select'>,
 ): 'freetext-color' | 'highlight-color' | 'ink-color' {
@@ -3500,11 +3609,14 @@ function annotationColorParameter(
 }
 
 function annotationToolColorDefaults(color: string): Record<WritableAnnotationTool, string> {
-  return { freetext: color, highlight: color, ink: color };
+  return Object.fromEntries(writableAnnotationTools().map((tool) => [tool, color])) as Record<
+    WritableAnnotationTool,
+    string
+  >;
 }
 
 function writableAnnotationTools(): readonly WritableAnnotationTool[] {
-  return ['highlight', 'ink', 'freetext'];
+  return ANNOTATION_TOOLS.map(({ tool }) => tool);
 }
 
 function annotationColorLabels(
@@ -3525,6 +3637,7 @@ function annotationColorLabels(
 
 function isAnnotationToolbarIntent(intent: ReaderShellIntent): intent is AnnotationToolbarIntent {
   return (
+    intent.type === 'set-pen-style' ||
     intent.type === 'set-annotation-tool' ||
     intent.type === 'set-annotation-color' ||
     intent.type === 'undo-annotation' ||

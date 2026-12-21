@@ -34,6 +34,8 @@ import {
 import { PdfAnnotationPaint } from './pdf-annotation-paint.js';
 import { inkGeometry } from './pdf-annotations.js';
 import { PdfCommentBridge, type PdfJsCommentManagerRuntime } from './pdf-comment-bridge.js';
+import type { MarkupView } from './pdf-markup-geometry.js';
+import { PdfMarkup } from './pdf-markup.js';
 import {
   PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE,
   PDFJS_ANNOTATION_EDITOR_TYPE,
@@ -62,7 +64,7 @@ const PDF_TO_CSS_UNITS = 96 / 72;
 const ANNOTATION_HIGHLIGHT_COLORS =
   'yellow=#ffd400,red=#ff6666,green=#5fb236,blue=#2ea8e5,purple=#a28ae5,magenta=#e56eee,orange=#f19837,gray=#aaaaaa';
 const ANNOTATION_ACTIVATION_SELECTOR =
-  '.annotationLayer :is(.underlineAnnotation, .textAnnotation, .highlightAnnotation, .inkAnnotation, .freeTextAnnotation)[data-annotation-id], .annotationEditorLayer :is(.highlightEditor, .inkEditor, .freeTextEditor)[id]';
+  '[data-abyss-markup], .annotationLayer :is(.underlineAnnotation, .textAnnotation, .highlightAnnotation, .inkAnnotation, .freeTextAnnotation)[data-annotation-id], .annotationEditorLayer :is(.highlightEditor, .inkEditor, .freeTextEditor)[id]';
 
 type PdfEventBus = InstanceType<PdfRuntime['pdfjsViewer']['EventBus']>;
 type PdfLinkService = InstanceType<PdfRuntime['pdfjsViewer']['PDFLinkService']>;
@@ -320,6 +322,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private findController: PdfFindController | null = null;
   private viewer: PdfViewer | null = null;
   private readonly annotationPaint = new PdfAnnotationPaint();
+  private markup: PdfMarkup | undefined;
   private annotationEditorInstance: PdfAnnotationEditor | null = null;
   private commentBridge: PdfCommentBridge | null = null;
   private selectionObserverInstance: PdfDomSelectionObserver | null = null;
@@ -841,6 +844,8 @@ export class PdfDocumentViewport implements DocumentViewport {
       this.annotationMutationUnsubscribe = null;
     });
     attempt(() => {
+      this.markup?.destroy();
+      this.markup = undefined;
       this.selectionObserverInstance?.destroy();
     });
     attempt(() => {
@@ -868,6 +873,27 @@ export class PdfDocumentViewport implements DocumentViewport {
   private attachRoot(root: HTMLDivElement, viewerElement: HTMLDivElement): void {
     this.root = root;
     this.viewerElement = viewerElement;
+    this.markup = new PdfMarkup({
+      root,
+      storage: this.pdf.annotationStorage,
+      view: (index) => this.viewer?.getPageView(index) as MarkupView | undefined,
+      command: (cmd, undo) => {
+        this.requireMounted(this.annotationEditorInstance).addMarkupCommand(cmd, undo);
+      },
+      focus: (focus, id) => {
+        this.events.emit({ type: 'annotation-select', nativeId: id });
+        this.annotationEditorInstance?.focusMarkup(focus);
+      },
+      clear: () => {
+        this.clearRootAnnotationSelection();
+      },
+      change: (change) => {
+        this.events.emit({ type: 'annotation-change', change });
+      },
+      fail: (cause) => {
+        this.events.emit({ type: 'annotation-mutation-error', action: 'open-annotation', cause });
+      },
+    });
     this.selectionObserverInstance = new PdfDomSelectionObserver(root);
     this.selectionSnapshotUnsubscribe = this.selectionObserverInstance.onSelection((selection) => {
       this.currentSelection = selection;
@@ -895,6 +921,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     if (this.annotationCapabilities.readOnlyReason !== null) return null;
     return new PdfAnnotationEditor({
       annotationRoot: this.requireMounted(this.root),
+      markup: this.markup,
       annotationEditorParamsType: PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE,
       annotationEditorType: PDFJS_ANNOTATION_EDITOR_TYPE,
       commentBridge: this.requireMounted(this.commentBridge),
@@ -956,6 +983,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       if (pageNumber === null) return;
       const page = this.pageElement(pageNumber);
       if (page !== null) replacePdfAnnotationImageSources(page, annotationImageData);
+      this.markup?.render(pageNumber - 1);
       this.publishAnnotationLayerSnapshot(event, pageNumber - 1);
       this.events.emit({ type: 'annotation-layer-rendered', pageIndex: pageNumber - 1 });
     });
@@ -1368,6 +1396,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     const page = this.pageElement(pageNumber);
     page?.querySelector('[data-render-error]')?.remove();
     this.setRenderedCanvas(page, true);
+
     incrementReaderCounter('firstUsablePages');
     markReaderPerformanceOnce('first-usable-page');
     markReaderPerformance('usable-page');
@@ -1846,7 +1875,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       ?.querySelectorAll<HTMLElement>('[data-abyss-annotation-selected]')
       .forEach((node) => delete node.dataset['abyssAnnotationSelected']);
     const node = target.closest<HTMLElement>(
-      '.annotationLayer [data-annotation-id], .annotationEditorLayer [id]',
+      '[data-abyss-markup], .annotationLayer [data-annotation-id], .annotationEditorLayer [id]',
     );
     if (node !== null) node.dataset['abyssAnnotationSelected'] = 'true';
   }

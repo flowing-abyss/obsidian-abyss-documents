@@ -104,7 +104,6 @@ describe('ReaderToolbar', () => {
     const annotations = new AnnotationToolbar(
       toolbar.annotationHost,
       [{ name: 'Red', meaning: '', color: '#ff6666' }],
-      null,
       vi.fn(),
     );
     toolbar.attachAnnotations(annotations);
@@ -134,7 +133,7 @@ describe('ReaderToolbar', () => {
       window.addEventListener('keydown', consumeNativeEnter, true);
       const { host, toolbar } = fixture();
       document.body.append(host);
-      const annotations = new AnnotationToolbar(toolbar.annotationHost, [], null, vi.fn());
+      const annotations = new AnnotationToolbar(toolbar.annotationHost, [], vi.fn());
       const trigger = host.querySelector<HTMLButtonElement>(
         `[data-control="${control}"],[data-annotation-tool="${control}"]`,
       );
@@ -702,6 +701,31 @@ describe('ReaderToolbar', () => {
     host.remove();
   });
 
+  it.each([390, 1024])(
+    'lets a writable reader customize its tools directly in More at %i px',
+    (width) => {
+      const entries = captureMenuItems();
+      const { host, toolbar, intents } = fixture();
+      setToolbarWidth(host, width);
+      toolbar.setPreferences({ background: '#ffffff', foreground: '#000000' }, []);
+      host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
+      expect(entries[0]?.title).toBe('Customize tools…');
+      entries[0]?.click();
+      expect(intents).toEqual([{ type: 'edit-preferences', section: 'tools' }]);
+      toolbar.destroy();
+    },
+  );
+
+  it('omits customization for a read-only document', () => {
+    const entries = captureMenuItems();
+    const { host, toolbar } = fixture();
+    toolbar.setPreferences({ background: '#ffffff', foreground: '#000000' }, []);
+    toolbar.setFeatures({ ...toolbar.features, writable: false });
+    host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
+    expect(entries.map(({ title }) => title)).not.toContain('Customize tools…');
+    toolbar.destroy();
+  });
+
   it('shows reading samples with the actual colors and routes editor actions only when available', () => {
     const entries = captureMenuItems();
     const { host, toolbar, intents } = fixture();
@@ -820,7 +844,6 @@ describe('ReaderToolbar', () => {
     const annotations = new AnnotationToolbar(
       toolbar.annotationHost,
       [{ color: '#ffd400', meaning: 'Key idea', name: 'Yellow' }],
-      null,
       onAnnotationIntent,
     );
     toolbar.attachAnnotations(annotations);
@@ -831,7 +854,7 @@ describe('ReaderToolbar', () => {
     const toolItems = entries.filter(
       ({ disabled, section }) => section === 'abyss-documents-tools' && !disabled,
     );
-    expect(toolItems.map(({ title }) => title)).toEqual(['Sticky Highlight', 'Text']);
+    expect(toolItems.map(({ title }) => title)).toEqual(['Sticky Highlight', 'Text', 'Area']);
     toolItems[0]?.click();
     expect(onAnnotationIntent).toHaveBeenCalledWith({
       type: 'set-annotation-tool',
@@ -850,7 +873,6 @@ describe('ReaderToolbar', () => {
     const annotations = new AnnotationToolbar(
       toolbar.annotationHost,
       [{ color: '#ffd400', meaning: 'Key idea', name: 'Yellow' }],
-      null,
       vi.fn(),
     );
 

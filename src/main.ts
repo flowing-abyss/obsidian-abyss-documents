@@ -470,7 +470,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
   private preferenceEditor(store: PluginDataStore) {
     let current: ReaderPreferencesModal | null = null;
     this.register(() => current?.close());
-    return async (section: 'palette' | 'custom'): Promise<boolean> => {
+    return async (section: 'palette' | 'custom' | 'tools'): Promise<boolean> => {
       current?.close();
       const modal = new ReaderPreferencesModal(
         this.app,
@@ -500,7 +500,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
         return { custom: { ...DEFAULT_CUSTOM_PROFILE, ...store.snapshot.custom } };
       },
       get annotations() {
-        return { palette: store.snapshot.palette };
+        return { palette: store.snapshot.palette, tools: store.snapshot.tools };
       },
       get profileByFingerprint() {
         return store.snapshot.profileByFingerprint;

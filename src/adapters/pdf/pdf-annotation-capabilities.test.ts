@@ -29,82 +29,31 @@ function unavailableCode(value: {
 }
 
 describe('loadPdfAnnotationCapabilities', () => {
-  it('exposes only the three annotation types backed by native PDF.js writers', async () => {
+  it('offers the supported PDF writers and never offers lossy conversions', async () => {
     const capabilities = await loadPdfAnnotationCapabilities(pdf(), { MODIFY_CONTENTS });
-
     expect(capabilities.readOnlyReason).toBeNull();
-    expect(capabilities.editing).toEqual({
-      mutation: { available: true },
-      create: {
-        highlight: { available: true },
-        ink: { available: true },
-        'free-text': { available: true },
-        underline: {
-          available: false,
-          reason: {
-            code: 'unsupported-annotation',
-            message: 'PDF.js cannot create this annotation type.',
-          },
-        },
-        'text-note': {
-          available: false,
-          reason: {
-            code: 'unsupported-annotation',
-            message: 'PDF.js cannot create this annotation type.',
-          },
-        },
-      },
-    });
-    expect(
-      Object.fromEntries(
-        Object.entries(capabilities.types).map(([type, value]) => [
-          type,
-          {
-            visible: value.visible,
-            indexable: value.indexable,
-            create: unavailableCode(value.create),
-            edit: unavailableCode(value.edit),
-            convert: unavailableCode(value.convert),
-          },
-        ]),
-      ),
-    ).toEqual({
-      highlight: {
+    expect(capabilities.editing.mutation.available).toBe(true);
+    for (const type of [
+      'highlight',
+      'ink',
+      'free-text',
+      'underline',
+      'text-note',
+      'area',
+      'strikeout',
+      'rectangle',
+      'ellipse',
+      'arrow',
+    ] as const) {
+      expect(capabilities.types[type]).toMatchObject({
         visible: true,
         indexable: true,
-        create: null,
-        edit: null,
-        convert: 'engine-unsupported',
-      },
-      ink: {
-        visible: true,
-        indexable: true,
-        create: null,
-        edit: null,
-        convert: 'engine-unsupported',
-      },
-      'free-text': {
-        visible: true,
-        indexable: true,
-        create: null,
-        edit: null,
-        convert: 'engine-unsupported',
-      },
-      underline: {
-        visible: true,
-        indexable: true,
-        create: 'engine-unsupported',
-        edit: 'engine-unsupported',
-        convert: 'engine-unsupported',
-      },
-      'text-note': {
-        visible: true,
-        indexable: true,
-        create: 'engine-unsupported',
-        edit: 'engine-unsupported',
-        convert: 'engine-unsupported',
-      },
-    });
+        create: { available: true },
+        edit: { available: true },
+        convert: { available: false, reason: { code: 'engine-unsupported' } },
+      });
+      expect(capabilities.editing.create).toHaveProperty(type, { available: true });
+    }
   });
 
   it.each([
@@ -131,7 +80,18 @@ describe('loadPdfAnnotationCapabilities', () => {
       available: false,
       reason: { code },
     });
-    for (const type of ['highlight', 'ink', 'free-text'] as const) {
+    for (const type of [
+      'highlight',
+      'ink',
+      'free-text',
+      'underline',
+      'text-note',
+      'area',
+      'strikeout',
+      'rectangle',
+      'ellipse',
+      'arrow',
+    ] as const) {
       expect(unavailableCode(capabilities.types[type].create)).toBe(code);
       expect(unavailableCode(capabilities.types[type].edit)).toBe(code);
     }

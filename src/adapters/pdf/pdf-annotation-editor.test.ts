@@ -13,6 +13,9 @@ import {
 } from './pdf-annotation-editor.js';
 import type { PdfAnnotationFocus, PdfCommentDialogReservation } from './pdf-comment-bridge.js';
 
+import type { PdfMarkup } from './pdf-markup.js';
+import type { PdfSelectionObserver } from './pdf-selection-observer.js';
+
 type Listener = (event: unknown) => void;
 
 function createdAnnotation(
@@ -240,7 +243,9 @@ function colorRoutingManager(
   };
 }
 
-function fixture(fixtureOptions: { readonly dispatchModeChanges?: boolean } = {}) {
+function fixture(
+  fixtureOptions: { readonly dispatchModeChanges?: boolean; readonly markup?: PdfMarkup } = {},
+) {
   const annotationRoot = createDiv();
   const annotationStorage = storage();
   const saveDocument = vi.fn(async () => new Uint8Array([37, 80, 68, 70, 45]));
@@ -272,7 +277,7 @@ function fixture(fixtureOptions: { readonly dispatchModeChanges?: boolean } = {}
   });
   const selectionObserver = {
     invalidate: vi.fn(),
-    onSelection: vi.fn(() => () => undefined),
+    onSelection: vi.fn<PdfSelectionObserver['onSelection']>(() => () => undefined),
     validate: vi.fn<(token: string) => 'current' | 'stale'>(() => 'current'),
   };
   let editorAddBaseline = 0;
@@ -326,6 +331,7 @@ function fixture(fixtureOptions: { readonly dispatchModeChanges?: boolean } = {}
     updateAnnotations: vi.fn(() => true),
   };
   const editor = new PdfAnnotationEditor({
+    markup: fixtureOptions.markup,
     annotationRoot,
     annotationEditorParamsType: {
       FREETEXT_COLOR: 12,
@@ -5753,6 +5759,120 @@ describe('PdfAnnotationEditor lifecycle', () => {
     expect(uiManager.undo).toHaveBeenCalledOnce();
     expect(uiManager.redo).toHaveBeenCalledOnce();
     expect(uiManager.delete).toHaveBeenCalledOnce();
+  });
+
+  it('loads detached markup on demand and routes its focus, update and deletion past the native bridge', async () => {
+    const rect = new DOMRect(10, 20, 56, 30);
+    const markup = {
+      activate: vi.fn(() => true).mockReturnValueOnce(false),
+      load: vi.fn(),
+      select: vi.fn(() => true),
+      anchor: vi.fn(() => rect),
+      remove: vi.fn(() => true),
+      update: vi.fn(() => true),
+      cancel: vi.fn(),
+    };
+    const { editor, pdf, commentBridge, eventBus, viewer } = fixture({
+      markup: markup as unknown as PdfMarkup,
+    });
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: manager() });
+    const area = createdAnnotation('Table', { id: 'saved-area', type: 'area' });
+    editor.setAnnotationProjection([{ annotation: area, stableId: 'saved-area' }]);
+    const records = [{ id: '17R' }];
+    const getPage = vi.fn(async () => ({ getAnnotations: async () => records }));
+    Object.assign(pdf, { getPage });
+    const focus = { kind: 'sidebar' as const, rowId: 'card-1' };
+    await expect(editor.focusAnnotation('saved-area', focus)).resolves.toBe('editable');
+    expect(getPage).toHaveBeenCalledWith(1);
+    expect(markup.load).toHaveBeenCalledWith(records, 0);
+    expect(markup.activate).toHaveBeenLastCalledWith('saved-area', focus);
+    await expect(editor.focusAnnotation('saved-area', focus)).resolves.toBe('editable');
+    expect(getPage).toHaveBeenCalledOnce();
+    expect(editor.selectAnnotation('saved-area')).toBe(true);
+    expect(editor.resolveAnnotationAnchor('saved-area')).toBe(rect);
+    editor.clearAnnotationSelection();
+    expect(markup.select).toHaveBeenLastCalledWith(null);
+    const update = { annotations: [area], comment: 'Edited' };
+    expect(editor.updateAnnotations(update)).toBe(true);
+    expect(markup.update).toHaveBeenCalledWith('saved-area', update);
+    expect(editor.deleteAnnotations([area])).toBe(true);
+    expect(markup.remove).toHaveBeenCalledWith('saved-area');
+    expect(commentBridge.deleteAnnotations).not.toHaveBeenCalled();
+    expect(commentBridge.updateAnnotations).not.toHaveBeenCalled();
+  });
+
+  it('consumes only selections accepted by the active text markup tool', async () => {
+    const markup = {
+      setTool: vi.fn(),
+      color: '',
+      selection: vi.fn(() => false).mockReturnValueOnce(true),
+      pending: true,
+    };
+    const { editor, eventBus, viewer, selectionObserver } = fixture({
+      markup: markup as unknown as PdfMarkup,
+    });
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: manager() });
+    const release = vi.fn(() => true);
+    Object.assign(selectionObserver, { release });
+    const listener = vi.fn();
+    editor.onSelection(listener);
+    await editor.setTool('underline');
+    editor.setMarkupColor('#abcdef');
+    expect(markup.setTool).toHaveBeenCalledWith('underline');
+    expect(markup.color).toBe('#abcdef');
+    expect(editor.hasUncommittedInteraction).toBe(true);
+    const emit = selectionObserver.onSelection.mock.calls[0]?.[0];
+    const rect = { left: 0, top: 0, right: 10, bottom: 10, width: 10, height: 10 };
+    const selection = {
+      token: 'line',
+      text: 'words',
+      pageIndex: 0,
+      input: 'pointer' as const,
+      clientRect: rect,
+      clientRects: [rect],
+    };
+    emit?.(selection);
+    expect(release).toHaveBeenCalledWith('line');
+    expect(listener).not.toHaveBeenCalled();
+    emit?.(selection);
+    emit?.(null);
+    expect(listener.mock.calls).toEqual([[selection], [null]]);
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it('executes markup commands once through shared history and blocks them during close', async () => {
+    const markup = { cancel: vi.fn() };
+    const { editor, eventBus, viewer } = fixture({ markup: markup as unknown as PdfMarkup });
+    const uiManager = manager();
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
+    const addCommands = vi.spyOn(uiManager, 'addCommands');
+    const cmd = vi.fn();
+    const undo = vi.fn();
+    editor.addMarkupCommand(cmd, undo);
+    expect(addCommands).toHaveBeenCalledWith({ cmd, undo, mustExec: true });
+    expect(cmd).toHaveBeenCalledOnce();
+    await editor.suspendInteractions();
+    expect(markup.cancel).toHaveBeenCalled();
+    expect(() => {
+      editor.addMarkupCommand(cmd, undo);
+    }).toThrow('The PDF is closing.');
+    expect(cmd).toHaveBeenCalledOnce();
+  });
+
+  it('uses PDF.js fractional alpha and point width and resets its mode for markup', async () => {
+    const { editor, eventBus, viewer } = fixture();
+    const uiManager = manager();
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
+    await editor.setTool('ink');
+    uiManager.hasSelection = true;
+    await editor.setPenStyle(3, 50);
+    expect(uiManager.unselectAll).toHaveBeenCalled();
+    expect(uiManager.updateParams.mock.calls).toEqual([
+      [22, 3],
+      [23, 0.5],
+    ]);
+    await editor.setTool('area');
+    expect(viewer.annotationEditorMode).toBe(0);
   });
 
   it('emits one session color for direct and external native color changes', async () => {

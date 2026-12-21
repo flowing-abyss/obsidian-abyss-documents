@@ -6,6 +6,7 @@ import type {
   AnnotationId,
   DocumentAnnotation,
 } from '../document-core/annotations.js';
+import { isMarkupTool } from '../document-core/annotations.js';
 import type {
   ViewportAnnotationChange,
   ViewportAnnotationSnapshot,
@@ -368,8 +369,14 @@ export class AnnotationProjection {
     snapshot: ViewportAnnotationSnapshot,
     revision: number,
   ): boolean {
-    if (this.explicitDeletionTombstoneForSnapshot(snapshot) !== undefined) return false;
+    const tombstone = this.explicitDeletionTombstoneForSnapshot(snapshot);
+    if (tombstone !== undefined) {
+      if (snapshot.authoritative !== true || revision < tombstone.revision) return false;
+      this.removeExplicitDeletionTombstone(tombstone);
+    }
     const matches = index.rowsForSnapshot(snapshot);
+    if (snapshot.authoritative === true)
+      for (const match of matches) this.editorOverlays.delete(match);
     const current = matches[0];
     if (current !== undefined)
       return this.updateIndexedViewportRow(index, matches, snapshot, revision);
@@ -818,12 +825,13 @@ export class AnnotationProjection {
     const verifiedId = annotationId(annotation);
     const provisionalId = previousNativeAlias(current, verifiedId);
     const aliases = retainedAliases(current, verifiedId, provisionalId, verifiedId);
+    const runtimeId = isMarkupTool(annotation.type) ? undefined : current?.runtimeId;
     const row = Object.freeze({
       key,
       annotation: projected,
       nativeId: verifiedId,
       ...(provisionalId === undefined ? {} : { provisionalId }),
-      ...(current?.runtimeId === undefined ? {} : { runtimeId: current.runtimeId }),
+      ...(runtimeId === undefined ? {} : { runtimeId }),
       ...(aliases.length === 0 ? {} : { aliases }),
       writable: annotationIsWritable(annotation),
     });
@@ -911,6 +919,7 @@ function verifiedRowIsCurrent(
   projected: DocumentAnnotation,
 ): boolean {
   return (
+    !(isMarkupTool(annotation.type) && current.runtimeId !== undefined) &&
     current.nativeId === annotationId(annotation) &&
     current.writable === annotationIsWritable(annotation) &&
     annotationsEqual(current.annotation, projected)
@@ -1584,6 +1593,7 @@ function runtimeIdForSnapshot(
   snapshot: ViewportAnnotationSnapshot,
   current: AnnotationProjectionRow | undefined,
 ): string | undefined {
+  if (snapshot.authoritative === true && current !== undefined) return current.runtimeId;
   if (snapshot.writable !== true) return current?.runtimeId;
   return snapshot.runtimeId ?? snapshot.nativeId;
 }
@@ -1753,7 +1763,7 @@ function annotationFromViewport(snapshot: ViewportAnnotationSnapshot): DocumentA
       kind: 'fixed-page',
       pageIndex: snapshot.pageIndex,
       coordinateSpace: 'page-points-top-left',
-      geometry: snapshot.ink ?? annotationGeometry(snapshot.rects),
+      geometry: snapshot.geometry ?? snapshot.ink ?? annotationGeometry(snapshot.rects),
     },
     color: snapshot.color ?? null,
     selectedText: snapshot.selectedText ?? null,

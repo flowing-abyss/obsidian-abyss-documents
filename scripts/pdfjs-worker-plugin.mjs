@@ -1,5 +1,37 @@
 import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { createMarkupClass } from './pdfjs-markup.mjs';
+
+function bindMarkup(source) {
+  function insertBefore(marker, binding) {
+    if (source.split(marker).length !== 2)
+      throw new Error(`PDF.js markup binding changed at ${marker}`);
+    source = source.replace(marker, () => binding + '\n' + marker);
+  }
+  insertBefore(
+    'class WidgetAnnotation extends Annotation {',
+    `const AbyssMarkup = (${createMarkupClass.toString()})();`,
+  );
+  insertBefore(
+    'switch (subtype) {\n      case "Link":\n        return new LinkAnnotation(parameters);',
+    'if (ref instanceof Ref && AbyssMarkup.owns(dict, subtype)) return new AbyssMarkup(parameters);',
+  );
+  insertBefore(
+    'const ref = Ref.fromString(annotation.id);',
+    'if (annotation.abyssKind) await AbyssMarkup.checkTarget(this, annotation);',
+  );
+  const dispatch =
+    'switch (annotation.annotationType) {\n        case AnnotationEditorType.FREETEXT:\n          ';
+  insertBefore(
+    dispatch + 'if (!annotation.appearanceRef && !baseFontRef)',
+    'if (annotation.abyssKind) { promises.push(AbyssMarkup.createNewAnnotation(xref, annotation, changes)); continue; }',
+  );
+  insertBefore(
+    dispatch + 'promises.push(FreeTextAnnotation.createNewPrintAnnotation',
+    'if (annotation.abyssKind) { promises.push(AbyssMarkup.createNewPrintAnnotation(annotationGlobals, xref, annotation, { evaluatorOptions: options })); continue; }',
+  );
+  return source;
+}
 
 // PDF.js 6.5 clones the old FreeText dictionary even if Helvetica cannot encode
 // the new caption. Remove its stale appearance before setting any replacement.
@@ -11,7 +43,7 @@ export function adaptPdfjsWorkerSource(source) {
   // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/core/evaluator.js
   const form = 'stateManager: xObjStateManager,\n                includeMarkedContent,';
   if (source.split(form).length !== 2) throw new Error('PDF.js Form text binding changed.');
-  return source
+  return bindMarkup(source)
     .replace(marker, '$& freetext.delete("AP");')
     .replace(form, 'stateManager: xObjStateManager, intersector, includeMarkedContent,');
 }

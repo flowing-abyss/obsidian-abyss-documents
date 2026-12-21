@@ -207,7 +207,7 @@ describe('AnnotationCache', () => {
     ['missing tags', { tags: undefined }],
     ['null links', { links: null }],
     ['wrong comment type', { comment: 4 }],
-    ['unknown annotation discriminant', { type: 'strikeout' }],
+    ['unknown annotation discriminant', { type: 'unrecognized-markup' }],
     ['malformed identity', { identity: { kind: 'stable', id: '' } }],
     ['malformed anchor', { anchor: { kind: 'fixed-page', pageIndex: -1 } }],
     [

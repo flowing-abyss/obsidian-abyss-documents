@@ -57,6 +57,8 @@ export interface ViewportAnnotationSnapshot {
   readonly pageIndex: number;
   readonly type: DocumentAnnotation['type'];
   readonly rects: readonly PdfPageRect[];
+  readonly authoritative?: boolean;
+  readonly geometry?: AnnotationGeometry | undefined;
   readonly ink?: Extract<AnnotationGeometry, { kind: 'ink' }> | undefined;
   readonly selectedText?: string;
   readonly color?: string;
@@ -162,6 +164,11 @@ export interface DocumentSession {
   };
   readonly descriptor: DocumentDescriptor;
   readonly capabilities: ReadonlySet<DocumentCapability>;
+  renderAreaImage?(
+    annotation: DocumentAnnotation,
+    doc: Document,
+    thumbnail?: boolean,
+  ): Promise<Blob>;
   listAnnotations?(signal: AbortSignal, sink: AnnotationSink): Promise<void>;
   getOutline?(): Promise<readonly OutlineItem[]>;
   createViewport(): Promise<DocumentViewport>;

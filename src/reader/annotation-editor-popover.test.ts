@@ -3079,3 +3079,26 @@ it('persists a pasted IME value again after switching to another annotation', as
     host.remove();
   }
 });
+
+it('offers Copy image at the area itself, only if the adapter allows copying', () => {
+  const host = document.body.createDiv();
+  const popover = new AnnotationEditorPopover(host);
+  const annotation = editableAnnotation({ type: 'area' });
+  const request = editorRequest({ kind: 'annotation', annotation });
+  const onCopyImage = vi.fn();
+  const selector = '[data-action="copy-image"]';
+  popover.open({ ...request, onCopyImage });
+  const button = popover.element.querySelector<HTMLButtonElement>(selector);
+  expect(button?.getAttribute('aria-label')).toBe('Copy image');
+  button?.click();
+  expect(onCopyImage).toHaveBeenCalledWith(annotation);
+  popover.open(request);
+  expect(popover.element.querySelector(selector)).toBeNull();
+  popover.open({
+    ...editorRequest({ kind: 'annotation', annotation: editableAnnotation() }),
+    onCopyImage,
+  });
+  expect(popover.element.querySelector(selector)).toBeNull();
+  popover.destroy();
+  host.remove();
+});

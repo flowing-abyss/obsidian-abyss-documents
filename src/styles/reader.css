@@ -159,6 +159,10 @@
   border: 0;
 }
 
+.abyss-documents .abyss-annotation-tool[data-inactive-tool]:not([hidden]) {
+  display: var(--abyss-inactive-tool-display, flex);
+}
+
 .abyss-documents .abyss-annotation-tool[aria-pressed='true'] {
   background: var(--abyss-hover);
   color: var(--text-accent);
@@ -180,6 +184,17 @@
   height: 3px;
   border-radius: var(--radius-s);
   background: var(--abyss-annotation-tool-color);
+}
+
+.abyss-documents.abyss-pen-preview {
+  display: inline-block;
+  vertical-align: middle;
+  width: 1.5em;
+  height: var(--abyss-pen-thickness);
+  margin-inline-end: var(--size-4-2);
+  background: currentcolor;
+  border-radius: var(--radius-l);
+  opacity: var(--abyss-pen-opacity);
 }
 
 .abyss-documents.abyss-palette-mark {
@@ -362,7 +377,12 @@
   outline-offset: 2px;
 }
 
-.abyss-documents .abyss-annotation-editor-delete:is(:hover, :focus-visible) {
+.abyss-documents [data-action='copy-image']:is(:hover, :focus-visible) {
+  color: var(--text-normal);
+}
+
+.abyss-documents
+  .abyss-annotation-editor-delete:not([data-action='copy-image']):is(:hover, :focus-visible) {
   color: var(--text-error);
 }
 
@@ -954,6 +974,13 @@
   font-variant-numeric: tabular-nums;
 }
 
+.abyss-documents .abyss-annotation-kind {
+  --icon-size: 15px;
+
+  display: inline-flex;
+  margin-inline-end: var(--size-2-1);
+}
+
 .abyss-documents .abyss-annotation-card-meaning {
   display: inline-flex;
   min-width: 0;
@@ -1244,7 +1271,9 @@
   .abyss-documents [data-overflow='zoom'] {
     display: none;
   }
+}
 
+@container abyss-reader (inline-size > 760px) and (inline-size >= 48rem) {
   @media not (pointer: coarse) {
     .abyss-documents [data-overflow='both'] {
       display: none;
@@ -1252,11 +1281,24 @@
   }
 }
 
-@container abyss-reader (inline-size > 600px) {
+@container abyss-reader (inline-size > 600px) and (inline-size >= 48rem) {
   @media not (pointer: coarse) {
     .abyss-documents [data-overflow='tools'] {
       display: none;
     }
+  }
+}
+
+/* Extra toolbar buttons and large interface text can exhaust the right track before the phone layout. */
+@container abyss-reader (inline-size < 48rem) {
+  .abyss-documents .abyss-annotation-toolbar[data-many-tools] {
+    --abyss-inactive-tool-display: none;
+  }
+}
+
+@container abyss-reader (inline-size < 35rem) {
+  .abyss-documents .abyss-annotation-toolbar {
+    --abyss-inactive-tool-display: none;
   }
 }
 
@@ -1310,16 +1352,8 @@
     transform: translateY(-50%);
   }
 
-  .abyss-documents
-    .abyss-annotation-toolbar[data-annotation-mode='select']
-    > [aria-haspopup='menu']:not([data-annotation-tool='highlight']) {
-    display: none;
-  }
-
-  .abyss-documents
-    .abyss-annotation-toolbar:not([data-annotation-mode='select'])
-    > [aria-haspopup='menu']:not([aria-pressed='true']) {
-    display: none;
+  .abyss-documents .abyss-annotation-toolbar {
+    --abyss-inactive-tool-display: none;
   }
 }
 
@@ -1447,16 +1481,8 @@
     min-height: var(--abyss-touch);
   }
 
-  .abyss-documents
-    .abyss-annotation-toolbar[data-annotation-mode='select']
-    > [aria-haspopup='menu']:not([data-annotation-tool='highlight']) {
-    display: none;
-  }
-
-  .abyss-documents
-    .abyss-annotation-toolbar:not([data-annotation-mode='select'])
-    > [aria-haspopup='menu']:not([aria-pressed='true']) {
-    display: none;
+  .abyss-documents .abyss-annotation-toolbar {
+    --abyss-inactive-tool-display: none;
   }
 
   .abyss-documents .abyss-reader-toolbar-page-field,
@@ -1494,4 +1520,47 @@
 /* stylelint-disable-next-line selector-class-pattern -- These public PDF.js classes define its native text layers. */
 .abyss-documents .pdfViewer .page .textLayer .endOfContent {
   z-index: 0;
+}
+
+.abyss-documents .abyss-pdf-markup {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.abyss-documents [data-abyss-markup] {
+  pointer-events: stroke;
+  cursor: pointer;
+}
+
+.abyss-documents [data-abyss-markup='text-note'] {
+  pointer-events: painted;
+}
+
+.abyss-documents [data-abyss-markup][data-abyss-annotation-selected] {
+  filter: drop-shadow(0 0 1px var(--interactive-accent));
+}
+
+.abyss-documents [data-drawing-markup] .page {
+  touch-action: pinch-zoom;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.abyss-documents [data-drawing-markup] .page > *,
+.abyss-documents [data-drawing-markup] [data-abyss-markup] {
+  pointer-events: none;
+}
+
+.abyss-documents .abyss-annotation-area-preview {
+  inline-size: 100%;
+  block-size: 96px;
+  border-radius: var(--abyss-control-radius);
+  background: var(--background-secondary);
+  object-fit: contain;
+  pointer-events: none;
 }

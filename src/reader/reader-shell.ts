@@ -1,7 +1,7 @@
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { AnnotationTargets } from '../document-core/document.js';
 import type { ReaderLayout } from '../document-core/reading.js';
-import type { AnnotationPaletteEntry } from '../settings.js';
+import type { AnnotationPaletteEntry, WritableAnnotationTool } from '../settings.js';
 import { FocusReturn, PoliteAnnouncer } from './a11y.js';
 import {
   AnnotationEditorPopover,
@@ -205,18 +205,23 @@ export class ReaderShell implements AnnotationInteractionHost {
   configureAnnotationToolbar(
     palette: readonly AnnotationPaletteEntry[],
     readOnlyReason: string | null,
-    supportsEraser = false,
+    support: boolean | { eraser: boolean; penStyle: boolean } = false,
+    tools?: readonly WritableAnnotationTool[],
   ): AnnotationToolbar {
+    const penStyle = this.annotationToolbarValue?.penStyle;
     this.annotationToolbarValue?.destroy();
     this.annotationToolbarValue = new AnnotationToolbar(
       this.toolbar.annotationHost,
       palette,
-      readOnlyReason,
-      (intent) => {
-        this.intentHandler(intent);
+      this.intentHandler,
+      {
+        tools,
+        readOnlyReason,
+        supportsEraser: typeof support === 'boolean' ? support : support.eraser,
+        supportsPenStyle: typeof support === 'boolean' || support.penStyle,
+        penStyle,
       },
     );
-    this.annotationToolbarValue.supportsEraser = supportsEraser;
     this.toolbar.attachAnnotations(this.annotationToolbarValue);
     this.applyQuickHighlightState();
     return this.annotationToolbarValue;

@@ -19,7 +19,7 @@ import { RovingButtons } from './roving-buttons.js';
 import { applyInputHints } from './text-editing-guard.js';
 
 export type ReaderToolbarIntent =
-  | { readonly type: 'edit-preferences'; readonly section: 'palette' | 'custom' }
+  | { readonly type: 'edit-preferences'; readonly section: 'palette' | 'custom' | 'tools' }
   | { readonly type: 'toggle-image-inversion' }
   | { readonly type: 'toggle-sidebar' }
   | { readonly type: 'go-to-page'; readonly pageIndex: number }
@@ -214,7 +214,7 @@ export class ReaderToolbar {
     this.updateOverflow(this.available);
   }
 
-  private canEditPalette(features: ReaderFeatures): boolean {
+  private canEditAnnotationPreferences(features: ReaderFeatures): boolean {
     return features.writable && this.preferences !== undefined;
   }
 
@@ -223,7 +223,7 @@ export class ReaderToolbar {
       features.layout ||
       features.appearance ||
       features.exportAnnotations ||
-      this.canEditPalette(features);
+      this.canEditAnnotationPreferences(features);
     this.overflow.hidden = !(persistent || features.zoom || features.writable);
     if (persistent) delete this.overflow.dataset['overflow'];
     else if (features.zoom && features.writable) this.overflow.dataset['overflow'] = 'both';
@@ -397,9 +397,22 @@ export class ReaderToolbar {
   }
 
   private addOverflowChoices(menu: Menu): void {
-    if (this.available.zoom && this.isCompact()) this.addCompactZoomChoices(menu);
+    if (this.canEditAnnotationPreferences(this.available)) {
+      const { title, preview } = this.previewTitle('tools', 'Customize tools…');
+      setIcon(preview, 'sliders-horizontal');
+      menu.addItem((item) =>
+        item
+          .setTitle(title)
+          .setSection('abyss-documents-customize')
+          .onClick(() => {
+            this.onIntent({ type: 'edit-preferences', section: 'tools' });
+          }),
+      );
+      menu.addSeparator();
+    }
     if (this.available.writable && this.isNarrowAnnotationToolbar())
       this.annotations?.addCompactChoices(menu);
+    if (this.available.zoom && this.isCompact()) this.addCompactZoomChoices(menu);
     this.addReadingChoices(menu);
   }
 
@@ -591,6 +604,14 @@ export class ReaderToolbar {
   }
 
   private isNarrowAnnotationToolbar(): boolean {
+    const tools = this.annotations?.root;
+    if (
+      tools?.win
+        .getComputedStyle(tools)
+        .getPropertyValue('--abyss-inactive-tool-display')
+        .trim() === 'none'
+    )
+      return true;
     const width = this.root.getBoundingClientRect().width;
     return (
       (width > 0 && width <= 600) ||

@@ -1,5 +1,28 @@
+import type { AnnotationTool } from './document-core/annotation-interaction.js';
 import type { ResolvedReadingColors } from './document-core/reading.js';
 export type PageColors = Pick<ResolvedReadingColors, 'background' | 'foreground'>;
+
+export type WritableAnnotationTool = Exclude<AnnotationTool, 'select'>;
+
+export const ANNOTATION_TOOLS = [
+  { icon: 'highlighter', label: 'Sticky Highlight', tool: 'highlight' },
+  { icon: 'pen-tool', label: 'Ink', tool: 'ink' },
+  { icon: 'type', label: 'Text', tool: 'freetext' },
+  { icon: 'scan', label: 'Area', tool: 'area' },
+  { icon: 'underline', label: 'Underline', tool: 'underline' },
+  { icon: 'sticky-note', label: 'Sticky Note', tool: 'text-note' },
+  { icon: 'strikethrough', label: 'Strikethrough', tool: 'strikeout' },
+  { icon: 'rectangle-horizontal', label: 'Rectangle', tool: 'rectangle' },
+  { icon: 'circle', label: 'Ellipse', tool: 'ellipse' },
+  { icon: 'move-up-right', label: 'Arrow', tool: 'arrow' },
+] as const satisfies ReadonlyArray<{ tool: WritableAnnotationTool; label: string; icon: string }>;
+
+export const DEFAULT_TOOLS: readonly WritableAnnotationTool[] = [
+  'highlight',
+  'ink',
+  'freetext',
+  'area',
+];
 
 export interface AnnotationPaletteEntry {
   readonly name: string;

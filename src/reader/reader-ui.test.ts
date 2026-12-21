@@ -1,6 +1,7 @@
 import { createAgent } from '@ui-sdk/core/agent';
 import { checkPattern } from '@ui-sdk/core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 import { ReaderShell } from './reader-shell.js';
 
 const agent = createAgent({
@@ -37,6 +38,77 @@ describe('reader UI SDK contracts', () => {
     shell.toolbar.sidebarButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
     expect(document.activeElement?.getAttribute('data-control')).toBe('previous-page');
     expect(root.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+  });
+
+  it('binds only the chosen tools, with a single keyboard stop after a preference refresh', async () => {
+    const root = shell.toolbar.root;
+    const toolbar = shell.configureAnnotationToolbar([], null, false, ['arrow', 'underline']);
+    await checkPattern(root, 'toolbar');
+    expect(
+      Array.from(root.querySelectorAll('[data-annotation-tool]'), (button) =>
+        button.getAttribute('data-annotation-tool'),
+      ),
+    ).toEqual(['select', 'underline', 'arrow']);
+    expect(root.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+    expect(toolbar.hasTool('arrow')).toBe(true);
+    expect(toolbar.hasTool('highlight')).toBe(false);
+    expect(
+      agent
+        .snapshot()
+        .filter((entry) => entry.offPage !== true && entry.label === 'Document controls'),
+    ).toHaveLength(1);
+    const select = root.querySelector<HTMLButtonElement>('[data-annotation-tool=select]');
+    select?.focus();
+    select?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+    expect(document.activeElement?.getAttribute('data-annotation-tool')).toBe('underline');
+    shell.configureAnnotationToolbar([], null, false, []);
+    expect(root.querySelectorAll('[data-annotation-tool]')).toHaveLength(1);
+    expect(root.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+  });
+
+  it('lists only collapsed, enabled tools when Highlight is hidden', () => {
+    const entries = captureMenuItems();
+    const root = shell.toolbar.root;
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 44));
+    shell.configureAnnotationToolbar([], null, false, ['arrow', 'underline']);
+    root.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    expect(
+      entries
+        .filter((entry) => entry.section === 'abyss-documents-tools' && !entry.disabled)
+        .map((entry) => entry.title),
+    ).toEqual(['Arrow']);
+  });
+
+  it('offers tools collapsed by the layout even on a wide pane', () => {
+    const entries = captureMenuItems();
+    const root = shell.toolbar.root;
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 810, 44));
+    const toolbar = shell.configureAnnotationToolbar([], null, false, [
+      'arrow',
+      'underline',
+      'text-note',
+      'highlight',
+      'ink',
+      'area',
+      'ellipse',
+      'rectangle',
+    ]);
+    toolbar.setTool('arrow');
+    toolbar.root.setCssProps({ '--abyss-inactive-tool-display': 'none' });
+    root.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    expect(
+      entries
+        .filter((entry) => entry.section === 'abyss-documents-tools' && !entry.disabled)
+        .map((entry) => entry.title),
+    ).toEqual([
+      'Sticky Highlight',
+      'Ink',
+      'Area',
+      'Underline',
+      'Sticky Note',
+      'Rectangle',
+      'Ellipse',
+    ]);
   });
 
   it('keeps native caret arrows while a page number is being edited', () => {

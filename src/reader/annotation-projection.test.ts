@@ -1823,3 +1823,37 @@ describe('AnnotationProjection', () => {
     });
   });
 });
+
+it('restores authoritative history updates before the next save, including deletions', () => {
+  const projection = new AnnotationProjection();
+  const mark = {
+    nativeId: 'stable-uuid',
+    pageIndex: 0,
+    type: 'area' as const,
+    rects: [{ x: 0, y: 0, width: 40, height: 30 }],
+    tags: [],
+    links: [],
+    writable: true,
+    comment: 'initial',
+    authoritative: true,
+  };
+  function apply(revision: number): void {
+    projection.applyViewportBatch([
+      {
+        event: { type: 'annotation-change', change: { operation: 'upsert', annotation: mark } },
+        revision,
+      },
+    ]);
+  }
+  apply(1);
+  expect(projection.snapshot()[0]?.runtimeId).toBe(mark.nativeId);
+  projection.applyEditorUpdate({ annotations: projection.annotations(), comment: 'changed' }, 2);
+  apply(3);
+  expect(projection.annotations()[0]?.comment).toBe('initial');
+  projection.deleteOptimistically(mark.nativeId, undefined, 4);
+  expect(projection.snapshot()).toHaveLength(0);
+  apply(5);
+  expect(projection.annotations()[0]?.comment).toBe('initial');
+  projection.reconcile(projection.annotations(), 5);
+  expect(projection.snapshot()[0]?.runtimeId).not.toBe(mark.nativeId);
+});

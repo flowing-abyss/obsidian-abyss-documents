@@ -1342,6 +1342,30 @@ describe('reader compact toolbar', () => {
     expect(menuText).toContain('Fit height');
   });
 
+  it('pins Sticky Note and disarms a hidden Area tool across reader reopen', async () => {
+    const area = '[data-annotation-tool="area"]';
+    const note = '[data-annotation-tool="text-note"]';
+    const save = '.modal [data-action="save"]';
+    await $(area).click();
+    await expect($(area)).toHaveAttribute('aria-pressed', 'true');
+    await chooseMenuOption('Customize tools…');
+    await $('.modal input[data-tool="area"]').click();
+    await $('.modal input[data-tool="text-note"]').click();
+    await $(save).click();
+    await expect($(note)).toBeDisplayed();
+    await expect($(area)).not.toExist();
+    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+    await closeReaders();
+    await openPdf();
+    await expect($(note)).toBeDisplayed();
+    await expect($(area)).not.toExist();
+    await chooseMenuOption('Customize tools…');
+    await $('.modal [data-action="reset"]').click();
+    await $(save).click();
+    await expect($(area)).toBeDisplayed();
+    await expect($(note)).not.toExist();
+  });
+
   it('wraps the desktop tools before clipping the overflow menu in a narrow split', async () => {
     const fits = await browser.execute(() => {
       const reader = document.querySelector<HTMLElement>('[data-abyss-document]');
@@ -1468,7 +1492,9 @@ describe('reader compact toolbar', () => {
         expect(geometry.directPageNavigation).toBe(true);
         expect(geometry.overflowVisible).toBe(true);
         expect(geometry.visibleTools).toEqual(
-          width <= 600 ? ['select', 'highlight'] : ['select', 'highlight', 'ink', 'freetext'],
+          width <= 600
+            ? ['select', 'highlight']
+            : ['select', 'highlight', 'ink', 'freetext', 'area'],
         );
 
         if (sidebarOpen) continue;
@@ -1482,7 +1508,7 @@ describe('reader compact toolbar', () => {
             (item) => item.textContent.trim(),
           ),
         );
-        expect(toolTitles).toEqual(width <= 600 ? ['Ink', 'Text'] : []);
+        expect(toolTitles).toEqual(width <= 600 ? ['Ink', 'Text', 'Area'] : []);
         const menuText = await $('.menu').getText();
         expect(menuText).not.toContain('Previous page');
         expect(menuText).not.toContain('Next page');

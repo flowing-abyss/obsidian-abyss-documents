@@ -146,7 +146,7 @@ describe('PDF reader foundation on Android', () => {
       await $$('[data-region="annotation-toolbar"] [data-annotation-tool]').map((button) =>
         button.getAttribute('data-annotation-tool'),
       ),
-    ).toEqual(['select', 'highlight', 'ink', 'freetext']);
+    ).toEqual(['select', 'highlight', 'ink', 'freetext', 'area']);
     await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
     await expect($('[data-annotation-tool="underline"]')).not.toExist();
     await expect($('[data-annotation-tool="text-note"]')).not.toExist();
@@ -223,7 +223,7 @@ describe('PDF reader foundation on Android', () => {
         (item) => item.textContent.trim(),
       ),
     );
-    expect(compactTools).toEqual(['Ink', 'Text']);
+    expect(compactTools).toEqual(['Ink', 'Text', 'Area']);
     const moreMenu = await $('.menu').getText();
     expect(moreMenu).toContain('Layout');
     expect(moreMenu).toContain('Fit page');

@@ -30,6 +30,8 @@ export interface ReaderSidebarCallbacks {
   readonly onAnnotationNavigate?: (location: DocumentLocation) => void;
   readonly beforeAnnotationSelect?: () => boolean;
   readonly onAnnotationSelect?: (activation: AnnotationPanelActivation) => void;
+  readonly renderAreaThumbnail?: AnnotationsPanelOptions['renderAreaThumbnail'];
+  readonly onAreaImage?: AnnotationsPanelOptions['onAreaImage'];
   readonly onAnnotationCopy?: AnnotationsPanelOptions['onCopy'];
   readonly onAnnotationActivate?: (activation: AnnotationPanelActivation) => void;
   readonly onAnnotationTransfer?: (annotation: DocumentAnnotation, transfer: DataTransfer) => void;
@@ -258,12 +260,23 @@ export class ReaderSidebar {
   }
 }
 
+function applyImageOptions(
+  options: AnnotationsPanelOptions,
+  callbacks: ReaderSidebarCallbacks,
+): void {
+  if (callbacks.renderAreaThumbnail !== undefined)
+    Object.assign(options, { renderAreaThumbnail: callbacks.renderAreaThumbnail });
+  if (callbacks.onAreaImage !== undefined)
+    Object.assign(options, { onAreaImage: callbacks.onAreaImage });
+}
+
 function annotationPanelOptions(callbacks: ReaderSidebarCallbacks): AnnotationsPanelOptions {
   const options: AnnotationsPanelOptions = {
     canCopyText: callbacks.canCopyText === true,
     readOnly: callbacks.annotationReadOnly === true,
     onNavigate: callbacks.onAnnotationNavigate ?? (() => undefined),
   };
+  applyImageOptions(options, callbacks);
   if (callbacks.onAnnotationCopy !== undefined)
     Object.assign(options, { onCopy: callbacks.onAnnotationCopy });
   if (callbacks.onAnnotationActivate !== undefined)
