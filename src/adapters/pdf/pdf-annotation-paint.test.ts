@@ -77,6 +77,35 @@ describe('PDF.js annotation paint during a mode change', () => {
     expect(Array.from(wrapper.querySelectorAll('svg'))).toEqual([ink]);
   });
 
+  it('restores a batch of detached SVG drawings in one mutation and in paint order', async () => {
+    const { root, wrapper, paint } = fixture();
+    const drawings = Array.from({ length: 100 }, () => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.classList.add('highlight');
+      return svg;
+    });
+    wrapper.append(...drawings);
+    paint.begin(root, false);
+    const records: MutationRecord[] = [];
+    const observer = new MutationObserver((batch) => records.push(...batch));
+    observer.observe(wrapper, { childList: true, subtree: true });
+    for (const drawing of [...drawings].reverse()) drawing.remove();
+    await Promise.resolve();
+    const mutations = [...records, ...observer.takeRecords()].filter(
+      (mutation) => mutation.addedNodes.length > 0,
+    );
+    observer.disconnect();
+    expect(mutations).toHaveLength(1);
+    const layer = wrapper.querySelector('.abyss-annotation-paint');
+    if (layer === null) throw new Error('Expected the temporary paint layer.');
+    drawings.forEach((drawing, index) => {
+      expect(layer.children.item(index)).toBe(drawing);
+    });
+    expect(layer.children).toHaveLength(drawings.length);
+    paint.rendered(2);
+    expect(layer.isConnected).toBe(false);
+  });
+
   it('keeps detached highlights visible across rapid exit and re-entry', async () => {
     const { root, wrapper, paint } = fixture();
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');

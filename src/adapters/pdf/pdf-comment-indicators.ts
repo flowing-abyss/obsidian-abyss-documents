@@ -2,6 +2,11 @@ import { setIcon } from 'obsidian';
 import { commentedAnnotationIds } from './pdf-annotations.js';
 import type { Mark, MarkupView } from './pdf-markup-geometry.js';
 
+export interface AnnotationPageBox {
+  readonly view: Pick<MarkupView, 'div' | 'annotationLayer'>;
+  readonly box: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>;
+}
+
 interface Position {
   readonly page: HTMLElement;
   readonly x: number;
@@ -51,7 +56,15 @@ export class PdfCommentIndicators {
     return ids.has(id);
   }
 
-  observe(node: HTMLElement, id: string, view: MarkupView, hasComment: boolean | undefined): void {
+  observe(
+    node: HTMLElement,
+    id: string,
+    measured: { page: AnnotationPageBox | null; rect: DOMRect },
+    hasComment: boolean | undefined,
+  ): void {
+    const { page, rect } = measured;
+    if (page === null) return;
+    const { view, box } = page;
     if (hasComment === undefined && this.pending.has(id)) return;
     const comment = node.dataset['comment'];
     const show =
@@ -63,17 +76,20 @@ export class PdfCommentIndicators {
       if (hasComment === false) this.pending.set(id, null);
       return;
     }
-    this.position(id, view.div, node);
+    this.position(id, view.div, box, rect);
   }
 
-  private position(id: string, page: HTMLElement, node: HTMLElement): void {
-    const box = page.getBoundingClientRect();
-    const rect = node.getBoundingClientRect();
-    if (box.width === 0 || box.height === 0 || rect.width === 0) return;
+  private position(
+    id: string,
+    page: HTMLElement,
+    box: AnnotationPageBox['box'],
+    rect: DOMRect,
+  ): void {
+    if (box.width <= 0 || box.height <= 0 || rect.width === 0) return;
     this.pending.set(id, {
       page,
-      x: (rect.right - box.left - page.clientLeft) / (box.width - 2 * page.clientLeft),
-      y: (rect.top - box.top - page.clientTop) / (box.height - 2 * page.clientTop),
+      x: (rect.right - box.left) / box.width,
+      y: (rect.top - box.top) / box.height,
     });
   }
 

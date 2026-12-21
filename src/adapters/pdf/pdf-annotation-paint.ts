@@ -138,17 +138,22 @@ function retainDrawings(
     wrapper.querySelectorAll<SVGSVGElement>(':scope > svg.highlight, :scope > svg.draw'),
   );
   if (drawings.size === 0) return null;
-  const layer = wrapper.createDiv({
-    cls: 'abyss-annotation-paint',
-    attr: { 'aria-hidden': 'true' },
-  });
-  // Retain only detached graphics. PDF.js keeps newly created drawings live.
+  // Leave the page layout untouched until PDF.js has measured the viewport.
+  // Mount the retained drawings together before paint, in their original order.
+  const layer = wrapper.ownerDocument.createElement('div');
+  layer.className = 'abyss-annotation-paint';
+  layer.setAttribute('aria-hidden', 'true');
   const observer = new Observer(() => {
+    const batch = wrapper.ownerDocument.createDocumentFragment();
     for (const drawing of drawings) {
       if (drawing.parentNode !== null) continue;
-      layer.append(drawing);
+      batch.append(drawing);
       drawings.delete(drawing);
     }
+    if (!batch.hasChildNodes()) return;
+    if (drawings.size === 0) observer.disconnect();
+    layer.append(batch);
+    if (layer.parentNode === null) wrapper.append(layer);
   });
   observer.observe(wrapper, { childList: true });
   return () => {

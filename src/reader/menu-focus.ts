@@ -17,6 +17,17 @@ const INTERACTIVE_FOCUS_TARGET = [
 
 export class ReaderMenu extends Menu {
   private dismissed = false;
+  private readerRowCount = 0;
+
+  override addItem(configure: Parameters<Menu['addItem']>[0]): this {
+    this.readerRowCount += 1;
+    return super.addItem(configure);
+  }
+
+  fitsBelow(trigger: HTMLElement, bounds: DOMRect): boolean {
+    // One control height per native row, plus space for padding and dividers.
+    return trigger.win.innerHeight - bounds.bottom >= (this.readerRowCount + 1) * bounds.height;
+  }
 
   override hide(event?: Event): this {
     // Each opening gets a new ReaderMenu. Older Obsidian versions can call

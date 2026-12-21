@@ -344,6 +344,26 @@ describe('AnnotationsPanel', () => {
     root.remove();
   });
 
+  it('drops the inline editor state only when its projected row disappears', () => {
+    const panel = new AnnotationsPanel(createDiv(), { onNavigate: vi.fn() });
+    const rows = [0, 1, 2].map((index) => ({
+      key: `row-${index}`,
+      annotation: annotation(index),
+      nativeId: `id-${index}`,
+      writable: true,
+    }));
+    panel.setProjectedAnnotations(rows);
+    panel.setInlineEditor('row-1');
+    panel.setProjectedAnnotations(rows.slice(1));
+    expect(panel.root.hasAttribute('data-inline-editor')).toBe(true);
+    panel.setProjectedAnnotations(rows.slice(2));
+    expect(panel.root.hasAttribute('data-inline-editor')).toBe(false);
+    const reads = vi.spyOn(panel.root, 'toggleAttribute');
+    panel.setInlineEditor();
+    expect(reads).not.toHaveBeenCalled();
+    panel.destroy();
+  });
+
   it('marks a projected row provisional until its native identity is reconciled', () => {
     const root = createDiv();
     const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });

@@ -114,6 +114,24 @@ describe('ReaderToolbar', () => {
     toolbar.destroy();
   });
 
+  it('reserves the trigger column for extra zoom commands in a split pane', () => {
+    captureMenuItems();
+    const position = vi.spyOn(Menu.prototype, 'showAtPosition').mockReturnThis();
+    const { host, toolbar } = fixture();
+    setToolbarWidth(host, 680);
+    const more = host.querySelector<HTMLButtonElement>('[data-control="overflow"]');
+    if (more === null) throw new Error('Missing More button');
+    vi.spyOn(more, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(800, more.win.innerHeight - 644, 32, 32),
+    );
+    more.click();
+    expect(position).toHaveBeenCalledWith(
+      expect.objectContaining({ left: true, overlap: false }),
+      more.doc,
+    );
+    toolbar.destroy();
+  });
+
   it('aligns More to its right edge without forwarding to other menus', () => {
     const entries = captureMenuItems();
     const position = vi.spyOn(Menu.prototype, 'showAtPosition').mockReturnThis();

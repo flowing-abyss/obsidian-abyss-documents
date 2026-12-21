@@ -35,7 +35,7 @@ import {
 import { PdfAnnotationPaint } from './pdf-annotation-paint.js';
 import { inkGeometry } from './pdf-annotations.js';
 import { PdfCommentBridge, type PdfJsCommentManagerRuntime } from './pdf-comment-bridge.js';
-import { PdfCommentIndicators } from './pdf-comment-indicators.js';
+import { PdfCommentIndicators, type AnnotationPageBox } from './pdf-comment-indicators.js';
 import type { MarkupView } from './pdf-markup-geometry.js';
 import { PdfMarkup } from './pdf-markup.js';
 import {
@@ -129,9 +129,18 @@ interface AnnotationModeExitBarrier {
   quietFrames: number;
 }
 
+interface MeasuredPage extends AnnotationPageBox {
+  readonly view: PdfPageViewGeometry & AnnotationPageBox['view'];
+}
+
 interface MountedAnnotationContext {
   readonly internalId: string;
   readonly pageIndex: number;
+}
+
+interface MeasuredAnnotation extends MountedAnnotationContext {
+  readonly page: MeasuredPage | null;
+  readonly rect: DOMRect;
 }
 
 interface AnnotationActivationTarget {
@@ -727,17 +736,32 @@ export class PdfDocumentViewport implements DocumentViewport {
     return this.projectClientRects(selection.pageIndex, clientRects);
   }
 
+  private measurePage(pageIndex: number): MeasuredPage | null {
+    const view = this.requireMounted(this.viewer).getPageView(pageIndex) as
+      MeasuredPage['view'] | undefined;
+    if (view?.viewport === undefined) return null;
+    const { div } = view;
+    const bounds = div.getBoundingClientRect();
+    const { clientLeft, clientTop } = div;
+    return {
+      view,
+      box: {
+        left: bounds.left + clientLeft,
+        top: bounds.top + clientTop,
+        width: bounds.width - 2 * clientLeft,
+        height: bounds.height - 2 * clientTop,
+      },
+    };
+  }
+
   private projectClientRects(
     pageIndex: number,
     clientRects: ReadonlyArray<Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom'>>,
+    page = this.measurePage(pageIndex),
   ): readonly PdfPageRect[] {
-    const viewer = this.requireMounted(this.viewer);
-    const page = this.pageElement(pageIndex + 1);
-    const pageView = viewer.getPageView(pageIndex) as unknown as PdfPageViewGeometry | undefined;
-    if (page === null || pageView?.viewport === undefined) return [];
-    const pageBounds = page.getBoundingClientRect();
-    const contentLeft = pageBounds.left + page.clientLeft;
-    const contentTop = pageBounds.top + page.clientTop;
+    if (page === null) return [];
+    const { view: pageView, box } = page;
+    const { left: contentLeft, top: contentTop } = box;
     const pageTop = pageView.viewport.rawDims.pageY + pageView.viewport.rawDims.pageHeight;
     return clientRects.map((rect) => {
       const first = pageView.viewport.convertToPdfPoint(
@@ -1218,15 +1242,21 @@ export class PdfDocumentViewport implements DocumentViewport {
       ),
     );
     const snapshots = new Map<string, ViewportAnnotationSnapshot>();
+    // Snapshot geometry is valid only for this synchronous read pass. Zoom,
+    // scroll and page recycling must see fresh bounds on the next pass.
+    const pages = new Map<number, MeasuredPage | null>();
     for (const node of nodes) {
-      const snapshot = this.snapshotForMountedAnnotation(node);
+      const snapshot = this.snapshotForMountedAnnotation(node, pages);
       if (snapshot !== null) snapshots.set(snapshot.nativeId, snapshot);
     }
     this.commentIndicators.flush();
     return [...snapshots.values()];
   }
 
-  private snapshotForMountedAnnotation(node: HTMLElement): ViewportAnnotationSnapshot | null {
+  private snapshotForMountedAnnotation(
+    node: HTMLElement,
+    pages: Map<number, MeasuredPage | null>,
+  ): ViewportAnnotationSnapshot | null {
     const context = mountedAnnotationContext(node);
     if (context === null) return null;
     const binding = this.annotationEditorInstance?.resolveNativeEditor(context.internalId) ?? null;
@@ -1238,41 +1268,42 @@ export class PdfDocumentViewport implements DocumentViewport {
       this.annotationEditorInstance?.isDeletedAnnotationElement(nativeId) === true
     )
       return null;
-    return this.createMountedAnnotationSnapshot(node, context, nativeId, binding);
+    const measured = this.measureAnnotation(node, context, pages);
+    this.commentIndicators.observe(node, nativeId, measured, binding?.hasComment);
+    return this.createMountedAnnotationSnapshot(node, measured, nativeId, binding);
+  }
+
+  private measureAnnotation(
+    node: HTMLElement,
+    context: MountedAnnotationContext,
+    pages: Map<number, MeasuredPage | null>,
+  ): MeasuredAnnotation {
+    const { pageIndex } = context;
+    let page = pages.get(pageIndex);
+    if (page === undefined) {
+      page = this.measurePage(pageIndex);
+      pages.set(pageIndex, page);
+    }
+    return { ...context, page, rect: node.getBoundingClientRect() };
   }
 
   private liveInk(
-    pageIndex: number,
+    page: MeasuredPage | null,
     id: string,
     binding: ReturnType<PdfAnnotationEditor['resolveNativeEditor']>,
   ): ViewportAnnotationSnapshot['ink'] {
-    const kind = binding?.kind;
-    if (kind !== 'ink') return undefined;
-    const page = this.viewer?.getPageView(pageIndex) as unknown as PdfPageViewGeometry | undefined;
-    const dims = page?.viewport.rawDims;
-    if (dims === undefined) return undefined;
+    if (page === null || binding?.kind !== 'ink') return undefined;
+    const dims = page.view.viewport.rawDims;
     return inkGeometry(this.annotationEditorInstance?.inkSamples(id), dims.pageY + dims.pageHeight);
-  }
-
-  private observeComment(
-    node: HTMLElement,
-    nativeId: string,
-    pageIndex: number,
-    binding: ReturnType<PdfAnnotationEditor['resolveNativeEditor']>,
-  ): void {
-    const view = this.viewer?.getPageView(pageIndex) as MarkupView | undefined;
-    if (view !== undefined)
-      this.commentIndicators.observe(node, nativeId, view, binding?.hasComment);
   }
 
   private createMountedAnnotationSnapshot(
     node: HTMLElement,
-    context: MountedAnnotationContext,
+    context: MeasuredAnnotation,
     nativeId: string,
     binding: ReturnType<PdfAnnotationEditor['resolveNativeEditor']>,
   ): ViewportAnnotationSnapshot {
-    const { internalId: runtimeId, pageIndex } = context;
-    this.observeComment(node, nativeId, pageIndex, binding);
+    const { internalId: runtimeId, pageIndex, page } = context;
     const selected = this.annotationSelectionFor(node, pageIndex);
     const selectedText = annotationNodeSelectedText(node, selected);
     const color = binding === null ? annotationNodeColor(node) : (binding.color ?? undefined);
@@ -1284,8 +1315,8 @@ export class PdfDocumentViewport implements DocumentViewport {
       pageIndex,
       type,
       ...commentCapability(type),
-      rects: this.annotationNodeRects(node, pageIndex, selected),
-      ink: this.liveInk(pageIndex, runtimeId, binding),
+      rects: this.annotationNodeRects(context, selected),
+      ink: this.liveInk(page, runtimeId, binding),
       ...(selectedText === undefined ? {} : { selectedText }),
       ...(color === undefined ? {} : { color }),
       ...(comment === undefined ? {} : { comment }),
@@ -1295,19 +1326,18 @@ export class PdfDocumentViewport implements DocumentViewport {
     };
   }
 
-  private annotationSelectionFor(node: HTMLElement, pageIndex: number): PdfTextSelection | null {
-    const selection = this.currentSelection;
-    return selection?.pageIndex === pageIndex && node.matches('.selectedEditor') ? selection : null;
-  }
-
   private annotationNodeRects(
-    node: HTMLElement,
-    pageIndex: number,
+    context: MeasuredAnnotation,
     selected: PdfTextSelection | null,
   ): readonly PdfPageRect[] {
     return selected === null
-      ? this.projectClientRects(pageIndex, [node.getBoundingClientRect()])
+      ? this.projectClientRects(context.pageIndex, [context.rect], context.page)
       : this.projectSelectionRects(selected);
+  }
+
+  private annotationSelectionFor(node: HTMLElement, pageIndex: number): PdfTextSelection | null {
+    const selection = this.currentSelection;
+    return selection?.pageIndex === pageIndex && node.matches('.selectedEditor') ? selection : null;
   }
 
   private bind(name: string, listener: PdfEventListener): void {

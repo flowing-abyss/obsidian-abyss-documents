@@ -5,6 +5,9 @@ const selectedTitle =
   '.menu :is(.menu-item.selected, .menu-item.is-selected, .menu-item[aria-selected="true"]) .menu-item-title';
 
 export async function focusMenuItem(label: string): Promise<void> {
+  // Keep the pointer clear of the menu. Native hover can otherwise reset
+  // the keyboard selection when Obsidian scrolls an item under the cursor.
+  await browser.action('pointer').move({ origin: 'viewport', x: 1, y: 1, duration: 0 }).perform();
   const count = await browser.execute(() => document.querySelectorAll('.menu .menu-item').length);
   for (let step = 0; step <= count; step++) {
     const current = await browser.execute(

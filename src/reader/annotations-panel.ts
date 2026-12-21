@@ -315,6 +315,7 @@ export class AnnotationsPanel {
     this.loadingVisible = false;
     this.resetFocusTracking();
     this.projectionRows = null;
+    this.markInlineEditor(null);
     this.provisionalRowIds.clear();
     this.writableRows.clear();
     this.selectedRowId = null;
@@ -376,6 +377,7 @@ export class AnnotationsPanel {
     }
     if (this.selectedRowId !== null && !retainedKeys.has(this.selectedRowId))
       this.selectedRowId = null;
+    if (this.editingId !== null && !retainedKeys.has(this.editingId)) this.markInlineEditor(null);
     this.pruneCardCache(retainedKeys);
     for (const key of this.measuredHeights.keys()) {
       if (!retainedKeys.has(key)) this.measuredHeights.delete(key);
@@ -512,9 +514,13 @@ export class AnnotationsPanel {
 
   setInlineEditor(id?: string): void {
     if (this.destroyed || this.editingId === (id ?? null)) return;
-    this.editingId = id ?? null;
-    this.root.toggleAttribute('data-inline-editor', this.editingId !== null);
+    this.markInlineEditor(id ?? null);
     this.applyFilter();
+  }
+
+  private markInlineEditor(id: string | null): void {
+    this.editingId = id;
+    this.root.toggleAttribute('data-inline-editor', id !== null);
   }
 
   private applyFilter(invalidateMeasurements = false): void {

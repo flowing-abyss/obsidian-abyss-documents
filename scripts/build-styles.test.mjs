@@ -252,6 +252,20 @@ describe('PDF.js style build', () => {
     });
   });
 
+  it('isolates PDF drawing updates while preserving page colors and drag stacking', async () => {
+    const root = postcss.parse(await readFile('styles.css', 'utf8'));
+    const wrapper = '.abyss-documents .pdfViewer .page .canvasWrapper';
+    expect(topLevelDeclarations(root, wrapper)).toMatchObject({
+      isolation: 'isolate',
+      'background-color': 'var(--page-bg-color, transparent)',
+    });
+    expect(
+      topLevelDeclarations(root, '.abyss-documents .pdfViewer:active .page .canvasWrapper'),
+    ).toMatchObject({
+      isolation: 'auto',
+    });
+  });
+
   it('keeps only the unified contextual editor visible when PDF.js selects an annotation', async () => {
     const markup = `
       <div class="abyss-documents">

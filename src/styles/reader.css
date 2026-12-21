@@ -1202,6 +1202,20 @@
   box-sizing: content-box;
 }
 
+/* Limit blending to the page when PDF.js swaps hundreds of SVG drawings
+   for a canvas. Dimmed canvases still need their reading profile's paper.
+   A moving drawing must be able to stack above neighboring layers. */
+/* stylelint-disable selector-class-pattern -- PDF.js owns these class names. */
+.abyss-documents .pdfViewer .page .canvasWrapper {
+  isolation: isolate;
+  background-color: var(--page-bg-color, transparent);
+}
+
+.abyss-documents .pdfViewer:active .page .canvasWrapper {
+  isolation: auto;
+}
+/* stylelint-enable selector-class-pattern */
+
 /* PDF.js paints mixed text, vectors, and images into the same owned canvas. */
 /* stylelint-disable-next-line selector-class-pattern, selector-max-type -- PDF.js requires these public classes and canvas target. */
 .abyss-documents .pdfViewer .page .canvasWrapper canvas {
