@@ -49,6 +49,7 @@ interface PdfSessionAnnotationAccess {
 
 export class PdfDocumentSession implements DocumentSession {
   readonly descriptor: DocumentDescriptor;
+  readonly annotationCacheKey: string;
   readonly capabilities: ReadonlySet<DocumentCapability>;
   readonly annotationCapabilities: PdfAnnotationCapabilities;
   readonly editingCapabilities: DocumentEditingCapabilities;
@@ -70,6 +71,13 @@ export class PdfDocumentSession implements DocumentSession {
       fingerprint: pdf.fingerprints[0] ?? file.path,
       pageCount: pdf.numPages,
     });
+    // The primary PDF ID survives incremental saves. Reuse the digest the
+    // adapter already computed and expire quotes from older extractors.
+    const revision =
+      annotationAccess.openedBaseToken?.sha256 ??
+      pdf.fingerprints[1] ??
+      this.descriptor.fingerprint;
+    this.annotationCacheKey = `pdf-markup-2:${revision}`;
     this.capabilities = new Set([
       ...PDF_READ_CAPABILITIES,
       ...(annotationAccess.annotationCapabilities.readOnlyReason === null

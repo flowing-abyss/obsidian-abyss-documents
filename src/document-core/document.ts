@@ -154,6 +154,8 @@ export interface DocumentViewport {
 }
 
 export interface DocumentSession {
+  /** Revision of derived annotations. Reading preferences use the stable descriptor fingerprint. */
+  readonly annotationCacheKey?: string;
   readonly annotationCapabilities?: {
     readonly canCopyText?: boolean;
     readonly readOnlyReason: { readonly message: string } | null;

@@ -2493,9 +2493,10 @@ export class ReaderController {
     if (trackingTestFault) this.annotationLoadTestSnapshotState.loadsStarted += 1;
     try {
       const path = session.descriptor.path;
+      const fingerprint = session.annotationCacheKey ?? session.descriptor.fingerprint;
       const { annotations: cached, generation: cacheGeneration } = await this.readAnnotationCache(
         path,
-        session.descriptor.fingerprint,
+        fingerprint,
         signal,
       );
       this.throwIfAnnotationCancelled(signal);
@@ -2509,9 +2510,8 @@ export class ReaderController {
       try {
         await this.annotationCache?.write(
           {
-            version: 1,
             documentPath: path,
-            fingerprint: session.descriptor.fingerprint,
+            fingerprint,
             annotations,
           },
           cacheGeneration,

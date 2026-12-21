@@ -4063,6 +4063,40 @@ describe('ReaderController', () => {
     await controller.close();
     expect(signal?.aborted).toBe(true);
   });
+  it('uses the adapter revision for both reading and writing the annotation cache', async () => {
+    const [pdf] = files('Books/Article.pdf');
+    if (pdf === undefined) throw new Error('Expected file');
+    const article = session(pdf.path);
+    const quote = annotationRecord('nested', 1, { kind: 'point', point: { x: 330, y: 460 } });
+    const fingerprint = 'revision-of-file-with-same-document-id';
+    Object.assign(article.value, {
+      annotationCacheKey: fingerprint,
+      listAnnotations: async (_signal: AbortSignal, sink: AnnotationSink) => {
+        sink([quote]);
+      },
+    });
+    const read = vi.fn(async () => null);
+    const write = vi.fn(async () => true);
+    const cache = { read, write, generation: () => 0 } as unknown as AnnotationCache;
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, article).value]),
+      shell.createShell,
+      undefined,
+      { annotationCache: cache },
+    );
+    await controller.open(pdf, createDiv());
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    await vi.waitFor(() => {
+      expect(write).toHaveBeenCalledOnce();
+    });
+    expect(read).toHaveBeenCalledWith(pdf.path, fingerprint, 0);
+    expect(write).toHaveBeenCalledWith(
+      expect.objectContaining({ fingerprint, annotations: [quote] }),
+      0,
+    );
+    await controller.close();
+  });
   it('loads a matching derived cache without extracting and reports a background extraction failure once', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');

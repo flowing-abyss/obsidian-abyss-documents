@@ -479,6 +479,8 @@ describe('PdfDocumentSession', () => {
       },
     );
 
+    expect(configured.annotationCacheKey).toContain(baseToken.sha256);
+    expect(configured.descriptor.fingerprint).toBe('primary-fingerprint');
     expect(configured.createNativeEditableSession(vi.fn())).toBeNull();
     await configured.createViewport();
     const first = configured.createNativeEditableSession(vi.fn());

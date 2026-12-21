@@ -6,7 +6,14 @@ import { gzipSync } from 'node:zlib';
 export function adaptPdfjsWorkerSource(source) {
   const marker = 'freetext.delete("RC");';
   if (source.split(marker).length !== 2) throw new Error('PDF.js FreeText binding changed.');
-  return source.replace(marker, '$& freetext.delete("AP");');
+  // PDF.js 6.5.438 passes the text state into a nested Form XObject but
+  // drops the page's annotation intersector. Keep the existing glyph pass.
+  // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/core/evaluator.js
+  const form = 'stateManager: xObjStateManager,\n                includeMarkedContent,';
+  if (source.split(form).length !== 2) throw new Error('PDF.js Form text binding changed.');
+  return source
+    .replace(marker, '$& freetext.delete("AP");')
+    .replace(form, 'stateManager: xObjStateManager, intersector, includeMarkedContent,');
 }
 
 export function createPdfjsWorkerPlugin() {
