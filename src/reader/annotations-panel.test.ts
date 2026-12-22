@@ -983,6 +983,35 @@ describe('AnnotationsPanel', () => {
     expect(scrollHost.contains(root.querySelector('[data-section="tags"]'))).toBe(false);
   });
 
+  it('sizes the window for a short viewport and pins the same live editor across distant scrolls', () => {
+    const root = document.body.createDiv();
+    const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
+    const host = annotationScrollHost(root);
+    Object.defineProperty(host, 'clientHeight', { value: 448 });
+    const rows = Array.from({ length: 10_000 }, (_, i) => ({
+      key: `row-${i}`,
+      annotation: annotation(i),
+      nativeId: `native-${i}`,
+      writable: true,
+    }));
+    panel.setProjectedAnnotations(rows);
+    expect(root.querySelectorAll('.abyss-annotation-card').length).toBeLessThanOrEqual(12);
+    panel.setInlineEditor('row-1');
+    const row = root.querySelector<HTMLElement>('article[data-annotation-row-id="row-1"]');
+    if (row === null) throw new Error('Missing editing row');
+    const editor = row.createEl('textarea');
+    editor.focus();
+    host.scrollTop = 7500 * 112;
+    host.dispatchEvent(new Event('scroll'));
+    expect(document.activeElement).toBe(editor);
+    expect(panel.visibleIds()).toContain('annotation-7500');
+    expect(root.querySelectorAll('.abyss-annotation-card').length).toBeLessThanOrEqual(14);
+    panel.setInlineEditor();
+    expect(editor.isConnected).toBe(false);
+    panel.destroy();
+    root.remove();
+  });
+
   it('keeps ten thousand items at forty eight cards or fewer with stable anchors', () => {
     const root = createDiv();
     root.doc.body.append(root);
@@ -992,7 +1021,7 @@ describe('AnnotationsPanel', () => {
 
     scrollHost.scrollTop = 7_500 * 112;
     scrollHost.dispatchEvent(new Event('scroll'));
-    const anchored = panel.visibleIds()[10];
+    const anchored = 'annotation-7500';
     root.querySelector<HTMLElement>(`[data-annotation-id="${anchored}"]`)?.focus();
     ownerWindow(root).dispatchEvent(new Event('resize'));
 
@@ -1017,12 +1046,13 @@ describe('AnnotationsPanel', () => {
     ) {
       const id = this.dataset['annotationId'] ?? this.dataset['annotationCardId'];
       const index = id === undefined ? -1 : Number(id.slice('annotation-'.length));
-      // The middle window must have a different mean from the first 48 rows.
+      // The middle window must have a different mean from the first measured rows.
       const extra = index > 100 ? 8 : 0;
       const height = index < 0 ? 0 : (heights[index % heights.length] ?? 0) + extra;
       return DOMRect.fromRect({ height });
     });
     const panel = new AnnotationsPanel(host, { onNavigate: vi.fn() });
+    Object.defineProperty(annotationScrollHost(host), 'clientHeight', { value: 896 });
     panel.setAnnotations(Array.from({ length: 10_000 }, (_, index) => annotation(index)));
     frames.shift()?.(0);
     const bottomBefore = Number.parseFloat(
@@ -1041,7 +1071,7 @@ describe('AnnotationsPanel', () => {
     expect(Math.abs(firstMiddle - target)).toBeLessThanOrEqual(50);
     expect(host.querySelectorAll('.abyss-annotation-card').length).toBeLessThanOrEqual(48);
 
-    const anchoredId = panel.visibleIds()[10];
+    const anchoredId = 'annotation-5000';
     frames.shift()?.(1);
     expect(panel.visibleIds()).toContain(anchoredId);
     scrollHost.scrollTop = 0;
@@ -1116,7 +1146,7 @@ describe('AnnotationsPanel', () => {
     ]);
     expect(root.querySelectorAll('.abyss-annotation-card').length).toBeLessThanOrEqual(48);
     expect(readerPerformanceSnapshot()).toMatchObject({
-      counters: { maxAnnotationCards: 48 },
+      counters: { maxAnnotationCards: root.querySelectorAll('.abyss-annotation-card').length },
       samples: {
         annotationFilterMs: [expect.any(Number)],
         annotationSearchMs: [expect.any(Number)],
@@ -1133,7 +1163,7 @@ describe('AnnotationsPanel', () => {
     const panel = new AnnotationsPanel(root, { onActivate, onNavigate, onSelect });
     panel.setAnnotations(Array.from({ length: 10_000 }, (_, index) => annotation(index)));
     const before = Array.from(root.querySelectorAll<HTMLButtonElement>('.abyss-annotation-card'));
-    const target = before[20];
+    const target = before[2];
     if (target === undefined) throw new Error('Expected a mounted annotation card.');
 
     target.click();
@@ -2468,7 +2498,7 @@ describe('AnnotationsPanel retained presentation', () => {
     );
     expect(root.querySelector('[data-annotation-color="#000000"]')).toBe(selected);
     selected?.click();
-    expect(panel.visibleIds()).toHaveLength(18);
+    expect(root.querySelector('article')?.getAttribute('aria-setsize')).toBe('18');
     expect(root.querySelectorAll('[data-annotation-color]')).toHaveLength(0);
     panel.destroy();
     root.remove();
@@ -2507,7 +2537,7 @@ describe('AnnotationsPanel differential projection rendering', () => {
     ).toBe(firstRetained);
     expect(firstRetained.getAttribute('aria-posinset')).toBe('1');
     expect(panel.visibleIds()).toEqual(
-      Array.from({ length: 48 }, (_, index) => `annotation-${index + 1}`),
+      Array.from({ length: retained.length + 1 }, (_, index) => `annotation-${index + 1}`),
     );
     observer.disconnect();
     panel.destroy();
@@ -2677,6 +2707,7 @@ describe('area cards', () => {
   it('names area, shape, strikethrough and sticky note cards', () => {
     const root = createDiv();
     const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
+    Object.defineProperty(annotationScrollHost(root), 'clientHeight', { value: 600 });
     const types = ['area', 'rectangle', 'ellipse', 'arrow', 'strikeout', 'text-note'] as const;
     panel.setAnnotations(
       types.map((type, index) => annotation(index, { type, selectedText: null })),

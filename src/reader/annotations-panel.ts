@@ -16,11 +16,10 @@ import {
   createPanelSearch,
 } from './text-editing-guard.js';
 
-const MAX_CARDS = 48;
+import { VirtualList, virtualRow } from './virtual-list.js';
+
 const MAX_COLOR_FACETS = 16;
 const ESTIMATED_CARD_HEIGHT = 112;
-const SCROLL_OVERSCAN = 10;
-const HEIGHT_EPSILON = 0.5;
 const LOADING_SPINNER_DELAY_MS = 250;
 
 type AnnotationPanelState = 'loading' | 'empty' | 'content' | 'filtered-empty' | 'unavailable';
@@ -32,11 +31,6 @@ interface AnnotationColorFacetPresentation extends AnnotationColorFacet {
 
 interface AnnotationFocusTarget {
   readonly rowId: string;
-}
-
-interface AnnotationVisualAnchor {
-  readonly rowId: string;
-  top: number;
 }
 
 interface ProjectionRovingSnapshot {
@@ -128,35 +122,20 @@ export class AnnotationsPanel {
   private loadingTimer: number | null = null;
   private selectedRowId: string | null = null;
   private rovingRowId: string | null = null;
-  private windowStart = 0;
-  private estimatedCardHeight = ESTIMATED_CARD_HEIGHT;
-  private offsets: number[] = [0];
-  private readonly measuredHeights = new Map<string, number>();
+  private readonly virtual: VirtualList;
+  private editingIndex = -1;
   private readonly cardButtons = new Map<string, HTMLButtonElement>();
   private readonly cardEditButtons = new Map<string, HTMLButtonElement>();
   private readonly cardRows = new Map<string, HTMLElement>();
   private readonly cardAnnotations = new WeakMap<HTMLButtonElement, DocumentAnnotation>();
   private readonly writableRows = new Map<string, boolean>();
-  private readonly gapSpacer: HTMLElement;
   private editingId: string | null = null;
-  private readonly topSpacer: HTMLElement;
-  private readonly bottomSpacer: HTMLElement;
   private rowIds = new WeakMap<DocumentAnnotation, string>();
   private nativeIds = new WeakMap<DocumentAnnotation, string>();
   private nextRowId = 0;
-  private measurementFrame: number | null = null;
-  private estimateCalibrated = false;
+  private focusScrollTop = 0;
   private focusedTarget: AnnotationFocusTarget | null = null;
-  private lastFocusedVisualAnchor: AnnotationVisualAnchor | null = null;
   private destroyed = false;
-  private readonly onScroll = (): void => {
-    if (this.destroyed || !this.updateWindowFromScroll()) return;
-    this.motion.cancel();
-    this.render();
-  };
-  private readonly onResize = (): void => {
-    if (!this.destroyed) this.invalidateMeasurements(true);
-  };
   private readonly filterCleanups: Array<() => void> = [];
   private readonly onColorSearchInput = (): void => {
     if (!this.destroyed) this.renderColorRows();
@@ -167,7 +146,6 @@ export class AnnotationsPanel {
     const row = target.closest<HTMLElement>('.abyss-annotation-card-row');
     if (!this.root.contains(target) || target.closest('[data-docked]') !== null) {
       this.focusedTarget = null;
-      this.lastFocusedVisualAnchor = null;
       return;
     }
     if (row === null) {
@@ -176,8 +154,8 @@ export class AnnotationsPanel {
     }
     const rowId = row.dataset['annotationRowId'];
     if (rowId !== undefined) this.setRovingRow(rowId);
+    this.focusScrollTop = this.scrollHost.scrollTop;
     this.focusedTarget = rowId === undefined ? null : { rowId };
-    this.lastFocusedVisualAnchor = this.visualAnchorFor(row, rowId);
   };
 
   constructor(
@@ -207,14 +185,22 @@ export class AnnotationsPanel {
     this.list = owner.createDiv();
     this.list.className = 'abyss-annotations-list';
     this.list.setAttribute('role', 'list');
-    this.gapSpacer = createVirtualSpacer(owner, 'gap');
-    [this.topSpacer, this.bottomSpacer] = createVirtualSpacers(owner);
     this.scrollHost = createScrollHost(owner, this.status, this.list);
     this.footer = owner.createDiv();
     this.footer.className = 'abyss-annotation-footer';
     this.footer.dataset['annotationFooter'] = '';
     this.footer.append(this.colors);
     this.mount(host);
+    this.virtual = new VirtualList(this.scrollHost, this.list, {
+      count: () => this.filtered.length,
+      key: (index) => this.rowId(virtualRow(this.filtered, index)),
+      estimate: ESTIMATED_CARD_HEIGHT,
+      pinned: () => this.pinnedIndex(),
+      onChange: () => {
+        this.motion.cancel();
+        this.render();
+      },
+    });
     this.bindEvents();
     this.setLoading();
   }
@@ -226,7 +212,6 @@ export class AnnotationsPanel {
     this.clearColors.onclick = () => {
       this.filter = { ...this.filter, colors: new Set() };
       this.colorSearch.value = '';
-      this.resetVirtualScroll();
       this.renderFacets();
       this.applyFilter(true);
     };
@@ -240,14 +225,9 @@ export class AnnotationsPanel {
     this.clearColors.onclick = null;
     this.pruneCardBindings(new Set());
     this.colorFocus?.unload();
-    this.scrollHost.removeEventListener('scroll', this.onScroll);
-    ownerWindow(this.root).removeEventListener('resize', this.onResize);
+    this.virtual.unload();
     ownerWindow(this.root).document.removeEventListener('focusin', this.onDocumentFocusIn);
     for (const cleanup of this.filterCleanups.splice(0)) cleanup();
-    if (this.measurementFrame !== null) {
-      ownerWindow(this.root).cancelAnimationFrame(this.measurementFrame);
-      this.measurementFrame = null;
-    }
     this.clearLoadingTimer();
   }
 
@@ -263,14 +243,11 @@ export class AnnotationsPanel {
   }
 
   private bindEvents(): void {
-    this.scrollHost.addEventListener('scroll', this.onScroll);
-    ownerWindow(this.root).addEventListener('resize', this.onResize);
     ownerWindow(this.root).document.addEventListener('focusin', this.onDocumentFocusIn);
     this.filterCleanups.push(bindPanelFilter(this.colorSearch, this.onColorSearchInput));
     this.filterCleanups.push(
       bindPanelFilter(this.query, () => {
         this.filter = { ...this.filter, query: this.query.value };
-        this.resetVirtualScroll();
         this.applyFilter(true);
       }),
     );
@@ -327,10 +304,8 @@ export class AnnotationsPanel {
     this.cardButtons.clear();
     this.cardEditButtons.clear();
     this.cardRows.clear();
-    this.clearMeasurements();
-    this.resetVirtualScroll();
     this.renderFacets();
-    this.applyFilter();
+    this.applyFilter(true);
   }
 
   setProjectedAnnotations(rows: readonly AnnotationProjectionRow[]): void {
@@ -379,21 +354,17 @@ export class AnnotationsPanel {
       this.selectedRowId = null;
     if (this.editingId !== null && !retainedKeys.has(this.editingId)) this.markInlineEditor(null);
     this.pruneCardCache(retainedKeys);
-    for (const key of this.measuredHeights.keys()) {
-      if (!retainedKeys.has(key)) this.measuredHeights.delete(key);
-    }
   }
 
   setFilter(filter: AnnotationPanelFilter): void {
     this.filter = filter;
     this.query.value = filter.query;
-    this.resetVirtualScroll();
     this.renderFacets();
     this.applyFilter(true);
   }
 
   visibleIds(): string[] {
-    return this.filtered.slice(this.windowStart, this.windowStart + MAX_CARDS).map(annotationId);
+    return this.virtual.items().map(({ index }) => annotationId(virtualRow(this.filtered, index)));
   }
 
   setCurrentPage(pageIndex: number): void {
@@ -403,13 +374,8 @@ export class AnnotationsPanel {
     const selected = this.filtered.findIndex(
       (annotation) => annotationPage(annotation) === this.currentPage,
     );
-    if (
-      selected >= 0 &&
-      (selected < this.windowStart || selected >= this.windowStart + MAX_CARDS)
-    ) {
-      this.scrollHost.scrollTop = this.scrollTopForIndex(selected);
-      this.windowStart = clampWindowStart(selected - SCROLL_OVERSCAN, this.filtered.length);
-    }
+    if (selected < 0 || this.virtual.items().some((item) => item.index === selected)) return;
+    this.virtual.reveal(selected);
     this.render();
   }
 
@@ -494,8 +460,7 @@ export class AnnotationsPanel {
     this.clearResolutionFeedback();
     this.selectedRowId = rowId;
     this.rovingRowId = rowId;
-    this.scrollHost.scrollTop = this.scrollTopForIndex(index);
-    this.windowStart = clampWindowStart(index - SCROLL_OVERSCAN, this.filtered.length);
+    this.virtual.reveal(index);
     this.render();
     if (focus) {
       this.focusCard(this.cardButtons.get(rowId) ?? null, rowId);
@@ -525,24 +490,27 @@ export class AnnotationsPanel {
 
   private applyFilter(invalidateMeasurements = false): void {
     const startedAt = ownerWindow(this.root).performance.now();
-    if (invalidateMeasurements) {
-      this.motion.cancel();
-      this.clearMeasurements();
-    }
+    if (invalidateMeasurements) this.motion.cancel();
     const query = normalize(this.filter.query.trim());
     const colors = new Set(Array.from(this.filter.colors, normalize));
-    this.filtered = this.annotations.filter((annotation) => {
-      if (this.editingId !== null && this.rowId(annotation) === this.editingId) return true;
-      if (colors.size > 0 && !colors.has(normalize(annotation.color ?? ''))) return false;
-      if (query.length === 0) return true;
-      return normalize(
-        [annotation.selectedText, annotation.comment, annotation.author]
-          .filter((value): value is string => typeof value === 'string')
-          .join(' '),
-      ).includes(query);
-    });
-    this.rebuildOffsets();
-    this.windowStart = clampWindowStart(this.windowStart, this.filtered.length);
+    this.filtered =
+      colors.size === 0 && query.length === 0
+        ? this.annotations
+        : this.annotations.filter((annotation) => {
+            if (this.editingId !== null && this.rowId(annotation) === this.editingId) return true;
+            if (colors.size > 0 && !colors.has(normalize(annotation.color ?? ''))) return false;
+            if (query.length === 0) return true;
+            return normalize(
+              [annotation.selectedText, annotation.comment, annotation.author]
+                .filter((value): value is string => typeof value === 'string')
+                .join(' '),
+            ).includes(query);
+          });
+    this.editingIndex =
+      this.editingId === null
+        ? -1
+        : this.filtered.findIndex((item) => this.rowId(item) === this.editingId);
+    this.virtual.refresh(invalidateMeasurements);
     this.state = this.dataState();
     this.render();
     recordReaderPerformanceSample(
@@ -640,100 +608,42 @@ export class AnnotationsPanel {
       else next.delete(previous);
       chip.setAttribute('aria-pressed', String(previous === undefined));
       this.filter = { ...this.filter, colors: next };
-      this.resetVirtualScroll();
       this.renderFacets();
       this.applyFilter(true);
     });
     return chip;
   }
 
-  // Keep the live textarea mounted across scroll and reprojection, within the card budget.
-  private mountedIndices(): number[] {
-    const indices = this.filtered
-      .slice(this.windowStart, this.windowStart + MAX_CARDS)
-      .map((_, i) => this.windowStart + i);
-    if (this.editingId === null) return indices;
-    const index = this.filtered.findIndex((item) => this.rowId(item) === this.editingId);
-    if (index < 0 || indices.includes(index)) return indices;
-    if (indices.length === MAX_CARDS) {
-      if (this.windowStart + MAX_CARDS === this.filtered.length) indices.shift();
-      else indices.pop();
-    }
-    if (index < this.windowStart) indices.unshift(index);
-    else indices.push(index);
-    return indices;
+  private pinnedIndex(): number {
+    if (this.editingIndex >= 0) return this.editingIndex;
+    if (this.focusedTarget === null) return -1;
+    // Keep focus through remeasurement, but let distant manual scroll release the old card.
+    if (Math.abs(this.scrollHost.scrollTop - this.focusScrollTop) > this.scrollHost.clientHeight)
+      return -1;
+    const row = this.cardRows.get(this.focusedTarget.rowId);
+    return Number(row?.getAttribute('aria-posinset') ?? 0) - 1;
   }
 
   private render(): void {
     const focusedTarget = this.activeFocusTarget();
-    const indices = this.mountedIndices();
-    this.ensureRovingRow(indices);
-    const desired: HTMLElement[] = [];
+    const items = this.virtual.items();
+    this.ensureRovingRow(items.map((item) => item.index));
     const visibleRowIds = new Set<string>();
-    let cursor = 0;
-    for (const index of indices) {
-      const item = this.filtered[index];
-      if (item === undefined) continue;
+    this.virtual.render(items, (index) => {
+      const item = virtualRow(this.filtered, index);
       visibleRowIds.add(this.rowId(item));
-      if (cursor === 0 || index > cursor) {
-        const spacer = cursor === 0 ? this.topSpacer : this.gapSpacer;
-        setStyleIfChanged(spacer, 'height', `${this.offsetAt(index) - this.offsetAt(cursor)}px`);
-        desired.push(spacer);
-      }
-      desired.push(this.card(item, index));
-      cursor = index + 1;
-    }
+      return this.card(item, index);
+    });
     this.pruneCardCache(visibleRowIds);
-    if (cursor > 0) {
-      setStyleIfChanged(
-        this.bottomSpacer,
-        'height',
-        `${this.offsetAt(this.filtered.length) - this.offsetAt(cursor)}px`,
-      );
-      desired.push(this.bottomSpacer);
-    }
-    this.reconcileList(desired);
     this.renderState();
     this.restoreFocusedTarget(focusedTarget);
-    maximizeReaderCounter(
-      'maxAnnotationCards',
-      this.list.querySelectorAll('.abyss-annotation-card').length,
-    );
+    maximizeReaderCounter('maxAnnotationCards', items.length);
     this.recordPanelDomMaximum();
-    this.scheduleMeasurement();
-  }
-
-  private reconcileList(desired: readonly HTMLElement[]): void {
-    const retained = new Set<Element>(desired);
-    let obsolete = this.list.firstElementChild;
-    while (obsolete !== null) {
-      const next = obsolete.nextElementSibling;
-      if (!retained.has(obsolete)) obsolete.remove();
-      obsolete = next;
-    }
-    let cursor = this.list.firstElementChild;
-    for (const node of desired) {
-      if (cursor === node) {
-        cursor = cursor.nextElementSibling;
-        continue;
-      }
-      this.list.insertBefore(node, cursor);
-    }
-    while (cursor !== null) {
-      const next = cursor.nextElementSibling;
-      cursor.remove();
-      cursor = next;
-    }
   }
 
   private pruneFocusTracking(retainedRowIds: ReadonlySet<string>): void {
     if (this.focusedTarget !== null && !retainedRowIds.has(this.focusedTarget.rowId))
       this.focusedTarget = null;
-    if (
-      this.lastFocusedVisualAnchor !== null &&
-      !retainedRowIds.has(this.lastFocusedVisualAnchor.rowId)
-    )
-      this.lastFocusedVisualAnchor = null;
   }
 
   private pruneCardBindings(retained: ReadonlySet<string>): void {
@@ -974,7 +884,7 @@ export class AnnotationsPanel {
       if (thumbnail.image === null) return;
       thumbnail.destroy();
       image.remove();
-      this.scheduleMeasurement();
+      this.virtual.scheduleMeasurement();
     };
     const observer = new owner.IntersectionObserver((entries) => {
       if (!entries.some((entry) => entry.isIntersecting) || thumbnail.image === null) return;
@@ -1279,10 +1189,7 @@ export class AnnotationsPanel {
     if (event.key === 'End') target = this.filtered.length - 1;
     if (target === null) return;
     event.preventDefault();
-    if (!this.mountedIndices().includes(target)) {
-      this.scrollHost.scrollTop = this.scrollTopForIndex(target);
-      this.windowStart = clampWindowStart(target - SCROLL_OVERSCAN, this.filtered.length);
-    }
+    if (!this.virtual.items().some((item) => item.index === target)) this.virtual.reveal(target);
     const annotation = this.filtered[target];
     if (annotation === undefined) return;
     this.rovingRowId = this.rowId(annotation);
@@ -1445,31 +1352,6 @@ export class AnnotationsPanel {
     );
   }
 
-  private resetVirtualScroll(): void {
-    this.windowStart = 0;
-    this.scrollHost.scrollTop = 0;
-  }
-
-  private updateWindowFromScroll(): boolean {
-    const target = this.indexAtOffset(this.virtualScrollTop()) - SCROLL_OVERSCAN;
-    let next = clampWindowStart(target, this.filtered.length);
-    const focusedRowId = this.retainedVisualRowId();
-    if (focusedRowId !== undefined) {
-      const focusedIndex = this.filtered.findIndex(
-        (annotation) => this.rowId(annotation) === focusedRowId,
-      );
-      const distanceBefore = next - focusedIndex;
-      const distanceAfter = focusedIndex - (next + MAX_CARDS - 1);
-      if (distanceBefore > 0 && distanceBefore <= SCROLL_OVERSCAN) next = focusedIndex;
-      else if (distanceAfter > 0 && distanceAfter <= SCROLL_OVERSCAN)
-        next = focusedIndex - MAX_CARDS + 1;
-    }
-    next = clampWindowStart(next, this.filtered.length);
-    if (next === this.windowStart) return false;
-    this.windowStart = next;
-    return true;
-  }
-
   private rowId(annotation: DocumentAnnotation): string {
     const existing = this.rowIds.get(annotation);
     if (existing !== undefined) return existing;
@@ -1477,117 +1359,6 @@ export class AnnotationsPanel {
     this.nextRowId += 1;
     this.rowIds.set(annotation, id);
     return id;
-  }
-
-  private clearMeasurements(): void {
-    this.measuredHeights.clear();
-    this.estimatedCardHeight = ESTIMATED_CARD_HEIGHT;
-    this.estimateCalibrated = false;
-  }
-
-  private rebuildOffsets(): void {
-    const offsets = new Array<number>(this.filtered.length + 1);
-    offsets[0] = 0;
-    for (let index = 0; index < this.filtered.length; index += 1) {
-      const annotation = this.filtered[index];
-      const previous = offsets[index] ?? 0;
-      offsets[index + 1] =
-        previous +
-        (annotation === undefined
-          ? this.estimatedCardHeight
-          : (this.measuredHeights.get(this.rowId(annotation)) ?? this.estimatedCardHeight));
-    }
-    this.offsets = offsets;
-  }
-
-  private offsetAt(index: number): number {
-    return this.offsets[Math.max(0, Math.min(index, this.filtered.length))] ?? 0;
-  }
-
-  private indexAtOffset(offset: number): number {
-    if (this.filtered.length === 0) return 0;
-    if (!Number.isFinite(offset) || offset >= this.offsetAt(this.filtered.length))
-      return this.filtered.length - 1;
-    let low = 0;
-    let high = this.filtered.length;
-    while (low < high) {
-      const middle = Math.floor((low + high + 1) / 2);
-      if (this.offsetAt(middle) <= Math.max(0, offset)) low = middle;
-      else high = middle - 1;
-    }
-    return Math.min(low, this.filtered.length - 1);
-  }
-
-  private scheduleMeasurement(): void {
-    if (this.destroyed || this.measurementFrame !== null || this.filtered.length === 0) return;
-    this.measurementFrame = ownerWindow(this.root).requestAnimationFrame(() => {
-      this.measurementFrame = null;
-      this.measureRenderedRows();
-    });
-  }
-
-  private measureRenderedRows(): void {
-    if (this.destroyed) return;
-    const activeTarget = this.activeFocusTarget();
-    const virtualScrollTop = this.virtualScrollTop();
-    const anchorIndex = this.indexAtOffset(virtualScrollTop);
-    const anchorDelta = virtualScrollTop - this.offsetAt(anchorIndex);
-    const measurements = this.collectMeasurements();
-    let { changed } = measurements;
-    const { newlyMeasured } = measurements;
-    if (!this.estimateCalibrated && newlyMeasured.length > 0) {
-      this.estimatedCardHeight = Math.max(
-        ESTIMATED_CARD_HEIGHT,
-        newlyMeasured.reduce((sum, height) => sum + height, 0) / newlyMeasured.length,
-      );
-      this.estimateCalibrated = true;
-      changed = true;
-    }
-    if (!changed) return;
-    this.rebuildOffsets();
-    this.scrollHost.scrollTop = this.scrollTopForIndex(anchorIndex) + anchorDelta;
-    this.windowStart = this.windowStartForAnchor(
-      anchorIndex,
-      activeTarget?.rowId ?? this.lastFocusedVisualAnchor?.rowId,
-    );
-    this.render();
-  }
-
-  private collectMeasurements(): { readonly changed: boolean; readonly newlyMeasured: number[] } {
-    let changed = false;
-    const newlyMeasured: number[] = [];
-    const cards = Array.from(this.list.querySelectorAll<HTMLElement>('.abyss-annotation-card-row'));
-    for (const card of cards) {
-      const height = measuredCardHeight(card);
-      const rowId = card.dataset['annotationRowId'];
-      if (rowId === undefined || height <= 0) continue;
-      const previous = this.measuredHeights.get(rowId);
-      if (previous === undefined) newlyMeasured.push(height);
-      if (previous !== undefined && Math.abs(previous - height) <= HEIGHT_EPSILON) continue;
-      this.measuredHeights.set(rowId, height);
-      changed = true;
-    }
-    return { changed, newlyMeasured };
-  }
-
-  private invalidateMeasurements(preserveAnchor: boolean): void {
-    const focusedTarget = this.activeFocusTarget();
-    const virtualScrollTop = this.virtualScrollTop();
-    const anchorIndex = this.indexAtOffset(virtualScrollTop);
-    const anchor = preserveAnchor ? this.filtered[anchorIndex] : undefined;
-    const delta = preserveAnchor ? virtualScrollTop - this.offsetAt(anchorIndex) : 0;
-    this.clearMeasurements();
-    this.rebuildOffsets();
-    if (anchor !== undefined) {
-      const index = this.filtered.indexOf(anchor);
-      this.scrollHost.scrollTop = this.scrollTopForIndex(Math.max(0, index)) + delta;
-      this.windowStart = this.windowStartForAnchor(
-        index,
-        focusedTarget?.rowId ?? this.lastFocusedVisualAnchor?.rowId,
-      );
-    }
-    this.render();
-    this.restoreFocusedTarget(focusedTarget);
   }
 
   private restoreFocusedTarget(focus: AnnotationFocusTarget | null): void {
@@ -1606,17 +1377,6 @@ export class AnnotationsPanel {
     target.focus({ preventScroll });
   }
 
-  private visualAnchorFor(
-    row: HTMLElement,
-    rowId: string | undefined,
-  ): AnnotationVisualAnchor | null {
-    if (rowId === undefined) return null;
-    const card = row.querySelector<HTMLElement>('.abyss-annotation-card');
-    if (card === null) return null;
-    const top = card.getBoundingClientRect().top;
-    return Number.isFinite(top) ? { rowId, top } : null;
-  }
-
   private activeFocusTarget(): AnnotationFocusTarget | null {
     const activeElement = ownerWindow(this.root).document.activeElement;
     if (activeElement instanceof ownerWindow(this.root).Element) {
@@ -1631,29 +1391,6 @@ export class AnnotationsPanel {
       }
     }
     return this.focusedTarget;
-  }
-
-  private retainedVisualRowId(): string | undefined {
-    return this.activeFocusTarget()?.rowId ?? this.lastFocusedVisualAnchor?.rowId;
-  }
-
-  private virtualScrollTop(): number {
-    return Math.max(0, this.scrollHost.scrollTop - this.list.offsetTop);
-  }
-
-  private scrollTopForIndex(index: number): number {
-    return this.list.offsetTop + this.offsetAt(index);
-  }
-
-  private windowStartForAnchor(anchorIndex: number, focusedRowId: string | undefined): number {
-    let start = clampWindowStart(anchorIndex - SCROLL_OVERSCAN, this.filtered.length);
-    if (focusedRowId === undefined) return start;
-    const focusedIndex = this.filtered.findIndex(
-      (annotation) => this.rowId(annotation) === focusedRowId,
-    );
-    if (focusedIndex < start) start = focusedIndex;
-    if (focusedIndex >= start + MAX_CARDS) start = focusedIndex - MAX_CARDS + 1;
-    return clampWindowStart(start, this.filtered.length);
   }
 
   private dataState(): Extract<AnnotationPanelState, 'empty' | 'content' | 'filtered-empty'> {
@@ -1708,7 +1445,6 @@ export class AnnotationsPanel {
 
   private resetFocusTracking(): void {
     this.focusedTarget = null;
-    this.lastFocusedVisualAnchor = null;
   }
 
   private colorFacetAccessibleLabel(facet: AnnotationColorFacet): string {
@@ -1780,10 +1516,6 @@ function setAttributeIfChanged(element: HTMLElement, name: string, value: string
   if (element.getAttribute(name) === value) return;
   if (value === null) element.removeAttribute(name);
   else element.setAttribute(name, value);
-}
-
-function setStyleIfChanged(element: HTMLElement, name: string, value: string): void {
-  if (element.style.getPropertyValue(name) !== value) element.style.setProperty(name, value);
 }
 
 function setHiddenIfChanged(element: HTMLElement, hidden: boolean): void {
@@ -1900,21 +1632,6 @@ function createContextStatus(owner: ReaderOwnerWindow): HTMLElement {
   return status;
 }
 
-function createVirtualSpacers(owner: ReaderOwnerWindow): readonly [HTMLElement, HTMLElement] {
-  return [createVirtualSpacer(owner, 'top'), createVirtualSpacer(owner, 'bottom')];
-}
-
-function createVirtualSpacer(
-  owner: ReaderOwnerWindow,
-  edge: 'top' | 'bottom' | 'gap',
-): HTMLElement {
-  const spacer = owner.createDiv();
-  spacer.className = 'abyss-annotation-virtual-spacer';
-  spacer.dataset['virtualSpacer'] = edge;
-  spacer.setAttribute('aria-hidden', 'true');
-  return spacer;
-}
-
 function createScrollHost(
   owner: ReaderOwnerWindow,
   status: HTMLElement,
@@ -1927,23 +1644,11 @@ function createScrollHost(
   return scrollHost;
 }
 
-function measuredCardHeight(card: HTMLElement): number {
-  const measuredHeight = card.getBoundingClientRect().height;
-  const rectHeight = measuredHeight === 0 ? card.offsetHeight : measuredHeight;
-  if (!Number.isFinite(rectHeight) || rectHeight <= 0) return 0;
-  const margin = Number.parseFloat(ownerWindow(card).getComputedStyle(card).marginBlockEnd);
-  return rectHeight + (Number.isFinite(margin) ? margin : 0);
-}
-
 function cardPosition(card: HTMLElement): { readonly x: number; readonly y: number } | undefined {
   const { bottom, left } = card.getBoundingClientRect();
   if (!Number.isFinite(left) || !Number.isFinite(bottom) || (left === 0 && bottom === 0))
     return undefined;
   return { x: left, y: bottom };
-}
-
-function clampWindowStart(start: number, length: number): number {
-  return Math.max(0, Math.min(Math.floor(start), Math.max(0, length - MAX_CARDS)));
 }
 
 function annotationId(annotation: DocumentAnnotation): string {

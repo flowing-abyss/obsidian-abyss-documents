@@ -9,6 +9,7 @@ import {
   type AnnotationSaveBaseline,
 } from './annotation-save-oracle.js';
 import { waitForPdfPageReady } from './pdf-ready.js';
+import { checkVirtualSearch } from './virtual-search.js';
 
 const pluginId = 'abyss-documents';
 
@@ -417,6 +418,12 @@ describe('PDF reader foundation on Android', () => {
     });
   });
 
+  it('scrolls to the last of 700 search results in a bounded window', async () => {
+    await openPdf('Documents/text-700-pages.pdf');
+    await waitForFirstPage();
+    await checkVirtualSearch();
+  });
+
   it('keeps the ten-thousand-annotation mobile panel bounded', async () => {
     await openPdf('Documents/annotations-10000.pdf');
     await waitForFirstPage();
@@ -432,7 +439,7 @@ describe('PDF reader foundation on Android', () => {
       },
     );
 
-    await expect($$('.abyss-annotation-card')).toBeElementsArrayOfSize({ lte: 80 });
+    await expect($$('.abyss-annotation-card')).toBeElementsArrayOfSize({ lte: 32 });
     const footer = await browser.execute(() => {
       const annotationFooter = document.querySelector<HTMLElement>('[data-annotation-footer]');
       const colors = annotationFooter?.querySelector<HTMLElement>('[data-section="colors"]');
@@ -451,7 +458,7 @@ describe('PDF reader foundation on Android', () => {
     expect(footer.height).toBeLessThanOrEqual(44);
     const maximumCards = (await runtimeMetrics()).counters.maxAnnotationCards;
     expect(maximumCards).toBeGreaterThan(0);
-    expect(maximumCards).toBeLessThanOrEqual(80);
+    expect(maximumCards).toBeLessThanOrEqual(32);
   });
 
   it('keeps the annotation comment focused and visible after the keyboard opens', async () => {

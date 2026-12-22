@@ -1,7 +1,6 @@
 import { isComposing } from '@ui-sdk/core';
 import { Component } from 'obsidian';
 import type { SearchHit, SearchResultSet } from '../document-core/document.js';
-import { createTextButton } from '../ui/text-button.js';
 import { createIconButton } from './icon-button.js';
 import { ownerWindow } from './owner-dom.js';
 import {
@@ -10,6 +9,7 @@ import {
   onCommittedInput,
   replaceFieldValue,
 } from './text-editing-guard.js';
+import { VirtualList, virtualRow } from './virtual-list.js';
 
 export type SearchNavigationKind = 'direct' | 'next' | 'previous';
 
@@ -19,7 +19,7 @@ export interface SearchPanelCallbacks {
   readonly onQuery: (query: string) => void;
 }
 
-const RESULT_BATCH_SIZE = 50;
+const PAGE_STEP = 50;
 
 export class SearchPanel {
   readonly root: HTMLElement;
@@ -31,10 +31,10 @@ export class SearchPanel {
   private readonly previous: HTMLButtonElement;
   private readonly next: HTMLButtonElement;
   private results: SearchResultSet = { query: '', hits: [], complete: true };
-  private windowStart = 0;
+  private readonly virtual: VirtualList;
   private selectedIndex = -1;
   private visited = false;
-  private readonly visibleHits = new Map<number, { hit: SearchHit; item: HTMLLIElement }>();
+  private readonly visibleHits = new Map<string, { hit: SearchHit; item: HTMLLIElement }>();
 
   constructor(
     host: HTMLElement,
@@ -60,6 +60,15 @@ export class SearchPanel {
     this.list.className = 'abyss-reader-search-results';
     this.root.append(controls.root, this.count, this.list);
     host.append(this.root);
+    this.virtual = new VirtualList(this.list, this.list, {
+      count: () => this.results.hits.length,
+      key: (index) => virtualRow(this.results.hits, index).id,
+      estimate: 80,
+      pinned: () => this.focusedIndex(),
+      onChange: () => {
+        this.renderRows();
+      },
+    });
     this.bindEvents();
     this.render();
   }
@@ -73,12 +82,13 @@ export class SearchPanel {
     this.results = { query: this.input.value.trim(), hits: [], complete: false };
     this.selectedIndex = -1;
     this.visited = false;
-    this.windowStart = 0;
+    this.virtual.refresh(true);
     this.render();
     this.callbacks.onQuery(this.input.value);
   }
 
   destroy(): void {
+    this.virtual.unload();
     this.listeners.unload();
   }
 
@@ -107,6 +117,16 @@ export class SearchPanel {
     this.listeners.registerDomEvent(this.root, 'keydown', (event) => {
       this.handleEscape(event);
     });
+    this.listeners.registerDomEvent(this.list, 'keydown', (event) => {
+      this.moveFocus(event);
+    });
+    this.listeners.registerDomEvent(this.list, 'click', (event) => {
+      const row =
+        event.target instanceof ownerWindow(this.list).Element
+          ? event.target.closest<HTMLElement>('[data-result-index]')
+          : null;
+      if (row !== null) this.select(Number(row.dataset['resultIndex']), 'direct');
+    });
     this.listeners.registerDomEvent(this.previous, 'click', () => {
       this.moveSelection('previous');
     });
@@ -129,7 +149,7 @@ export class SearchPanel {
       this.results = { query: '', hits: [], complete: true };
       this.selectedIndex = -1;
       this.visited = false;
-      this.windowStart = 0;
+      this.virtual.refresh(true);
       this.render();
       this.callbacks.onQuery('');
       this.input.focus();
@@ -142,13 +162,14 @@ export class SearchPanel {
     this.results = results;
     this.selectedIndex = this.nextSelectedIndex(results, selectedId);
     if (this.selectedIndex < 0 && results.hits.length > 0) this.selectedIndex = 0;
-    this.windowStart = this.windowStartFor(-1, results.hits.length);
+    this.virtual.refresh();
     this.render();
   }
 
   private nextSelectedIndex(results: SearchResultSet, selectedId: string | undefined): number {
-    if (selectedId !== undefined) return results.hits.findIndex((hit) => hit.id === selectedId);
-    return results.hits.length > 0 ? 0 : -1;
+    if (selectedId === undefined) return results.hits.length > 0 ? 0 : -1;
+    if (results.hits[this.selectedIndex]?.id === selectedId) return this.selectedIndex;
+    return results.hits.findIndex((hit) => hit.id === selectedId);
   }
 
   focus(): void {
@@ -165,86 +186,51 @@ export class SearchPanel {
       this.count.textContent = `${hitCount} ${hitCount === 1 ? 'result' : 'results'}`;
     else this.count.textContent = `${hitCount}+ results`;
 
-    const end = Math.min(hitCount, this.windowStart + RESULT_BATCH_SIZE);
-    this.renderRows(end);
-    this.updatePagingButton('previous', this.windowStart);
-    this.updatePagingButton('next', hitCount - end);
+    this.renderRows();
     this.previous.disabled = hitCount === 0;
     this.next.disabled = hitCount === 0;
   }
 
-  private renderRows(end: number): void {
-    // Preserve mounted buttons and focus when a search appends a batch.
-    for (const [index, row] of this.visibleHits) {
-      if (index >= this.windowStart && index < end && this.results.hits[index] === row.hit)
-        continue;
-      row.item.remove();
-      this.visibleHits.delete(index);
+  private renderRows(): void {
+    const items = this.virtual.items();
+    const retained = new Set(items.map((item) => item.key));
+    for (const id of this.visibleHits.keys()) {
+      if (!retained.has(id)) this.visibleHits.delete(id);
     }
-    let before: Element | null =
-      this.list.querySelector('[data-action="show-next-results"]')?.parentElement ?? null;
-    for (let index = end - 1; index >= this.windowStart; index -= 1) {
-      const row = this.getResultRow(index);
-      if (row === null) continue;
-      if (row.parentElement === null) this.list.insertBefore(row, before);
-      before = row;
-    }
-  }
-
-  private getResultRow(index: number): HTMLLIElement | null {
-    const hit = this.results.hits[index];
-    if (hit === undefined) return null;
-    const existing = this.visibleHits.get(index);
-    if (existing === undefined) {
-      const item = this.resultItem(hit, index);
-      this.visibleHits.set(index, { hit, item });
+    this.virtual.render(items, (index) => {
+      const hit = virtualRow(this.results.hits, index);
+      let row = this.visibleHits.get(hit.id);
+      if (row?.hit !== hit) {
+        row = { hit, item: this.resultItem(hit, row?.item) };
+        this.visibleHits.set(hit.id, row);
+      }
+      const { item } = row;
+      item.dataset['resultIndex'] = String(index);
+      item.setAttribute('aria-posinset', String(index + 1));
+      item.setAttribute('aria-setsize', String(this.results.hits.length));
+      if (index === this.selectedIndex)
+        item.firstElementChild?.setAttribute('aria-current', 'true');
+      else item.firstElementChild?.removeAttribute('aria-current');
       return item;
-    }
-    const button = existing.item.firstElementChild;
-    if (index === this.selectedIndex) button?.setAttribute('aria-current', 'true');
-    else button?.removeAttribute('aria-current');
-    return existing.item;
+    });
   }
 
-  private updatePagingButton(direction: 'next' | 'previous', remaining: number): void {
-    const action = `show-${direction}-results`;
-    const existing = this.list.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
-    if (remaining === 0) {
-      existing?.parentElement?.remove();
-      return;
-    }
-    const label = `Show ${direction} ${Math.min(RESULT_BATCH_SIZE, remaining)}`;
-    if (existing !== null) existing.textContent = label;
-    else if (direction === 'previous')
-      this.list.prepend(this.windowButton(action, label, -RESULT_BATCH_SIZE));
-    else this.list.append(this.windowButton(action, label, RESULT_BATCH_SIZE));
-  }
-
-  private resultItem(hit: SearchHit, index: number): HTMLLIElement {
+  private resultItem(hit: SearchHit, retained?: HTMLLIElement): HTMLLIElement {
     const owner = ownerWindow(this.root);
-    const item = owner.createEl('li');
+    const item = retained ?? owner.createEl('li');
     item.className = 'abyss-reader-search-result-item';
-    const button = owner.createEl('button');
-    button.type = 'button';
-    button.className = 'abyss-reader-search-result';
+    const button =
+      item.querySelector('button') ??
+      item.createEl('button', { type: 'button', cls: 'abyss-reader-search-result' });
     button.dataset['searchResult'] = hit.id;
+    button.replaceChildren();
     button.setAttribute(
       'aria-label',
       this.pages ? `Page ${hit.pageIndex + 1}, ${hit.preview}` : hit.preview,
     );
-    if (index === this.selectedIndex) button.setAttribute('aria-current', 'true');
-    const page = ownerWindow(this.root).createSpan();
-    page.className = 'abyss-reader-search-page';
-    page.textContent = `Page ${hit.pageIndex + 1}`;
-    const preview = ownerWindow(this.root).createSpan();
-    preview.className = 'abyss-reader-search-preview';
-    this.renderPreview(preview, hit);
-    if (this.pages) button.append(page);
-    button.append(preview);
-    button.addEventListener('click', () => {
-      this.select(index, 'direct');
-    });
-    item.append(button);
+    if (this.pages)
+      button.createSpan({ cls: 'abyss-reader-search-page', text: `Page ${hit.pageIndex + 1}` });
+    this.renderPreview(button.createSpan({ cls: 'abyss-reader-search-preview' }), hit);
     return item;
   }
 
@@ -301,41 +287,44 @@ export class SearchPanel {
     if (hit === undefined) return;
     this.visited = true;
     this.selectedIndex = index;
-    this.windowStart = this.windowStartFor(index, this.results.hits.length);
-    this.render();
-    const target = Array.from(this.list.querySelectorAll<HTMLElement>('[data-search-result]')).find(
-      (element) => element.dataset['searchResult'] === hit.id,
-    );
+    const target = this.reveal(index);
     if (!keepInput) target?.focus();
     else if (typeof target?.scrollIntoView === 'function')
       target.scrollIntoView({ block: 'nearest' });
     this.callbacks.onNavigate(hit, index, kind);
   }
 
-  private windowStartFor(index: number, hitCount: number): number {
-    if (hitCount <= RESULT_BATCH_SIZE) return 0;
-    if (index >= 0 && (index < this.windowStart || index >= this.windowStart + RESULT_BATCH_SIZE))
-      return Math.floor(index / RESULT_BATCH_SIZE) * RESULT_BATCH_SIZE;
-    return Math.min(
-      this.windowStart,
-      Math.floor((hitCount - 1) / RESULT_BATCH_SIZE) * RESULT_BATCH_SIZE,
-    );
+  private reveal(index: number): HTMLButtonElement | null {
+    const hit = this.results.hits[index];
+    if (hit === undefined) return null;
+    this.virtual.reveal(index, 'auto');
+    this.renderRows();
+    return this.visibleHits.get(hit.id)?.item.querySelector('button') ?? null;
   }
 
-  private windowButton(action: string, label: string, offset: number): HTMLLIElement {
-    const owner = ownerWindow(this.root);
-    const item = owner.createEl('li');
-    item.className = 'abyss-reader-search-result-item';
-    const button = createTextButton(item, action, label);
-    button.className = 'abyss-reader-search-more';
-    button.addEventListener('click', () => {
-      this.windowStart += offset;
-      this.render();
-      const page = this.list.querySelectorAll<HTMLButtonElement>('[data-search-result]');
-      page[offset > 0 ? 0 : page.length - 1]?.focus();
-    });
-    item.append(button);
-    return item;
+  private focusedIndex(): number {
+    const active = this.root.doc.activeElement;
+    if (!this.list.contains(active)) return -1;
+    const row = active?.closest<HTMLElement>('[data-result-index]');
+    return Number(row?.dataset['resultIndex'] ?? -1);
+  }
+
+  private moveFocus(event: KeyboardEvent): void {
+    const index = this.focusedIndex();
+    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+    const last = this.results.hits.length - 1;
+    const destinations: Record<string, number> = {
+      ArrowUp: index - 1,
+      ArrowDown: index + 1,
+      PageUp: index - PAGE_STEP,
+      PageDown: index + PAGE_STEP,
+      Home: 0,
+      End: last,
+    };
+    const next = destinations[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    this.reveal(Math.min(last, Math.max(0, next)))?.focus();
   }
 
   private createControls(): {

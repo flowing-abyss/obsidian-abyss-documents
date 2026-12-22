@@ -688,6 +688,7 @@
 
 .abyss-documents .abyss-reader-search-results {
   display: flex;
+  overflow-anchor: none;
   min-height: 0;
   flex: 1 1 auto;
   flex-direction: column;
@@ -858,7 +859,10 @@
   padding: 0 var(--size-2-2);
 }
 
-.abyss-documents .abyss-annotation-virtual-spacer {
+.abyss-documents .abyss-reader-virtual-spacer {
+  margin: 0;
+  padding: 0;
+  list-style: none;
   flex: 0 0 auto;
 }
 
@@ -893,7 +897,7 @@
 .abyss-documents .abyss-annotation-card-row {
   position: relative;
   display: block;
-  margin: 1px 0;
+  padding-block: 1px;
   border-radius: var(--abyss-control-radius);
 }
 

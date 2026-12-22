@@ -26,7 +26,6 @@ function visibleMatches(
   matches: readonly PreviewMatchRange[],
   window: PreviewMatchRange,
   ranges: readonly PreviewMatchRange[],
-
   offsets: PreviewMatchRange[],
 ): readonly PreviewMatchRange[] {
   const { start, end } = window;

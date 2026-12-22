@@ -10,6 +10,7 @@ import {
 } from './annotation-save-oracle.js';
 import { waitForPdfPageReady } from './pdf-ready.js';
 import { chooseReaderMenuItem } from './reader-menu.js';
+import { checkVirtualSearch } from './virtual-search.js';
 
 const pluginId = 'abyss-documents';
 
@@ -703,6 +704,12 @@ describe('PDF reader foundation', () => {
     await expect($('[data-region="sidebar"]')).not.toExist();
   });
 
+  it('scrolls to the last of 700 search results in a bounded window', async () => {
+    await openPdf('Documents/text-700-pages.pdf');
+    await waitForFirstPage();
+    await checkVirtualSearch();
+  });
+
   it('Ctrl/Cmd+F searches the PDF document only', async () => {
     await openPdf('Documents/text-12-pages.pdf');
     await waitForFirstPage();
@@ -1207,11 +1214,16 @@ describe('PDF reader foundation', () => {
     await yellowFacet.click();
     await browser.waitUntil(async () => (await filteredSize()) === 10_000);
 
-    const metrics = await browser.execute(
+    const maximum = await browser.execute(
       () =>
-        (window as Window & { __abyssDocumentsPerformance?: unknown }).__abyssDocumentsPerformance,
+        (
+          window as Window & {
+            __abyssDocumentsPerformance?: { counters: { maxAnnotationCards: number } };
+          }
+        ).__abyssDocumentsPerformance?.counters.maxAnnotationCards,
     );
-    expect(metrics).toMatchObject({ counters: { maxAnnotationCards: 48 } });
+    expect(maximum).toBeGreaterThan(0);
+    expect(maximum).toBeLessThan(48);
   });
 
   it('starts in Default, Single + Continuous and composes all four layout combinations', async () => {

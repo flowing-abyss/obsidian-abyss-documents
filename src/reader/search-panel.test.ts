@@ -31,6 +31,72 @@ function enterQuery(panel: SearchPanel, query: string): void {
 }
 
 describe('SearchPanel', () => {
+  it('updates a focused, unpaged hit without replacing its button when an adapter refreshes its objects', () => {
+    const host = document.body.createDiv();
+    const panel = new SearchPanel(host, callbacks(), false);
+    try {
+      enterQuery(panel, 'many');
+      panel.setResults(results('many', 5, false));
+      const focused = host.querySelector<HTMLButtonElement>('[data-search-result="hit-1"]');
+      focused?.focus();
+      panel.setResults({
+        query: 'many',
+        complete: true,
+        hits: [
+          { ...hit(0), previewMatches: [] },
+          {
+            ...hit(1),
+            preview: 'Changed',
+            previewMatches: [
+              { start: 1, end: 3 },
+              { start: 1, end: 5 },
+            ],
+          },
+        ],
+      });
+      expect(document.activeElement).toBe(focused);
+      expect(focused?.getAttribute('aria-label')).toBe('Changed');
+      expect(focused?.querySelector('mark')?.textContent).toBe('hang');
+      expect(host.querySelector('[data-search-result="hit-0"]')?.textContent).toBe('Preview 0');
+    } finally {
+      panel.destroy();
+      host.remove();
+    }
+  });
+
+  it('keeps the last hit reachable at the bottom of an unusually tall pane', () => {
+    const host = document.body.createDiv();
+    const panel = new SearchPanel(host, callbacks());
+    try {
+      const list = host.querySelector<HTMLElement>('.abyss-reader-search-results');
+      if (list === null) throw new Error('Missing results list');
+      Object.defineProperties(list, {
+        clientHeight: { value: 4800 },
+        scrollHeight: { value: 80000 },
+      });
+      list.scrollTo = (options?: ScrollToOptions | number) => {
+        if (typeof options === 'number') throw new Error('Expected scroll options');
+        list.scrollTop = Math.min(options?.top ?? 0, list.scrollHeight - list.clientHeight);
+        list.dispatchEvent(new Event('scroll'));
+      };
+      enterQuery(panel, 'many');
+      panel.setResults(results('many', 1000, true));
+      const first = list.querySelector<HTMLButtonElement>('[data-search-result="hit-0"]');
+      first?.focus();
+      first?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+      expect(document.activeElement?.getAttribute('data-search-result')).toBe('hit-999');
+      expect(list.contains(first)).toBe(true);
+      expect(list.querySelectorAll('[data-search-result]').length).toBeLessThanOrEqual(48);
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+      );
+      expect(document.activeElement).toBe(first);
+    } finally {
+      panel.destroy();
+      host.remove();
+    }
+  });
+
   it('uses the shared always-visible sidebar search strip', () => {
     const panel = new SearchPanel(createDiv(), callbacks());
     const searchbar = panel.root.querySelector<HTMLElement>('.abyss-reader-panel-searchbar');
@@ -208,49 +274,62 @@ describe('SearchPanel', () => {
     expect(panel.root.querySelector('mark[data-search-match]')?.textContent).toBe('x'.repeat(119));
   });
 
-  it('accepts ordered partial results, rejects stale updates, and limits long result DOM', () => {
+  it('mounts a scrollable window over the full search, ignores stale updates and releases old rows', () => {
     const handlers = callbacks();
     const panel = new SearchPanel(createDiv(), handlers);
-    expect(panel.input.hasAttribute('data-document-search')).toBe(true);
+    const list = panel.root.querySelector<HTMLElement>('.abyss-reader-search-results');
+    if (list === null) throw new Error('Missing results list');
+    Object.defineProperty(list, 'clientHeight', { value: 448 });
     enterQuery(panel, 'needle');
+    panel.setResults(results('needle', 10_000, false));
+    panel.setResults(results('stale', 1, true));
 
-    panel.setResults(results('needle', 75, false));
-
-    expect(panel.root.querySelector('[data-search-count]')?.textContent).toBe('75+ results');
-    expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(50);
-    expect(
-      Array.from(panel.root.querySelectorAll('[data-search-result]')).map(
-        (element) => element.textContent,
-      ),
-    ).toEqual(
-      Array.from({ length: 50 }, (_, index) => `Page ${Math.floor(index / 3) + 1}Preview ${index}`),
-    );
-
-    panel.setResults(results('older query', 1, true));
-    expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(50);
-    panel.root.querySelector<HTMLButtonElement>('[data-action="show-next-results"]')?.click();
-    expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(25);
-    panel.root.querySelector<HTMLButtonElement>('[data-action="show-previous-results"]')?.click();
-    expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(50);
+    expect(panel.root.querySelector('[data-search-count]')?.textContent).toBe('10000+ results');
+    const first = list.querySelector('[data-search-result="hit-0"]');
+    expect(first?.textContent).toBe('Page 1Preview 0');
+    expect(list.querySelectorAll('[data-search-result]').length).toBeLessThan(16);
+    list.scrollTop = 5000 * 80;
+    list.dispatchEvent(new Event('scroll'));
+    expect(list.contains(first)).toBe(false);
+    const current = list.querySelector('[data-search-result="hit-5000"]');
+    expect(current?.parentElement?.getAttribute('aria-posinset')).toBe('5001');
+    expect(current?.parentElement?.getAttribute('aria-setsize')).toBe('10000');
+    expect(list.querySelectorAll('[data-search-result]').length).toBeLessThanOrEqual(16);
+    expect(handlers.onNavigate).not.toHaveBeenCalled();
+    panel.destroy();
+    list.scrollTop = 0;
+    list.dispatchEvent(new Event('scroll'));
+    expect(list.contains(current)).toBe(true);
   });
 
-  it('preserves the visible group and focused result as more matches arrive', () => {
+  it('preserves a focused result and scroll position as more matches arrive', () => {
     const host = document.body.createDiv();
+    const panel = new SearchPanel(host, callbacks());
     try {
-      const panel = new SearchPanel(host, callbacks());
+      const list = host.querySelector<HTMLElement>('.abyss-reader-search-results');
+      if (list === null) throw new Error('Missing results list');
+      Object.defineProperty(list, 'clientHeight', { value: 448 });
       enterQuery(panel, 'many');
       const partial = results('many', 75, false);
       panel.setResults(partial);
-      panel.root.querySelector<HTMLButtonElement>('[data-action="show-next-results"]')?.click();
+      list.scrollTop = 51 * 80;
+      list.dispatchEvent(new Event('scroll'));
       const focused = panel.root.querySelector<HTMLButtonElement>('[data-search-result="hit-51"]');
-      if (focused === null) throw new Error('Second group missing');
+      if (focused === null) throw new Error('Distant result missing');
       focused.focus();
       panel.setResults({ ...partial, hits: [...partial.hits, hit(75)], complete: true });
-      expect(panel.root.querySelector('[data-search-result="hit-75"]')).not.toBeNull();
+      expect(list.scrollTop).toBe(51 * 80);
       expect(focused.isConnected).toBe(true);
       expect(document.activeElement).toBe(focused);
       expect(panel.root.querySelector('[data-search-count]')?.textContent).toBe('76 results');
+      list.scrollTop = 0;
+      list.dispatchEvent(new Event('scroll'));
+      expect(document.activeElement).toBe(focused);
+      expect(list.querySelector('[data-search-result="hit-0"]')).not.toBeNull();
+      enterQuery(panel, 'different');
+      expect(list.contains(focused)).toBe(false);
     } finally {
+      panel.destroy();
       host.remove();
     }
   });
@@ -365,22 +444,28 @@ describe('SearchPanel', () => {
     expect(panel.root.querySelector('[data-search-count]')?.textContent).toBe('0 results');
   });
 
-  it('keeps a fixed result-row window while paging and navigating 500 hits', () => {
+  it('wraps between distant hits while keeping input focus and the mounted list small', () => {
+    const host = document.body.createDiv();
     const handlers = callbacks();
-    const panel = new SearchPanel(createDiv(), handlers);
+    const panel = new SearchPanel(host, handlers);
     enterQuery(panel, 'many');
     panel.setResults(results('many', 500, true));
-    for (let page = 0; page < 8; page += 1) {
-      panel.root.querySelector<HTMLButtonElement>('[data-action="show-next-results"]')?.click();
-      expect(panel.root.querySelectorAll('[data-search-result]').length).toBeLessThanOrEqual(50);
+    panel.input.focus();
+    for (const shiftKey of [true, false]) {
+      panel.input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', shiftKey, bubbles: true }),
+      );
+      expect(document.activeElement).toBe(panel.input);
+      expect(panel.root.querySelectorAll('[data-search-result]').length).toBeLessThan(16);
+      expect(
+        panel.root
+          .querySelector('[data-search-result][aria-current]')
+          ?.getAttribute('data-search-result'),
+      ).toBe(shiftKey ? 'hit-499' : 'hit-0');
     }
-    const next = panel.root.querySelector<HTMLButtonElement>('[data-action="next-result"]');
-    for (let index = 0; index < 120; index += 1) {
-      next?.click();
-      expect(panel.root.querySelectorAll('[data-search-result]').length).toBeLessThanOrEqual(50);
-    }
-
-    expect(panel.root.querySelectorAll('[data-search-result]')).toHaveLength(50);
+    expect(handlers.onNavigate).toHaveBeenLastCalledWith(hit(0), 0, 'next');
+    panel.destroy();
+    host.remove();
   });
 });
 
@@ -426,12 +511,20 @@ it('queries once after the IME commits and retains focus across search result pa
     panel.input.dispatchEvent(new InputEvent('input'));
     expect(handlers.onQuery).toHaveBeenCalledTimes(1);
     panel.setResults(results('日本', 51, true));
-    const next = host.querySelector<HTMLButtonElement>('[data-action="show-next-results"]');
-    next?.focus();
-    next?.click();
-    expect(document.activeElement?.getAttribute('data-search-result')).toBe('hit-50');
-    host.querySelector<HTMLButtonElement>('[data-action="show-previous-results"]')?.click();
-    expect(document.activeElement?.getAttribute('data-search-result')).toBe('hit-49');
+    host.querySelector<HTMLButtonElement>('[data-search-result]')?.focus();
+    for (const [key, expected] of [
+      ['PageDown', 'hit-50'],
+      ['ArrowUp', 'hit-49'],
+      ['End', 'hit-50'],
+      ['PageUp', 'hit-0'],
+      ['ArrowDown', 'hit-1'],
+      ['Home', 'hit-0'],
+    ] as const) {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+      );
+      expect(document.activeElement?.getAttribute('data-search-result')).toBe(expected);
+    }
     expect(handlers.onNavigate).not.toHaveBeenCalled();
   } finally {
     host.remove();
