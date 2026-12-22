@@ -456,6 +456,30 @@ describe('PDF reader foundation on Android', () => {
     });
     expect(footer).toMatchObject({ labelAbsent: true, onlyColors: true });
     expect(footer.height).toBeLessThanOrEqual(44);
+    await browser.execute(() => {
+      const host = document.querySelector<HTMLElement>('.abyss-annotations-scroll-host');
+      if (host === null) throw new Error('Missing annotation scroll host.');
+      host.scrollTop = host.scrollHeight;
+    });
+    await browser.waitUntil(
+      async () =>
+        browser.execute(async () => {
+          await new Promise<number>((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+          const host = document.querySelector('.abyss-annotations-scroll-host');
+          const last = host?.querySelector('[aria-posinset="10000"]');
+          return (
+            host != null &&
+            last != null &&
+            last.getBoundingClientRect().bottom <= host.getBoundingClientRect().bottom + 1
+          );
+        }),
+      {
+        timeout: 5000,
+        timeoutMsg: 'Last annotation did not stay visible after measuring the final rows.',
+      },
+    );
     const maximumCards = (await runtimeMetrics()).counters.maxAnnotationCards;
     expect(maximumCards).toBeGreaterThan(0);
     expect(maximumCards).toBeLessThanOrEqual(32);

@@ -163,7 +163,13 @@ export class VirtualList extends Component {
       this.frame = null;
       const before = this.virtual.items();
       this.update(() => {
+        const size = this.virtual.size();
+        const atEnd =
+          this.host.scrollTop > 0 && this.host.scrollTop + this.host.clientHeight >= size - 1;
         this.measure();
+        // A jump to the bottom can reveal rows taller than their estimates.
+        if (atEnd && this.virtual.size() > size)
+          this.virtual.scrollToIndex(this.options.count() - 1, { align: 'end' });
       });
       if (before !== this.virtual.items()) this.options.onChange();
     });

@@ -1072,6 +1072,45 @@ describe('AnnotationsPanel', () => {
     root.remove();
   });
 
+  it('keeps the last card visible when its window measures taller than estimated', () => {
+    const root = document.body.createDiv();
+    const frames: FrameRequestCallback[] = [];
+    vi.spyOn(ownerWindow(root), 'requestAnimationFrame').mockImplementation((callback) =>
+      frames.push(callback),
+    );
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return DOMRect.fromRect({
+        height: this.classList.contains('abyss-annotation-card-row') ? 240 : 0,
+      });
+    });
+    const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
+    const host = annotationScrollHost(root);
+    Object.defineProperties(host, {
+      clientHeight: { value: 448 },
+      scrollHeight: {
+        get: () =>
+          1000 * 112 + host.querySelectorAll('.abyss-annotation-card-row').length * (240 - 112),
+      },
+    });
+    host.scrollTo = (options?: ScrollToOptions | number) => {
+      if (typeof options !== 'number') host.scrollTop = options?.top ?? 0;
+    };
+    try {
+      panel.setAnnotations(Array.from({ length: 1000 }, (_, i) => annotation(i)));
+      host.scrollTop = 1000 * 112 - 448;
+      host.dispatchEvent(new Event('scroll'));
+      expect(panel.visibleIds()).toContain('annotation-999');
+      frames.shift()?.(0);
+      expect(panel.visibleIds()).toContain('annotation-999');
+      expect(host.scrollTop).toBeGreaterThan(1000 * 112 - 448);
+    } finally {
+      panel.destroy();
+      root.remove();
+    }
+  });
+
   it('maps mixed-height rows through measured prefix offsets without losing scroll anchoring', () => {
     const host = createDiv();
     host.doc.body.append(host);
