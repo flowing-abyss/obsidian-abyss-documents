@@ -160,16 +160,21 @@ export class SearchPanel {
     if (results.query !== this.results.query) return;
     const selectedId = this.results.hits[this.selectedIndex]?.id;
     this.results = results;
-    this.selectedIndex = this.nextSelectedIndex(results, selectedId);
+    this.selectedIndex = this.hitIndex(selectedId, this.selectedIndex);
     if (this.selectedIndex < 0 && results.hits.length > 0) this.selectedIndex = 0;
     this.virtual.refresh();
     this.render();
   }
 
-  private nextSelectedIndex(results: SearchResultSet, selectedId: string | undefined): number {
-    if (selectedId === undefined) return results.hits.length > 0 ? 0 : -1;
-    if (results.hits[this.selectedIndex]?.id === selectedId) return this.selectedIndex;
-    return results.hits.findIndex((hit) => hit.id === selectedId);
+  private hitIndex(id: string | undefined, previous: number): number {
+    if (id === undefined) return -1;
+    if (this.results.hits[previous]?.id === id) return previous;
+    return this.results.hits.findIndex((hit) => hit.id === id);
+  }
+
+  refreshViewport(): void {
+    this.virtual.refresh();
+    this.renderRows();
   }
 
   focus(): void {
@@ -306,7 +311,8 @@ export class SearchPanel {
     const active = this.root.doc.activeElement;
     if (!this.list.contains(active)) return -1;
     const row = active?.closest<HTMLElement>('[data-result-index]');
-    return Number(row?.dataset['resultIndex'] ?? -1);
+    const id = active?.getAttribute('data-search-result');
+    return this.hitIndex(id ?? undefined, Number(row?.dataset['resultIndex'] ?? -1));
   }
 
   private moveFocus(event: KeyboardEvent): void {

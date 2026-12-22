@@ -11,6 +11,7 @@ import {
 import type { AnnotationProjectionRow } from './annotation-projection.js';
 import { AnnotationsPanel, type AnnotationPanelActivation } from './annotations-panel.js';
 import { ownerWindow } from './owner-dom.js';
+import { ReaderSidebar } from './sidebar.js';
 
 function annotation(
   index: number,
@@ -983,6 +984,42 @@ describe('AnnotationsPanel', () => {
     expect(scrollHost.contains(root.querySelector('[data-section="tags"]'))).toBe(false);
   });
 
+  it('restores a page requested while the tab could not scroll, then respects manual scroll', () => {
+    const sidebar = new ReaderSidebar(createDiv(), {
+      onAnnotationNavigate: vi.fn(),
+      onClose: vi.fn(),
+      onOutlineNavigate: vi.fn(),
+      onSearchNavigate: vi.fn(),
+      onSearchQuery: vi.fn(),
+      onTabChange: vi.fn(),
+    });
+    const panel = sidebar.annotationsPanel;
+    if (panel === undefined) throw new Error('Missing panel');
+    const host = annotationScrollHost(panel.root);
+    let top = 0;
+    Object.defineProperties(host, {
+      clientHeight: { get: () => (panel.root.hasAttribute('hidden') ? 0 : 896) },
+      scrollTop: {
+        get: () => top,
+        set: (value: number) => {
+          if (!panel.root.hasAttribute('hidden')) top = value;
+        },
+      },
+    });
+    sidebar.open('outline');
+    panel.setAnnotations(Array.from({ length: 1000 }, (_, i) => annotation(i)));
+    panel.setCurrentPage(650);
+    sidebar.open('annotations');
+    expect(panel.visibleIds()).toContain('annotation-650');
+    expect(panel.visibleIds().length).toBeGreaterThan(8);
+    host.scrollTop = 100 * 112;
+    host.dispatchEvent(new Event('scroll'));
+    sidebar.open('outline');
+    sidebar.open('annotations');
+    expect(panel.visibleIds()).toContain('annotation-100');
+    sidebar.destroy();
+  });
+
   it('sizes the window for a short viewport and pins the same live editor across distant scrolls', () => {
     const root = document.body.createDiv();
     const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
@@ -996,16 +1033,20 @@ describe('AnnotationsPanel', () => {
     }));
     panel.setProjectedAnnotations(rows);
     expect(root.querySelectorAll('.abyss-annotation-card').length).toBeLessThanOrEqual(12);
-    panel.setInlineEditor('row-1');
-    const row = root.querySelector<HTMLElement>('article[data-annotation-row-id="row-1"]');
+    host.scrollTop = 200 * 112;
+    host.dispatchEvent(new Event('scroll'));
+    panel.setInlineEditor('row-200');
+    const row = root.querySelector<HTMLElement>('article[data-annotation-row-id="row-200"]');
     if (row === null) throw new Error('Missing editing row');
     const editor = row.createEl('textarea');
     editor.focus();
-    host.scrollTop = 7500 * 112;
-    host.dispatchEvent(new Event('scroll'));
-    expect(document.activeElement).toBe(editor);
-    expect(panel.visibleIds()).toContain('annotation-7500');
-    expect(root.querySelectorAll('.abyss-annotation-card').length).toBeLessThanOrEqual(14);
+    for (const target of [105, 305, 105, 7500]) {
+      host.scrollTop = target * 112;
+      host.dispatchEvent(new Event('scroll'));
+      expect(document.activeElement).toBe(editor);
+      expect(panel.visibleIds()).toContain(`annotation-${target}`);
+      expect(root.querySelectorAll('.abyss-annotation-card').length).toBeLessThanOrEqual(14);
+    }
     panel.setInlineEditor();
     expect(editor.isConnected).toBe(false);
     panel.destroy();

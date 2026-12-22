@@ -64,7 +64,7 @@ describe('SearchPanel', () => {
     }
   });
 
-  it('keeps the last hit reachable at the bottom of an unusually tall pane', () => {
+  it('keeps keyboard navigation working across every visible row of an unusually tall pane', () => {
     const host = document.body.createDiv();
     const panel = new SearchPanel(host, callbacks());
     try {
@@ -83,14 +83,46 @@ describe('SearchPanel', () => {
       panel.setResults(results('many', 1000, true));
       const first = list.querySelector<HTMLButtonElement>('[data-search-result="hit-0"]');
       first?.focus();
-      first?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
-      expect(document.activeElement?.getAttribute('data-search-result')).toBe('hit-999');
-      expect(list.contains(first)).toBe(true);
-      expect(list.querySelectorAll('[data-search-result]').length).toBeLessThanOrEqual(48);
-      document.activeElement?.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
-      );
-      expect(document.activeElement).toBe(first);
+      for (const [key, index] of [
+        ['PageDown', 50],
+        ['ArrowDown', 51],
+        ['End', 999],
+        ['PageUp', 949],
+        ['Home', 0],
+      ] as const) {
+        document.activeElement?.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }));
+        expect(document.activeElement?.getAttribute('data-search-result')).toBe(`hit-${index}`);
+        // 60 visible rows, at most four on either side and one pinned row.
+        expect(list.querySelectorAll('[data-search-result]').length).toBeLessThanOrEqual(69);
+      }
+    } finally {
+      panel.destroy();
+      host.remove();
+    }
+  });
+
+  it('keeps the focused button as hits are reordered and inserted above a distant window', () => {
+    const host = document.body.createDiv();
+    const panel = new SearchPanel(host, callbacks());
+    try {
+      const list = host.querySelector<HTMLElement>('.abyss-reader-search-results');
+      if (list === null) throw new Error('Missing results list');
+      Object.defineProperty(list, 'clientHeight', { value: 448 });
+      enterQuery(panel, 'many');
+      const partial = results('many', 1000, false);
+      panel.setResults(partial);
+      const button = list.querySelector<HTMLButtonElement>('[data-search-result="hit-1"]');
+      if (button === null) throw new Error('Missing result');
+      button.focus();
+      const reordered = [hit(1), hit(0), ...partial.hits.slice(2)];
+      panel.setResults({ ...partial, hits: reordered });
+      expect(document.activeElement).toBe(button);
+      list.scrollTop = 600 * 80;
+      list.dispatchEvent(new Event('scroll'));
+      panel.setResults({ ...partial, hits: [hit(1000), ...reordered] });
+      expect(document.activeElement).toBe(button);
+      expect(button.parentElement?.getAttribute('aria-posinset')).toBe('2');
+      expect(list.scrollTop).toBe(600 * 80);
     } finally {
       panel.destroy();
       host.remove();

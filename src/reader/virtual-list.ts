@@ -10,7 +10,6 @@ interface VirtualListOptions {
   onChange(): void;
 }
 
-const MAX_ROWS = 48;
 const OVERSCAN = 4;
 
 export function virtualRow<T>(rows: readonly T[], index: number): T {
@@ -99,14 +98,7 @@ export class VirtualList extends Component {
   }
 
   items(): readonly VirtualItem[] {
-    const items = this.virtual.items();
-    if (items.length <= MAX_ROWS) return items;
-    const pinned = this.options.pinned();
-    const keep = items.find((item) => item.index === pinned);
-    const atEnd = this.host.scrollTop + this.host.clientHeight >= this.virtual.size() - 1;
-    const rows = atEnd ? items.slice(-MAX_ROWS) : items.slice(0, MAX_ROWS);
-    if (keep !== undefined && !rows.includes(keep)) rows[atEnd ? 0 : MAX_ROWS - 1] = keep;
-    return rows;
+    return this.virtual.items();
   }
 
   render(items: readonly VirtualItem[], row: (index: number) => HTMLElement): void {
@@ -149,8 +141,10 @@ export class VirtualList extends Component {
       if (!retained.has(child)) child.remove();
     }
     let cursor = this.list.firstElementChild;
+    const active = this.list.doc.activeElement;
     for (const node of desired) {
-      if (cursor === node) cursor = cursor.nextElementSibling;
+      // Moving a focused subtree with insertBefore blurs its editor. Move its siblings instead.
+      if (cursor === node || node.contains(active)) cursor = node.nextElementSibling;
       else this.list.insertBefore(node, cursor);
     }
   }

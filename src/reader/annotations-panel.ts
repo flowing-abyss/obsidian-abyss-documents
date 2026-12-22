@@ -120,6 +120,7 @@ export class AnnotationsPanel {
   private filtered: readonly DocumentAnnotation[] = [];
   private filter: AnnotationPanelFilter = { query: '', colors: new Set() };
   private currentPage = 0;
+  private pendingPage: number | null = null;
   private state: AnnotationPanelState = 'loading';
   private loadingVisible = false;
   private loadingTimer: number | null = null;
@@ -370,8 +371,19 @@ export class AnnotationsPanel {
     return this.virtual.items().map(({ index }) => annotationId(virtualRow(this.filtered, index)));
   }
 
+  refreshViewport(): void {
+    this.virtual.refresh();
+    this.render();
+    if (this.pendingPage !== null) this.setCurrentPage(this.pendingPage);
+  }
+
   setCurrentPage(pageIndex: number): void {
     const nextPage = Math.max(0, Math.floor(pageIndex));
+    if (this.root.closest('[hidden]') !== null) {
+      this.pendingPage = nextPage;
+      return;
+    }
+    this.pendingPage = null;
     if (this.currentPage === nextPage) return;
     this.currentPage = nextPage;
     const selected = this.filtered.findIndex(

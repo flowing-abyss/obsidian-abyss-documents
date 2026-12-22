@@ -240,6 +240,9 @@ export class ReaderSidebar {
       const panel = this.panel(id);
       if (panel !== undefined) panel.hidden = !active;
     }
+    if (!this.isOpen) return;
+    if (tab === 'annotations') this.annotationsPanel?.refreshViewport();
+    if (tab === 'search') this.searchPanel?.refreshViewport();
   }
 
   private panel(tab: ReaderSidebarTab): HTMLElement | undefined {
