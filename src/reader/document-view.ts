@@ -37,6 +37,7 @@ export interface ReaderViewController {
 }
 
 export interface AbyssDocumentViewServices {
+  prepare?: () => Promise<void>;
   createController: () => ReaderViewController;
 }
 
@@ -53,7 +54,10 @@ export class AbyssDocumentView extends FileView {
     subpath: string;
   } | null = null;
 
-  constructor(leaf: WorkspaceLeaf, services: AbyssDocumentViewServices) {
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly services: AbyssDocumentViewServices,
+  ) {
     super(leaf);
     this.controller = services.createController();
     this.watchFileChanges();
@@ -204,6 +208,8 @@ export class AbyssDocumentView extends FileView {
     if (generation !== this.loadGeneration) return;
     this.clearOpenFailure();
     try {
+      await this.services.prepare?.();
+      if (generation !== this.loadGeneration) return;
       await this.controller.open(file, this.contentEl);
       this.lastOpenFailureNoticeKey = null;
     } catch (cause) {

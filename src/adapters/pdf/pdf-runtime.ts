@@ -69,7 +69,7 @@ export interface PdfRuntime {
 }
 
 interface RuntimeDependencies {
-  gunzipSync: (data: Uint8Array) => Uint8Array;
+  gunzipSync: (data: Uint8Array) => Uint8Array<ArrayBuffer>;
   workerPayload: { default: string };
   pdfjsLib: {
     GlobalWorkerOptions: { workerSrc: string };
@@ -139,15 +139,12 @@ export class PdfRuntimeLoader {
     markReaderPerformance('pdf-imports-start');
     const { gunzipSync, workerPayload, pdfjsLib, pdfjsViewer } = await this.importDependencies();
     markReaderPerformance('pdf-imports-end');
-    const compressed = Uint8Array.from(atob(workerPayload.default), (character) =>
-      character.charCodeAt(0),
-    );
+    const compressed = decodeWorker(workerPayload.default);
     incrementReaderCounter('gzipDecodes');
     markReaderPerformance('gzip-decode-start');
     const workerSource = gunzipSync(compressed);
     markReaderPerformance('gzip-decode-end');
-    const workerBytes = workerSource.slice().buffer;
-    const workerUrl = URL.createObjectURL(new Blob([workerBytes], { type: 'text/javascript' }));
+    const workerUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
     incrementReaderCounter('blobsCreated');
     markReaderPerformance('blob-created');
 
@@ -179,4 +176,11 @@ export class PdfRuntimeLoader {
       setReaderCounter('workerUrlsActive', 0);
     }
   }
+}
+
+function decodeWorker(payload: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(payload);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }

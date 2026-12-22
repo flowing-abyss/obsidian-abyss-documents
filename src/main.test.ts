@@ -12,7 +12,6 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
-import { PdfWriteBoundary } from './adapters/pdf/pdf-write-boundary.js';
 import { AnnotationCache } from './annotation-cache.js';
 import type { DocumentAnnotation } from './document-core/annotations.js';
 import type { DocumentSession, DocumentViewport } from './document-core/document.js';
@@ -26,6 +25,7 @@ import {
   type ReaderViewController,
 } from './reader/document-view.js';
 import { LinkSuggestionService } from './reader/link-suggestions.js';
+import { ReaderController } from './reader/reader-controller.js';
 import { ReaderPreferencesModal } from './reader/reader-preferences.js';
 import type { ReaderShell } from './reader/reader-shell.js';
 import { BUILTIN_PROFILES } from './reader/reading-profiles.js';
@@ -44,6 +44,23 @@ const manifest: PluginManifest = {
 function createPlugin(): AbyssDocumentsPlugin {
   const app = App.createConfigured__();
   return new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+}
+
+function readerStartup() {
+  const app = App.createConfigured__({ files: { 'Books/Guide.pdf': '' } });
+  const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+  const registerView = vi.spyOn(plugin, 'registerView');
+  const load = vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
+  const createView = () => {
+    const creator = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE)?.[1];
+    if (creator === undefined) throw new Error('Expected the document view creator.');
+    const view = creator(WorkspaceLeaf.create2__(app).asOriginalType3__());
+    if (!(view instanceof AbyssDocumentView)) throw new Error('Expected an Abyss document view.');
+    return view;
+  };
+  const open = (view: AbyssDocumentView) =>
+    view.setState({ file: pdfFile(app).path }, { history: false });
+  return { app, plugin, load, createView, open };
 }
 
 function registeredCommands(plugin: AbyssDocumentsPlugin): Map<string, Command> {
@@ -276,11 +293,21 @@ describe('AbyssDocumentsPlugin', () => {
     expect(suggest).toHaveBeenCalledWith('link', 'con', 'Books/Guide.pdf');
     expect(shell.root.querySelector('[role="listbox"]')?.textContent).toContain('Concept');
   });
-  it('invalidates the wiki suggestion index for public vault and metadata events', async () => {
+  it('defers wiki suggestion subscriptions until the first reader and registers them only once', async () => {
     const app = App.createConfigured__({ files: { 'Notes/Concept.md': '' } });
     const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+    const registerView = vi.spyOn(plugin, 'registerView');
     const invalidate = vi.spyOn(LinkSuggestionService.prototype, 'invalidate');
     await plugin.onload();
+    app.metadataCache.trigger('resolved');
+    expect(invalidate).not.toHaveBeenCalled();
+    const create = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE)?.[1];
+    if (create === undefined) throw new Error('Expected the document view creator.');
+    create(WorkspaceLeaf.create2__(app).asOriginalType3__());
+    create(WorkspaceLeaf.create2__(app).asOriginalType3__());
+    invalidate.mockClear();
+    app.metadataCache.trigger('resolved');
+    expect(invalidate).toHaveBeenCalledOnce();
     invalidate.mockClear();
     const markdown = app.vault.getAbstractFileByPath('Notes/Concept.md');
     if (markdown === null) throw new Error('Expected Markdown fixture.');
@@ -330,7 +357,6 @@ describe('AbyssDocumentsPlugin', () => {
     await plugin.onload();
 
     expect(plugin.data).toEqual(DEFAULT_DATA);
-    expect(plugin).toHaveProperty('runtimeLoader', expect.any(PdfRuntimeLoader));
     expect(loadRuntime).not.toHaveBeenCalled();
     expect(createObjectURL).not.toHaveBeenCalled();
     expect(createWorker).not.toHaveBeenCalled();
@@ -992,16 +1018,66 @@ describe('AbyssDocumentsPlugin', () => {
     }
   });
 
-  it('creates one plugin-wide verified PDF save coordinator without loading PDF.js', async () => {
-    const app = App.createConfigured__();
-    const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+  it('shares one save coordinator across reader views without loading PDF.js', async () => {
+    const { plugin, createView } = readerStartup();
     const loadRuntime = vi.spyOn(PdfRuntimeLoader.prototype, 'load');
 
     await plugin.onload();
 
-    expect(plugin).toHaveProperty('saveBoundary', expect.any(PdfWriteBoundary));
-    expect(plugin).toHaveProperty('saveCoordinator', expect.any(DocumentSaveCoordinator));
+    const coordinator = (view: AbyssDocumentView) =>
+      (view as unknown as { controller: { saveCoordinator: DocumentSaveCoordinator } }).controller
+        .saveCoordinator;
+    const first = coordinator(createView());
+    expect(first).toBeInstanceOf(DocumentSaveCoordinator);
+    expect(coordinator(createView())).toBe(first);
     expect(loadRuntime).not.toHaveBeenCalled();
+  });
+
+  it('defers settings I/O, shares the first read and ignores a view closed while waiting', async () => {
+    const { app, plugin, load, createView, open } = readerStartup();
+    const mount = vi.spyOn(ReaderController.prototype, 'open').mockResolvedValue();
+    await plugin.onload();
+    const first = createView();
+    const second = createView();
+    expect(load).not.toHaveBeenCalled();
+    let finish: ((data: PluginData) => void) | undefined;
+    load.mockReturnValue(
+      new Promise<PluginData>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const pending = [open(first), open(second)];
+    await vi.waitFor(() => {
+      expect(load).toHaveBeenCalledOnce();
+    });
+    expect(mount).not.toHaveBeenCalled();
+    await first.onUnloadFile(pdfFile(app));
+    finish?.({ ...DEFAULT_DATA, profileByFingerprint: { one: 'dark' } });
+    await Promise.all(pending);
+    expect(mount).toHaveBeenCalledExactlyOnceWith(expect.anything(), second.contentEl);
+    expect(plugin.data.profileByFingerprint).toEqual({ one: 'dark' });
+    await open(createView());
+    expect(load).toHaveBeenCalledOnce();
+  });
+
+  it('retries failed settings reads at the reader boundary without writing defaults', async () => {
+    const { plugin, load, createView, open } = readerStartup();
+    const mount = vi.spyOn(ReaderController.prototype, 'open').mockResolvedValue();
+    const save = vi.spyOn(plugin, 'saveData');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await plugin.onload();
+    load.mockRejectedValueOnce(new Error('Read failed'));
+    const view = createView();
+    await open(view);
+    expect(mount).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledOnce();
+    expect(view.contentEl.textContent).toContain('Could not read the reader settings.');
+    view.contentEl.querySelector<HTMLButtonElement>('[data-action="retry"]')?.click();
+    await vi.waitFor(() => {
+      expect(mount).toHaveBeenCalledOnce();
+    });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(save).not.toHaveBeenCalled();
   });
 
   it('wires conflict and destructive recovery confirmations through native modals', async () => {
@@ -1043,13 +1119,13 @@ describe('AbyssDocumentsPlugin', () => {
   });
 
   it('loads absent data silently with reader defaults', async () => {
-    const plugin = createPlugin();
-    vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
+    const { plugin, createView, open } = readerStartup();
+    vi.spyOn(ReaderController.prototype, 'open').mockResolvedValue();
     const notice = vi.spyOn(Notice.prototype, 'constructor__');
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     await plugin.onload();
-
+    await open(createView());
     expect(plugin.data).toBe(DEFAULT_DATA);
     expect(notice).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
@@ -1169,14 +1245,16 @@ describe('AbyssDocumentsPlugin', () => {
   });
 
   it('does not import global preferences or previous view data', async () => {
-    const plugin = createPlugin();
-    vi.spyOn(plugin, 'loadData').mockResolvedValue({
+    const { plugin, createView, load, open } = readerStartup();
+    vi.spyOn(ReaderController.prototype, 'open').mockResolvedValue();
+    load.mockResolvedValue({
       schemaVersion: 2,
       settings: { reading: { defaultProfile: 'dark' } },
       view: { profileByFingerprint: { test: 'dark' } },
     });
     const save = vi.spyOn(plugin, 'saveData');
     await plugin.onload();
+    await open(createView());
     expect(plugin.data).toEqual(DEFAULT_DATA);
     expect(save).not.toHaveBeenCalled();
   });

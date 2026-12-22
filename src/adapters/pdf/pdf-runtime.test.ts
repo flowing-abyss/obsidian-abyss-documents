@@ -151,6 +151,39 @@ describe('PdfRuntimeLoader', () => {
     expect(activeUrls).toHaveLength(0);
   });
 
+  it('decodes all byte values and passes the exact worker view to Blob without copying it', async () => {
+    stubWorkerUrls();
+    const bytes = Uint8Array.from({ length: 256 }, (_, i) => i);
+    const source = WORKER_BYTES.subarray(1, 5);
+    const decompress = vi.fn((_input: Uint8Array) => source);
+    const received = vi.fn();
+    vi.stubGlobal(
+      'Blob',
+      class extends Blob {
+        constructor(parts: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options);
+          received(parts[0]);
+        }
+      },
+    );
+    const loader = new PdfRuntimeLoader(
+      async () => ({
+        ...runtimeDependencies(),
+        gunzipSync: decompress,
+        workerPayload: { default: btoa(String.fromCharCode(...bytes)) },
+      }),
+      () => '130.0.6723.91',
+      () => undefined,
+    );
+    try {
+      await loader.load();
+      expect(decompress).toHaveBeenCalledExactlyOnceWith(bytes);
+      expect(received.mock.calls[0]?.[0]).toBe(source);
+    } finally {
+      loader.dispose();
+    }
+  });
+
   it('keeps Chromium 130 WebViews loadable without Electron metadata', async () => {
     const { activeUrls } = stubWorkerUrls();
     const importRuntime = vi.fn(async () => runtimeDependencies());

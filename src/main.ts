@@ -14,7 +14,7 @@ import { AnnotationCache } from './annotation-cache.js';
 import { AnnotationExportFlow } from './annotation-export.js';
 import { DocumentAdapterRegistry } from './document-core/document-adapter.js';
 import { DocumentSaveCoordinator } from './document-core/save-coordinator.js';
-import { PluginDataStore, type PluginData } from './plugin-data.js';
+import { DEFAULT_DATA, PluginDataStore, type PluginData } from './plugin-data.js';
 import {
   beginPluginActivation,
   endPluginActivation,
@@ -25,6 +25,7 @@ import {
   AbyssDocumentView,
   ANNOTATION_LINK_RESOLVED_EVENT,
   DOCUMENT_VIEW_TYPE,
+  type AbyssDocumentViewServices,
 } from './reader/document-view.js';
 import { LinkSuggestionService } from './reader/link-suggestions.js';
 import { ownerWindow, type ReaderOwnerWindow } from './reader/owner-dom.js';
@@ -290,44 +291,53 @@ function corePdfPath(leaf: WorkspaceLeaf): string | undefined {
 }
 
 export default class AbyssDocumentsPlugin extends Plugin {
-  data!: PluginData;
-  protected readonly runtimeLoader = new PdfRuntimeLoader();
-  protected saveBoundary!: PdfWriteBoundary;
-  protected saveCoordinator!: DocumentSaveCoordinator;
-  protected linkSuggestions!: LinkSuggestionService;
+  private store: PluginDataStore | null = null;
 
-  override async onload(): Promise<void> {
+  get data(): PluginData {
+    return this.store?.snapshot ?? DEFAULT_DATA;
+  }
+
+  override onload(): Promise<void> | void {
     beginPluginActivation(this.manifest.version);
     try {
-      await this.loadPlugin();
+      // Cache entries can become stale even before the first reader opens.
+      const cache = new AnnotationCache(this.app.vault.adapter, this.app.vault.configDir);
+      this.registerAnnotationCacheInvalidation(cache);
+      let services: AbyssDocumentViewServices | undefined;
+      this.registerView(DOCUMENT_VIEW_TYPE, (leaf) => {
+        services ??= this.createReaderServices(cache);
+        return new AbyssDocumentView(leaf, services);
+      });
+      // Obsidian owns the PDF extension. Hand off only settled core PDF leaves.
+      new CorePdfLeafHandoff(this).register();
+      this.registerReaderCommands();
     } finally {
       endPluginActivation();
     }
   }
 
-  private async loadPlugin(): Promise<void> {
+  private createReaderServices(annotationCache: AnnotationCache): AbyssDocumentViewServices {
     this.register(installPdfEditorDocumentMetrics(this.app.workspace.containerEl.ownerDocument));
     const store = new PluginDataStore(this);
-    this.data = await store.load();
+    this.store = store;
+    let ready: Promise<void> | undefined;
     const linkSuggestions = new LinkSuggestionService(
       this.app.vault,
       this.app.metadataCache,
       this.app.fileManager,
     );
-    this.linkSuggestions = linkSuggestions;
     this.registerLinkSuggestionInvalidation(linkSuggestions);
+    const runtimeLoader = new PdfRuntimeLoader();
     const pdfAdapter = new PdfDocumentAdapter(
       this.app.vault,
-      this.runtimeLoader,
+      runtimeLoader,
       createPdfDocumentViewport,
     );
     const registry = new DocumentAdapterRegistry([pdfAdapter]);
-    this.saveBoundary = new PdfWriteBoundary(this.app.vault);
-    this.saveCoordinator = new DocumentSaveCoordinator(this.saveBoundary, (bytes, signal) =>
+    const saveBoundary = new PdfWriteBoundary(this.app.vault);
+    const saveCoordinator = new DocumentSaveCoordinator(saveBoundary, (bytes, signal) =>
       pdfAdapter.verifySavedBytes(bytes, signal),
     );
-    const annotationCache = new AnnotationCache(this.app.vault.adapter, this.app.vault.configDir);
-    this.registerAnnotationCacheInvalidation(annotationCache);
     const annotationTransfer = this.createAnnotationIntegration();
     const annotationExporter = new AnnotationExportFlow({
       app: this.app,
@@ -338,7 +348,22 @@ export default class AbyssDocumentsPlugin extends Plugin {
     const profileState = this.createReaderState(store);
     const editPreferences = this.preferenceEditor(store);
     const saveFailureBoundary = new SaveFailureNoticeBoundary();
-    const services = {
+    this.register(() => {
+      this.store = null;
+      runtimeLoader.dispose();
+    });
+    return {
+      prepare: () => {
+        // Share the first read between tabs. A failed read must remain retryable.
+        ready ??= store.load().then(
+          () => undefined,
+          (cause: unknown) => {
+            ready = undefined;
+            throw Object.assign(new Error('Could not read the reader settings.'), { cause });
+          },
+        );
+        return ready;
+      },
       createController: () =>
         new ReaderController(
           registry,
@@ -354,7 +379,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
             editPreferences,
             annotationTransfer,
             saveFailureBoundary,
-            saveCoordinator: this.saveCoordinator,
+            saveCoordinator,
             resolveSaveConflict: (path) => {
               const modal = new SaveConflictModal(this.app, path.split('/').pop() ?? path);
               const choice = modal.waitForChoice();
@@ -370,15 +395,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
           },
         ),
     };
-    this.registerView(DOCUMENT_VIEW_TYPE, (leaf) => new AbyssDocumentView(leaf, services));
-    // Obsidian's built-in PDF view already owns the `pdf` extension and rejects
-    // a second extension registration. The public workspace handoff below runs
-    // after core view state settles and replaces only real PDF leaves.
-    new CorePdfLeafHandoff(this).register();
-    this.registerReaderCommands();
-    this.register(() => {
-      this.runtimeLoader.dispose();
-    });
   }
 
   private registerReaderCommands(): void {
@@ -481,7 +497,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
         { ...store.snapshot, available },
         async (change) => {
           await store.update((data) => ({ ...data, ...change }));
-          this.data = store.snapshot;
           for (const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_VIEW_TYPE)) {
             if (leaf.view instanceof AbyssDocumentView) leaf.view.refreshReadingSettings();
           }
@@ -519,7 +534,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
             [fingerprint]: enabled,
           },
         }));
-        this.data = store.snapshot;
       },
       get layoutByFingerprint() {
         return store.snapshot.layoutByFingerprint;
@@ -529,14 +543,12 @@ export default class AbyssDocumentsPlugin extends Plugin {
           ...data,
           layoutByFingerprint: { ...data.layoutByFingerprint, [fingerprint]: layout },
         }));
-        this.data = store.snapshot;
       },
       updateProfileForFingerprint: async (fingerprint, profile) => {
         await store.update((data) => ({
           ...data,
           profileByFingerprint: { ...data.profileByFingerprint, [fingerprint]: profile },
         }));
-        this.data = store.snapshot;
       },
     };
   }
