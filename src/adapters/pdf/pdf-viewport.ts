@@ -335,6 +335,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private readonly annotationPaint = new PdfAnnotationPaint();
   private markup: PdfMarkup | undefined;
   private annotationEditorInstance: PdfAnnotationEditor | null = null;
+  private nativeTextPressPage: number | null = null;
   private commentBridge: PdfCommentBridge | null = null;
   private selectionObserverInstance: PdfDomSelectionObserver | null = null;
   private selectionSnapshotUnsubscribe: (() => void) | null = null;
@@ -1767,11 +1768,34 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private requestNativeTextEditFromPointer(event: MouseEvent, target: Element): boolean {
+    const pressedPage = this.nativeTextPressPage;
+    this.nativeTextPressPage = null;
     const page = this.nativeTextEntryPage(event, target);
     if (page === null) return false;
     const pageNumber = positiveInteger(Number(page.dataset['pageNumber']));
     const editor = this.annotationEditorInstance;
     if (pageNumber === null || editor === null) return false;
+    // Chromium retargets the click to the page if PDF.js replaces the pressed
+    // annotation before mouseup. Keep the edit already accepted on mousedown.
+    if (event.type === 'click' && target === page && pressedPage === pageNumber) {
+      event.stopPropagation();
+      return true;
+    }
+    const accepted = this.requestNativeTextEditAt(event, target, editor, pageNumber);
+    if (accepted && event.type === 'mousedown') this.nativeTextPressPage = pageNumber;
+    return accepted;
+  }
+
+  private requestNativeTextEditAt(
+    event: MouseEvent,
+    target: Element,
+    editor: PdfAnnotationEditor,
+    pageNumber: number,
+  ): boolean {
+    const staticId = target.closest<HTMLElement>('.annotationLayer .freeTextAnnotation')?.dataset[
+      'annotationId'
+    ];
+    if (staticId !== undefined) return this.requestNativeTextEditForId(event, editor, staticId);
     const nativeNode = target.closest<HTMLElement>('.annotationEditorLayer .freeTextEditor');
     if (nativeNode !== null) {
       const native = editor.resolveNativeEditor(nativeNode.id);

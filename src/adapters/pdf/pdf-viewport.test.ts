@@ -2457,6 +2457,42 @@ describe('PdfDocumentViewport', () => {
     }
   });
 
+  it('keeps a FreeText double-click when the layer changes between press and release', async () => {
+    const fixture = await mountedViewport(3);
+    const editor = fixture.viewport.annotationEditor;
+    const { eventBus, viewer } = fixture.runtime.state;
+    const page = fixture.host.querySelector<HTMLElement>('.page[data-page-number="1"]');
+    if (editor === null || eventBus === undefined || viewer === undefined || page === null)
+      throw new Error('Expected the native FreeText viewport.');
+    const layer = page.createDiv({ cls: 'annotationLayer' });
+    const annotation = layer.createDiv({ cls: 'freeTextAnnotation' });
+    annotation.dataset['annotationId'] = '30R';
+    const native = { ...nativeHighlight('30R'), editorType: 'freetext', mode: 3 };
+    const uiManager = annotationManager(native, [['pdfjs_internal_editor_0', native]]);
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
+    const request = vi.spyOn(editor, 'requestNativeTextEdit').mockResolvedValue(true);
+    const clear = vi.spyOn(editor, 'clearAnnotationSelection');
+    vi.spyOn(fixture.viewport, 'projectClientRects').mockReturnValue([]);
+    const point = { bubbles: true, button: 0, detail: 2, clientX: 20, clientY: 40 };
+    try {
+      annotation.dispatchEvent(new MouseEvent('mousedown', point));
+      layer.hidden = true;
+      const node = page
+        .createDiv({ cls: 'annotationEditorLayer' })
+        .createDiv({ cls: 'freeTextEditor selectedEditor' });
+      node.id = 'pdfjs_internal_editor_0';
+      const content = node.createDiv({ cls: 'internal' });
+      content.dispatchEvent(new MouseEvent('mouseup', point));
+      page.dispatchEvent(new MouseEvent('click', point));
+      expect(clear).not.toHaveBeenCalled();
+      expect(request).toHaveBeenCalledExactlyOnceWith('30R');
+      page.dispatchEvent(new MouseEvent('click', { ...point, clientX: 120 }));
+      expect(clear).toHaveBeenCalledOnce();
+    } finally {
+      await fixture.viewport.destroy();
+    }
+  });
+
   it.each([
     ['accepted', 'page', 'click'],
     ['unowned', 'page', 'click'],
