@@ -27,6 +27,19 @@ export function adaptPdfjsLayerDimensions(source) {
   return source;
 }
 
+// DrawLayer can release its mapping before the read-mode canvas is ready.
+// Only the page in transition may take over removal of the SVG node.
+// https://github.com/mozilla/pdf.js/blob/v6.5.438/src/display/draw_layer.js#L776-L784
+function adaptDrawingRemoval(source) {
+  const marker = 'this.#mapping.get(id).remove();';
+  if (source.split(marker).length !== 2) throw new Error('Expected one PDF.js drawing removal.');
+  return source.replace(
+    marker,
+    `const drawing = this.#mapping.get(id);
+    if (!this.#parent.abyssRetainDrawing?.(drawing)) drawing.remove();`,
+  );
+}
+
 export function adaptPdfjsCoreSource(source) {
   // PDF.js 6.5 reads with getReader() directly. Keep the stream cleanup on
   // both normal completion and malformed text without changing its read loop.
@@ -52,7 +65,7 @@ export function adaptPdfjsCoreSource(source) {
       }`,
     );
   const core = adaptCoreOwner(adaptPdfjsLayerDimensions(source).replace(body, wrapped));
-  return adaptHighlightEditor(adaptInk(adaptImageInversion(core)));
+  return adaptDrawingRemoval(adaptHighlightEditor(adaptInk(adaptImageInversion(core))));
 }
 
 export function createPdfjsCorePlugin() {

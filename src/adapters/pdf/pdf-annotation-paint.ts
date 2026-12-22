@@ -8,7 +8,7 @@ export class PdfAnnotationPaint {
 
   begin(root: HTMLElement, entering: boolean): void {
     // A rapid re-entry can precede the passive repaint. Its canvas still lacks
-    // the detached drawings, so retain those until the new editors are ready.
+    // the drawings, so retain those until the new editors are ready.
     if (entering && !this.entering) this.cancelTimeout?.();
     else this.clear();
     const owner = root.ownerDocument.defaultView;
@@ -25,7 +25,7 @@ export class PdfAnnotationPaint {
     for (const canvas of Array.from(
       root.querySelectorAll<HTMLCanvasElement>('.canvasWrapper > canvas:not(.detailView)'),
     )) {
-      this.retainPage(canvas, viewport, owner.MutationObserver);
+      this.retainPage(canvas, viewport);
     }
     if (this.pages.size === 0) return;
     // A canceled render may never dispatch its completion event.
@@ -37,11 +37,7 @@ export class PdfAnnotationPaint {
     };
   }
 
-  private retainPage(
-    canvas: HTMLCanvasElement,
-    viewport: DOMRect,
-    Observer: typeof MutationObserver,
-  ): void {
+  private retainPage(canvas: HTMLCanvasElement, viewport: DOMRect): void {
     const page = canvas.closest<HTMLElement>('[data-page-number]');
     const wrapper = canvas.parentElement;
     if (page === null || wrapper === null) return;
@@ -52,7 +48,7 @@ export class PdfAnnotationPaint {
     if (!intersects(bounds, viewport)) return;
     const release = this.entering
       ? retainCanvas(canvas, bounds, viewport)
-      : retainDrawings(wrapper, Observer);
+      : retainDrawings(wrapper);
     if (release !== null) this.pages.set(Number(page.dataset['pageNumber']), release);
   }
 
@@ -130,34 +126,27 @@ function retainCanvas(
   };
 }
 
-function retainDrawings(
-  wrapper: HTMLElement,
-  Observer: typeof MutationObserver,
-): (() => void) | null {
+interface DrawingSurface extends HTMLElement {
+  abyssRetainDrawing?: (drawing: SVGSVGElement) => boolean;
+}
+
+function retainDrawings(wrapper: DrawingSurface): (() => void) | null {
   const drawings = new Set(
     wrapper.querySelectorAll<SVGSVGElement>(':scope > svg.highlight, :scope > svg.draw'),
   );
   if (drawings.size === 0) return null;
-  // Leave the page layout untouched until PDF.js has measured the viewport.
-  // Mount the retained drawings together before paint, in their original order.
-  const layer = wrapper.ownerDocument.createElement('div');
-  layer.className = 'abyss-annotation-paint';
-  layer.setAttribute('aria-hidden', 'true');
-  const observer = new Observer(() => {
-    const batch = wrapper.ownerDocument.createDocumentFragment();
-    for (const drawing of drawings) {
-      if (drawing.parentNode !== null) continue;
-      batch.append(drawing);
-      drawings.delete(drawing);
-    }
-    if (!batch.hasChildNodes()) return;
-    if (drawings.size === 0) observer.disconnect();
-    layer.append(batch);
-    if (layer.parentNode === null) wrapper.append(layer);
-  });
-  observer.observe(wrapper, { childList: true });
+  // Keep the original SVGs in paint order. Only take ownership when the
+  // bundled DrawLayer releases one, never for a live or newly created editor.
+  const retained: SVGSVGElement[] = [];
+  wrapper.abyssRetainDrawing = (drawing) => {
+    if (!drawings.has(drawing)) return false;
+    retained.push(drawing);
+    return true;
+  };
   return () => {
-    observer.disconnect();
-    layer.remove();
+    delete wrapper.abyssRetainDrawing;
+    for (const drawing of retained) {
+      if (drawing.parentElement === wrapper) drawing.remove();
+    }
   };
 }

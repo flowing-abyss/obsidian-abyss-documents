@@ -15,6 +15,38 @@ function loadPinnedFixture(source, context = {}) {
 }
 
 describe('PDF.js rendering with the main window hidden', () => {
+  it('lets the page keep a drawing through repaint while releasing the PDF.js mapping', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf('  remove(id) {', source.indexOf('class DrawLayer {'));
+    const end = source.indexOf('  destroy() {', start);
+    const Layer = loadPinnedFixture(`(class {
+      #parent;
+      #mapping = new Map();
+      #toUpdate = new Map();
+      constructor(parent) { this.#parent = parent; }
+      add(id, drawing) { this.#mapping.set(id, drawing); this.#toUpdate.set(id, drawing); }
+      has(id) { return this.#mapping.has(id) || this.#toUpdate.has(id); }
+      ${source.slice(start, end)}
+    })`);
+    const held = { remove: vi.fn() };
+    const other = { remove: vi.fn() };
+    const layer = new Layer({ abyssRetainDrawing: (node) => node === held });
+    layer.add(1, held);
+    layer.add(2, other);
+    layer.remove(1);
+    layer.remove(2);
+    expect(layer.has(1)).toBe(false);
+    expect(layer.has(2)).toBe(false);
+    expect(held.remove).not.toHaveBeenCalled();
+    expect(other.remove).toHaveBeenCalledOnce();
+    const ordinary = new Layer({});
+    ordinary.add(1, held);
+    ordinary.remove(1);
+    expect(held.remove).toHaveBeenCalledOnce();
+    const removal = 'this.#mapping.get(id).remove();';
+    expect(() => adaptPdfjsCoreSource(coreSource.replace(removal, ''))).toThrow(/drawing/iu);
+  });
+
   it('uses a translucent marker and caps only the SVG presentation of imported colors', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     const start = source.indexOf('class DrawingOptions {');

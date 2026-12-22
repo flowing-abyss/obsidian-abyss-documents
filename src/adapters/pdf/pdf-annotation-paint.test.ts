@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PdfAnnotationPaint } from './pdf-annotation-paint.js';
 
+function releaseDrawing(drawing: SVGSVGElement) {
+  const wrapper = drawing.parentElement as HTMLElement & {
+    abyssRetainDrawing?: (node: SVGSVGElement) => boolean;
+  };
+  if (wrapper.abyssRetainDrawing?.(drawing) !== true) drawing.remove();
+}
+
 function fixture() {
   const root = document.body.createDiv();
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 300));
@@ -59,7 +66,7 @@ describe('PDF.js annotation paint during a mode change', () => {
     expect(Array.from(wrapper.children)).toEqual([canvas]);
   });
 
-  it('retains the removed drawings without duplicating live ones until this page is repainted', async () => {
+  it('retains only released drawings until this page is repainted', () => {
     const { root, wrapper, paint } = fixture();
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.classList.add('highlight');
@@ -67,17 +74,21 @@ describe('PDF.js annotation paint during a mode change', () => {
     ink.classList.replace('highlight', 'draw');
     wrapper.append(svg, ink);
     paint.begin(root, false);
-    svg.remove();
-    await Promise.resolve();
+    releaseDrawing(svg);
+    const later = ink.cloneNode(false) as SVGSVGElement;
+    wrapper.append(later);
+    releaseDrawing(later);
+    expect(later.isConnected).toBe(false);
     paint.editorsReady();
     paint.rendered(1);
     expect(wrapper.querySelectorAll('svg')).toHaveLength(2);
-    expect(svg.parentElement?.getAttribute('aria-hidden')).toBe('true');
+    expect(svg.parentElement).toBe(wrapper);
     paint.rendered(2);
     expect(Array.from(wrapper.querySelectorAll('svg'))).toEqual([ink]);
+    expect(wrapper).not.toHaveProperty('abyssRetainDrawing');
   });
 
-  it('restores a batch of detached SVG drawings in one mutation and in paint order', async () => {
+  it('preserves paint order with zero DOM mutations while PDF.js releases a batch', () => {
     const { root, wrapper, paint } = fixture();
     const drawings = Array.from({ length: 100 }, () => {
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -86,52 +97,56 @@ describe('PDF.js annotation paint during a mode change', () => {
     });
     wrapper.append(...drawings);
     paint.begin(root, false);
-    const records: MutationRecord[] = [];
-    const observer = new MutationObserver((batch) => records.push(...batch));
+    const observer = new MutationObserver(vi.fn());
     observer.observe(wrapper, { childList: true, subtree: true });
-    for (const drawing of [...drawings].reverse()) drawing.remove();
-    await Promise.resolve();
-    const mutations = [...records, ...observer.takeRecords()].filter(
-      (mutation) => mutation.addedNodes.length > 0,
-    );
+    for (const drawing of [...drawings].reverse()) releaseDrawing(drawing);
+    const mutations = observer.takeRecords();
     observer.disconnect();
-    expect(mutations).toHaveLength(1);
-    const layer = wrapper.querySelector('.abyss-annotation-paint');
-    if (layer === null) throw new Error('Expected the temporary paint layer.');
-    drawings.forEach((drawing, index) => {
-      expect(layer.children.item(index)).toBe(drawing);
-    });
-    expect(layer.children).toHaveLength(drawings.length);
+    expect(mutations).toHaveLength(0);
+    expect(Array.from(wrapper.querySelectorAll('svg'))).toEqual(drawings);
     paint.rendered(2);
-    expect(layer.isConnected).toBe(false);
+    expect(wrapper.querySelector('svg')).toBeNull();
   });
 
-  it('keeps detached highlights visible across rapid exit and re-entry', async () => {
+  it('does not remove drawings that now belong to another surface', () => {
+    const first = fixture();
+    const second = fixture();
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('draw');
+    first.wrapper.append(svg);
+    first.paint.begin(first.root, false);
+    releaseDrawing(svg);
+    second.wrapper.append(svg);
+    first.paint.clear();
+    expect(svg.parentElement).toBe(second.wrapper);
+    expect(first.wrapper).not.toHaveProperty('abyssRetainDrawing');
+  });
+
+  it('keeps released highlights visible across rapid exit and re-entry', () => {
     const { root, wrapper, paint } = fixture();
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.classList.add('highlight');
     wrapper.append(svg);
     paint.begin(root, false);
-    svg.remove();
-    await Promise.resolve();
+    releaseDrawing(svg);
     paint.begin(root, true);
     expect(svg.isConnected).toBe(true);
     paint.editorsReady();
     expect(svg.isConnected).toBe(false);
   });
 
-  it('releases retained drawings and observers even if rendering stalls', async () => {
+  it('releases drawings and the page hook even if rendering stalls', () => {
     vi.useFakeTimers();
     const { root, wrapper, paint } = fixture();
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.classList.add('draw');
     wrapper.append(svg);
     paint.begin(root, false);
-    svg.remove();
-    await Promise.resolve();
+    releaseDrawing(svg);
     expect(svg.isConnected).toBe(true);
     vi.advanceTimersByTime(1500);
     expect(svg.isConnected).toBe(false);
+    expect(wrapper).not.toHaveProperty('abyssRetainDrawing');
     paint.clear();
   });
 });
