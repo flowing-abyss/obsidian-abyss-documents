@@ -108,6 +108,7 @@ export type ShellFactory = (
 ) => ReaderShell;
 
 export interface ReaderProfileState {
+  ensureLoaded?(): Promise<void>;
   readonly annotations?: {
     readonly tools?: readonly WritableAnnotationTool[];
     readonly palette: readonly AnnotationPaletteEntry[];
@@ -619,6 +620,10 @@ export class ReaderController {
     try {
       await this.releaseCurrent(discardCurrent);
       this.throwIfCancelled(file, abortController.signal);
+      if (this.profileState.ensureLoaded !== undefined) {
+        await this.profileState.ensureLoaded();
+        this.throwIfCancelled(file, abortController.signal);
+      }
       await this.mountCurrent(file, host, abortController.signal);
     } finally {
       if (this.activeOpen === abortController) this.activeOpen = null;

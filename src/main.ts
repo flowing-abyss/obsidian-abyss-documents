@@ -320,7 +320,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
     this.register(installPdfEditorDocumentMetrics(this.app.workspace.containerEl.ownerDocument));
     const store = new PluginDataStore(this);
     this.store = store;
-    let ready: Promise<void> | undefined;
     const linkSuggestions = new LinkSuggestionService(
       this.app.vault,
       this.app.metadataCache,
@@ -353,17 +352,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
       runtimeLoader.dispose();
     });
     return {
-      prepare: () => {
-        // Share the first read between tabs. A failed read must remain retryable.
-        ready ??= store.load().then(
-          () => undefined,
-          (cause: unknown) => {
-            ready = undefined;
-            throw Object.assign(new Error('Could not read the reader settings.'), { cause });
-          },
-        );
-        return ready;
-      },
       createController: () =>
         new ReaderController(
           registry,
@@ -513,7 +501,19 @@ export default class AbyssDocumentsPlugin extends Plugin {
   }
 
   private createReaderState(store: PluginDataStore): ReaderProfileState {
+    let ready: Promise<void> | undefined;
     return {
+      ensureLoaded: () => {
+        // Share the first read between tabs. A failed read must remain retryable.
+        ready ??= store.load().then(
+          () => undefined,
+          (cause: unknown) => {
+            ready = undefined;
+            throw Object.assign(new Error('Could not read the reader settings.'), { cause });
+          },
+        );
+        return ready;
+      },
       get reading() {
         return { custom: { ...DEFAULT_CUSTOM_PROFILE, ...store.snapshot.custom } };
       },

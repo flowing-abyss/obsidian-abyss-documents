@@ -1035,7 +1035,9 @@ describe('AbyssDocumentsPlugin', () => {
 
   it('defers settings I/O, shares the first read and ignores a view closed while waiting', async () => {
     const { app, plugin, load, createView, open } = readerStartup();
-    const mount = vi.spyOn(ReaderController.prototype, 'open').mockResolvedValue();
+    const mount = vi
+      .spyOn(PdfDocumentAdapter.prototype, 'open')
+      .mockImplementation(async () => documentSession('one').session);
     await plugin.onload();
     const first = createView();
     const second = createView();
@@ -1050,32 +1052,47 @@ describe('AbyssDocumentsPlugin', () => {
     await vi.waitFor(() => {
       expect(load).toHaveBeenCalledOnce();
     });
+    expect(
+      readerPerformanceSnapshot().marks.filter(({ name }) => name === 'reader-intent'),
+    ).toHaveLength(2);
     expect(mount).not.toHaveBeenCalled();
-    await first.onUnloadFile(pdfFile(app));
+    const closing = first.onUnloadFile(pdfFile(app));
     finish?.({ ...DEFAULT_DATA, profileByFingerprint: { one: 'dark' } });
-    await Promise.all(pending);
-    expect(mount).toHaveBeenCalledExactlyOnceWith(expect.anything(), second.contentEl);
+    await Promise.all([...pending, closing]);
+    expect(mount).toHaveBeenCalledOnce();
+    expect(first.contentEl.querySelector('[data-region="document"]')).toBeNull();
+    expect(second.contentEl.querySelector('[data-region="document"]')).not.toBeNull();
     expect(plugin.data.profileByFingerprint).toEqual({ one: 'dark' });
     await open(createView());
     expect(load).toHaveBeenCalledOnce();
   });
 
   it('retries failed settings reads at the reader boundary without writing defaults', async () => {
-    const { plugin, load, createView, open } = readerStartup();
-    const mount = vi.spyOn(ReaderController.prototype, 'open').mockResolvedValue();
+    const { plugin, load, createView } = readerStartup();
+    const mount = vi
+      .spyOn(PdfDocumentAdapter.prototype, 'open')
+      .mockResolvedValue(documentSession('one').session);
+    const resolve = vi
+      .spyOn(ReaderController.prototype, 'resolveAnnotationLink')
+      .mockResolvedValue(true);
     const save = vi.spyOn(plugin, 'saveData');
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await plugin.onload();
     load.mockRejectedValueOnce(new Error('Read failed'));
     const view = createView();
-    await open(view);
+    await view.setState(
+      { file: 'Books/Guide.pdf', subpath: '#annotation=12R&page=2&fingerprint=note' },
+      { history: false },
+    );
     expect(mount).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledOnce();
     expect(view.contentEl.textContent).toContain('Could not read the reader settings.');
     view.contentEl.querySelector<HTMLButtonElement>('[data-action="retry"]')?.click();
     await vi.waitFor(() => {
-      expect(mount).toHaveBeenCalledOnce();
+      expect(resolve).toHaveBeenCalledExactlyOnceWith({ id: '12R', page: 2, fingerprint: 'note' });
     });
+    expect(mount).toHaveBeenCalledOnce();
     expect(load).toHaveBeenCalledTimes(2);
     expect(save).not.toHaveBeenCalled();
   });
@@ -1120,7 +1137,9 @@ describe('AbyssDocumentsPlugin', () => {
 
   it('loads absent data silently with reader defaults', async () => {
     const { plugin, createView, open } = readerStartup();
-    vi.spyOn(ReaderController.prototype, 'open').mockResolvedValue();
+    vi.spyOn(PdfDocumentAdapter.prototype, 'open').mockResolvedValue(
+      documentSession('one').session,
+    );
     const notice = vi.spyOn(Notice.prototype, 'constructor__');
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
@@ -1246,7 +1265,9 @@ describe('AbyssDocumentsPlugin', () => {
 
   it('does not import global preferences or previous view data', async () => {
     const { plugin, createView, load, open } = readerStartup();
-    vi.spyOn(ReaderController.prototype, 'open').mockResolvedValue();
+    vi.spyOn(PdfDocumentAdapter.prototype, 'open').mockResolvedValue(
+      documentSession('one').session,
+    );
     load.mockResolvedValue({
       schemaVersion: 2,
       settings: { reading: { defaultProfile: 'dark' } },

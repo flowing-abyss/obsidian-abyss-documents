@@ -37,7 +37,6 @@ export interface ReaderViewController {
 }
 
 export interface AbyssDocumentViewServices {
-  prepare?: () => Promise<void>;
   createController: () => ReaderViewController;
 }
 
@@ -48,16 +47,14 @@ export interface AnnotationSaveLifecycleViewBoundary {
 export class AbyssDocumentView extends FileView {
   private readonly controller: ReaderViewController;
   private loadGeneration = 0;
+  private openedGeneration = -1;
   private lastOpenFailureNoticeKey: string | null = null;
   private pendingAnnotationReference: {
     reference: AnnotationHrefReference;
     subpath: string;
   } | null = null;
 
-  constructor(
-    leaf: WorkspaceLeaf,
-    private readonly services: AbyssDocumentViewServices,
-  ) {
+  constructor(leaf: WorkspaceLeaf, services: AbyssDocumentViewServices) {
     super(leaf);
     this.controller = services.createController();
     this.watchFileChanges();
@@ -134,13 +131,13 @@ export class AbyssDocumentView extends FileView {
     const generation = ++this.loadGeneration;
     await super.onLoadFile(file);
     await this.openAtBoundary(file, generation);
-    await this.resolvePendingAnnotation();
   }
 
   override async setState(
     state: Record<string, unknown>,
     result: { history: boolean },
   ): Promise<void> {
+    if (state['file'] !== this.file?.path) this.pendingAnnotationReference = null;
     this.captureAnnotationReference(state);
     await super.setState(state, result);
   }
@@ -208,8 +205,6 @@ export class AbyssDocumentView extends FileView {
     if (generation !== this.loadGeneration) return;
     this.clearOpenFailure();
     try {
-      await this.services.prepare?.();
-      if (generation !== this.loadGeneration) return;
       await this.controller.open(file, this.contentEl);
       this.lastOpenFailureNoticeKey = null;
     } catch (cause) {
@@ -222,7 +217,11 @@ export class AbyssDocumentView extends FileView {
       }
       console.error('[abyss-documents] Failed to open PDF', { path: file.path, cause });
       this.renderOpenFailure(reason);
+      return;
     }
+    if (generation !== this.loadGeneration) return;
+    this.openedGeneration = generation;
+    await this.resolvePendingAnnotation();
   }
 
   private captureAnnotationReference(state: unknown): void {
@@ -237,7 +236,7 @@ export class AbyssDocumentView extends FileView {
     const pending = this.pendingAnnotationReference;
     const file = this.file;
     const generation = this.loadGeneration;
-    if (pending === null || file === null) return;
+    if (pending === null || file === null || this.openedGeneration !== generation) return;
     this.pendingAnnotationReference = null;
     const isCurrent = (): boolean => generation === this.loadGeneration && this.file === file;
     let resolved: boolean;
