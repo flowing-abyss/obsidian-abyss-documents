@@ -265,6 +265,28 @@ describe('AbyssDocumentView', () => {
     expect(fixture.view.contentEl.querySelectorAll('[data-reader-error="open"]')).toHaveLength(1);
   });
 
+  it('keeps links usable when an older open finishes after the current one', async () => {
+    const first = deferred<undefined>();
+    const reader = controller();
+    reader.open.mockImplementationOnce(() => first.promise);
+    const { view, file } = viewFixture(reader.reader);
+    const firstOpen = view.setState({ file: file.path }, { history: false });
+    await vi.waitFor(() => {
+      expect(reader.open).toHaveBeenCalledOnce();
+    });
+
+    await view.onLoadFile(file);
+    first.resolve(undefined);
+    await firstOpen;
+
+    view.setEphemeralState({ subpath: '#annotation=12R&page=2&fingerprint=note' });
+    expect(reader.resolveAnnotationLink).toHaveBeenCalledExactlyOnceWith({
+      id: '12R',
+      page: 2,
+      fingerprint: 'note',
+    });
+  });
+
   it('silences a stale same-file rejection after a newer open wins', async () => {
     const first = deferred<undefined>();
     const second = deferred<undefined>();
