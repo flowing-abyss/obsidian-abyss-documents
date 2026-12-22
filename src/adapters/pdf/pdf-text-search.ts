@@ -6,7 +6,7 @@ import type {
   SearchResultSet,
 } from '../../document-core/document.js';
 
-const MAX_PREVIEW_LENGTH = 120;
+import { createSearchPreview } from '../../document-core/search-preview.js';
 const SEARCH_UPDATE_INTERVAL_MS = 50;
 
 interface NormalizedSource {
@@ -14,16 +14,6 @@ interface NormalizedSource {
   readonly hasDiacritics: boolean;
   readonly starts: readonly number[];
   readonly text: string;
-}
-
-interface SearchPreview {
-  readonly matches: readonly PreviewMatchRange[];
-  readonly text: string;
-}
-
-interface SourceMatchRange {
-  readonly end: number;
-  readonly start: number;
 }
 
 interface MappedUnit {
@@ -199,115 +189,6 @@ function spacedPunctuation(query: string, punctuation: string): string {
   return `[ ]*${escaped}[ ]*`;
 }
 
-function makePreview(
-  text: string,
-  activeMatch: SourceMatchRange,
-  sourceMatches: readonly SourceMatchRange[],
-): SearchPreview {
-  const matchLength = activeMatch.end - activeMatch.start;
-  const prefixLength = Math.max(0, Math.floor((MAX_PREVIEW_LENGTH - matchLength - 2) / 2));
-  let start = Math.max(0, activeMatch.start - prefixLength);
-  let end = Math.min(text.length, start + MAX_PREVIEW_LENGTH - 2);
-  if (end - start < MAX_PREVIEW_LENGTH - 2) {
-    start = Math.max(0, end - (MAX_PREVIEW_LENGTH - 2));
-  }
-
-  let hasPrefix = start > 0;
-  let hasSuffix = end < text.length;
-  const markerLength = Number(hasPrefix) + Number(hasSuffix);
-  const contentLimit = MAX_PREVIEW_LENGTH - markerLength;
-  if (end - start > contentLimit) end = start + contentLimit;
-  start = alignCodePointStart(text, start);
-  if (end - start > contentLimit) end = start + contentLimit;
-  end = alignCodePointEnd(text, end, activeMatch.end);
-  hasPrefix = start > 0;
-  hasSuffix = end < text.length;
-
-  const normalized = normalizePreview(text, start, end);
-  const prefix = hasPrefix ? '…' : '';
-  return {
-    matches: sourceMatches.flatMap((sourceMatch) => {
-      if (sourceMatch.end <= start || sourceMatch.start >= end) return [];
-      const output = normalized.ranges.reduce(
-        (range, source, outputOffset) => {
-          if (source.end <= sourceMatch.start || source.start >= sourceMatch.end) return range;
-          return {
-            start: Math.min(range.start, outputOffset),
-            end: Math.max(range.end, outputOffset + 1),
-          };
-        },
-        { start: Number.POSITIVE_INFINITY, end: -1 },
-      );
-      if (!Number.isFinite(output.start) || output.end < 0) return [];
-      return [{ start: output.start + prefix.length, end: output.end + prefix.length }];
-    }),
-    text: `${prefix}${normalized.text}${hasSuffix ? '…' : ''}`,
-  };
-}
-
-function alignCodePointStart(text: string, offset: number): number {
-  if (
-    offset > 0 &&
-    offset < text.length &&
-    isHighSurrogate(text.charCodeAt(offset - 1)) &&
-    isLowSurrogate(text.charCodeAt(offset))
-  )
-    return offset - 1;
-  return offset;
-}
-
-function alignCodePointEnd(text: string, offset: number, requiredEnd: number): number {
-  if (
-    offset > 0 &&
-    offset < text.length &&
-    isHighSurrogate(text.charCodeAt(offset - 1)) &&
-    isLowSurrogate(text.charCodeAt(offset))
-  )
-    return offset - 1 >= requiredEnd ? offset - 1 : offset + 1;
-  return offset;
-}
-
-function isHighSurrogate(value: number): boolean {
-  return value >= 0xd800 && value <= 0xdbff;
-}
-
-function isLowSurrogate(value: number): boolean {
-  return value >= 0xdc00 && value <= 0xdfff;
-}
-
-function normalizePreview(
-  text: string,
-  start: number,
-  end: number,
-): {
-  readonly ranges: ReadonlyArray<{ readonly end: number; readonly start: number }>;
-  readonly text: string;
-} {
-  const ranges: Array<{ end: number; start: number }> = [];
-  let normalized = '';
-  let pendingWhitespace: { end: number; start: number } | null = null;
-  let offset = start;
-  for (const symbol of text.slice(start, end)) {
-    const symbolEnd = offset + symbol.length;
-    if (/\s/u.test(symbol)) {
-      pendingWhitespace ??= { start: offset, end: symbolEnd };
-      pendingWhitespace.end = symbolEnd;
-      offset = symbolEnd;
-      continue;
-    }
-    if (pendingWhitespace !== null && normalized.length > 0) {
-      normalized += ' ';
-      ranges.push(pendingWhitespace);
-    }
-    pendingWhitespace = null;
-    normalized += symbol;
-    for (let index = 0; index < symbol.length; index += 1)
-      ranges.push({ start: offset, end: symbolEnd });
-    offset = symbolEnd;
-  }
-  return { ranges, text: normalized };
-}
-
 function immutableResults(
   query: string,
   hits: readonly SearchHit[],
@@ -357,6 +238,34 @@ function pointInRun(item: TextItem, offset: number): { x: number; y: number } {
   };
 }
 
+interface SearchMatchers {
+  readonly plain: RegExp;
+  readonly diacritics: RegExp;
+}
+
+function sourceRanges(text: string, matchers: SearchMatchers): PreviewMatchRange[] {
+  // Printable ASCII is unchanged by normalization and contains no line breaks.
+  if (/^[ -~]*$/u.test(text)) {
+    return Array.from(text.matchAll(matchers.plain), ({ index, 0: match }) => ({
+      start: index,
+      end: index + match.length,
+    }));
+  }
+  const normalized = normalizeSource(text);
+  const haystack = normalized.text;
+  const sourceMatches: PreviewMatchRange[] = [];
+  const matcher = normalized.hasDiacritics ? matchers.diacritics : matchers.plain;
+  for (const occurrence of haystack.matchAll(matcher)) {
+    const found = occurrence.index;
+    const end = found + occurrence[0].length;
+    const sourceStart = normalized.starts[found];
+    const sourceEnd = normalized.ends[end - 1];
+    if (sourceStart === undefined || sourceEnd === undefined) break;
+    sourceMatches.push({ end: sourceEnd, start: sourceStart });
+  }
+  return sourceMatches;
+}
+
 export class PdfTextSearch {
   private readonly extractedText = new Map<number, string>();
   private readonly lifecycle = new AbortController();
@@ -384,7 +293,11 @@ export class PdfTextSearch {
       return empty;
     }
 
-    const needle = normalizeText(normalizedQuery);
+    const pattern = queryPattern(normalizeText(normalizedQuery));
+    const matchers = {
+      plain: new RegExp(pattern, 'giu'),
+      diacritics: new RegExp(`${pattern}(?=[${DIACRITICS_EXCEPTION_PATTERN}]|[^\\p{M}]|$)`, 'giu'),
+    };
     let nextUpdate = 0;
     let published = 0;
     for (let pageIndex = 0; pageIndex < this.pdf.numPages; pageIndex += 1) {
@@ -392,10 +305,7 @@ export class PdfTextSearch {
       this.lifecycle.signal.throwIfAborted();
       const extraction = this.getPageText(pageIndex);
       const text = await waitFor(extraction, [signal, this.lifecycle.signal]);
-      this.appendPageHits(hits, text, {
-        needle,
-        pageIndex,
-      });
+      this.appendPageHits(hits, text, pageIndex, matchers);
       if (pageIndex + 1 === this.pdf.numPages || hits.length === published) continue;
       const now = performance.now();
       if (now < nextUpdate) continue;
@@ -452,32 +362,21 @@ export class PdfTextSearch {
   private appendPageHits(
     hits: SearchHit[],
     text: string,
-    match: { readonly needle: string; readonly pageIndex: number },
+    pageIndex: number,
+    matchers: SearchMatchers,
   ): void {
-    const { needle, pageIndex } = match;
-    const normalized = normalizeSource(text);
-    const haystack = normalized.text;
-    const sourceMatches: SourceMatchRange[] = [];
-    const diacriticBoundary = normalized.hasDiacritics
-      ? `(?=[${DIACRITICS_EXCEPTION_PATTERN}]|[^\\p{M}]|$)`
-      : '';
-    const matcher = new RegExp(`${queryPattern(needle)}${diacriticBoundary}`, 'giu');
-    for (const occurrence of haystack.matchAll(matcher)) {
-      const found = occurrence.index;
-      const sourceStart = normalized.starts[found];
-      const sourceEnd = normalized.ends[found + occurrence[0].length - 1];
-      if (sourceStart === undefined || sourceEnd === undefined) break;
-      sourceMatches.push({ end: sourceEnd, start: sourceStart });
-    }
+    const sourceMatches = sourceRanges(text, matchers);
+    if (sourceMatches.length === 0) return;
+    const makePreview = createSearchPreview(text, sourceMatches);
     for (const [matchIndex, sourceMatch] of sourceMatches.entries()) {
-      const preview = makePreview(text, sourceMatch, sourceMatches);
+      const preview = makePreview(sourceMatch);
       hits.push(
         Object.freeze({
           id: `page-${pageIndex}-match-${matchIndex}`,
           pageIndex,
           matchIndex,
           preview: preview.text,
-          previewMatches: Object.freeze(preview.matches.map((range) => Object.freeze(range))),
+          previewMatches: preview.matches,
         }),
       );
     }

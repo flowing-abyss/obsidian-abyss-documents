@@ -61,6 +61,30 @@ function pdfWithPages(
 }
 
 describe('PdfTextSearch', () => {
+  it('shares immutable highlight offsets across densely matching previews', async () => {
+    const search = new PdfTextSearch(pdfWithPages([content('a '.repeat(2_000))]).pdf);
+    const { hits } = await search.search('a', new AbortController().signal, () => {});
+
+    expect(hits).toHaveLength(2_000);
+    const ranges = hits.flatMap((hit) => hit.previewMatches);
+    expect(ranges).toHaveLength(118_000);
+    expect(new Set(ranges).size).toBeLessThanOrEqual(120);
+    expect(ranges.every(Object.isFrozen)).toBe(true);
+    expect(hits[1_000]?.previewMatches[0]).toEqual({ start: 1, end: 2 });
+    expect(hits[1_000]?.previewMatches[58]).toEqual({ start: 117, end: 118 });
+  });
+
+  it('keeps duplicate source offsets when a ligature expands to two matching letters', async () => {
+    const search = new PdfTextSearch(pdfWithPages([content('ﬀ     f')]).pdf);
+    const { hits } = await search.search('f', new AbortController().signal, () => {});
+    expect(hits).toHaveLength(3);
+    expect(hits[1]?.previewMatches).toEqual([
+      { start: 0, end: 1 },
+      { start: 0, end: 1 },
+      { start: 2, end: 3 },
+    ]);
+  });
+
   it('locates the match inside its PDF run without counting artificial line breaks', async () => {
     const fixture = pdfWithPages([
       {
@@ -364,6 +388,13 @@ describe('PdfTextSearch', () => {
       pageIndex: 0,
       previewMatches: [{ end: 15, start: 10 }],
     });
+  });
+
+  it('keeps the end of the source when surrogate alignment uses the spare ellipsis space', async () => {
+    const text = `😀${'b'.repeat(55)}needle${'z'.repeat(56)}`;
+    const search = new PdfTextSearch(pdfWithPages([content(text)]).pdf);
+    const { hits } = await search.search('needle', new AbortController().signal, () => {});
+    expect(hits[0]?.preview).toBe(text);
   });
 
   it('keeps bounded previews well-formed when a window begins inside an astral symbol', async () => {
