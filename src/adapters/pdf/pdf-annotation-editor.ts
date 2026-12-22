@@ -297,6 +297,14 @@ interface ContextualActivationFailureOwner {
   readonly session: ContextualEditSession;
 }
 
+interface CommentClick {
+  readonly kind: 'root-click';
+  readonly controller: AbortController;
+  readonly stop: () => void;
+}
+
+type FocusOrigin = PdfAnnotationFocusActivation | CommentClick;
+
 interface AnnotationActivation {
   readonly clientPosition?: { readonly x: number; readonly y: number } | undefined;
   readonly clearDeadline: () => void;
@@ -304,12 +312,13 @@ interface AnnotationActivation {
   readonly controller: AbortController;
   readonly deadline: number;
   readonly epoch: number;
-  readonly focusActivation?: PdfAnnotationFocusActivation | undefined;
+  readonly focusActivation?: FocusOrigin | undefined;
   readonly id: string;
   readonly lifecycleRevision: number;
   readonly manager: PdfAnnotationUiManager;
   readonly promise: Promise<PdfAnnotationActivationResult>;
   projected: DocumentAnnotation | null;
+  readonly signal: AbortSignal;
   readonly removeExternalAbort: () => void;
   timedOut: boolean;
 }
@@ -317,7 +326,7 @@ interface AnnotationActivation {
 interface DeferredAnnotationActivation {
   readonly clientPosition: { readonly x: number; readonly y: number } | undefined;
   readonly externalSignal: AbortSignal | undefined;
-  readonly focusActivation: PdfAnnotationFocusActivation | undefined;
+  readonly focusActivation: FocusOrigin | undefined;
   readonly id: string;
   readonly run: (activation: AnnotationActivation) => Promise<PdfAnnotationActivationResult>;
 }
@@ -671,26 +680,22 @@ export class PdfAnnotationEditor {
     source: PdfAnnotationActivationSource,
   ): Promise<PdfAnnotationActivationResult> {
     const requestedId = stableId.trim();
-    if (
-      requestedId.length === 0 ||
-      source.signal?.aborted === true ||
-      this.destroyed ||
-      this.interactionsSuspended
-    )
+    if (requestedId.length === 0 || this.activationUnavailable(source.signal))
       return Promise.resolve('cancelled');
     const id = this.projectedTargets.get(requestedId)?.canonicalId ?? requestedId;
     if (this.dependencies.markup?.activate(id, source) === true) return Promise.resolve('editable');
     const contextualClose = this.pendingContextualClose;
-    return this.startAnnotationActivation({
+    const click = watchCommentClick(this.dependencies.annotationRoot, source);
+    const result = this.startAnnotationActivation({
       clientPosition: source.clientPosition,
       externalSignal: source.signal,
-      focusActivation: sidebarFocusActivation(source),
+      focusActivation: click ?? sidebarFocusActivation(source),
       id,
       run: async (activation) => {
         if (contextualClose !== null) {
-          await waitWithSignal(contextualClose, activation.controller.signal);
+          await waitWithSignal(contextualClose, activation.signal);
           try {
-            await waitWithSignal(nextTask(), activation.controller.signal);
+            await waitWithSignal(nextTask(), activation.signal);
           } finally {
             if (this.pendingContextualClose === contextualClose) this.pendingContextualClose = null;
           }
@@ -701,6 +706,7 @@ export class PdfAnnotationEditor {
         return this.focusResolvedAnnotation(id, source, projected, activation);
       },
     });
+    return click === undefined ? result : result.finally(click.stop);
   }
 
   requestNativeTextEdit(stableId: string): Promise<boolean> | null {
@@ -718,7 +724,7 @@ export class PdfAnnotationEditor {
         if (
           result !== 'editable' ||
           !this.isActivationEpochCurrent(activation) ||
-          this.activationUnavailable(activation.controller.signal)
+          this.activationUnavailable(activation.signal)
         )
           return false;
         const session = this.contextualEditSession;
@@ -877,10 +883,11 @@ export class PdfAnnotationEditor {
     source: PdfAnnotationActivationSource,
     markup: PdfMarkup,
   ): Promise<PdfAnnotationActivationResult> {
-    const signal = activation.controller.signal;
+    const signal = activation.signal;
     const page = await waitWithSignal(this.dependencies.pdf.getPage(pageIndex + 1), signal);
     const records = await waitWithSignal(page.getAnnotations({ intent: 'display' }), signal);
     if (!this.isCurrentActivation(activation)) return 'cancelled';
+    if (activation.focusActivation?.kind === 'root-click') activation.focusActivation.stop();
     markup.load(records, pageIndex);
     return markup.activate(activation.id, source) ? 'editable' : 'cancelled';
   }
@@ -921,13 +928,13 @@ export class PdfAnnotationEditor {
     activation: AnnotationActivation,
   ): Promise<PdfAnnotationActivationResult> {
     const focused = await waitWithSignal(
-      this.dependencies.commentBridge.focusAnnotation(id, activation.controller.signal, projected, {
+      this.dependencies.commentBridge.focusAnnotation(id, activation.signal, projected, {
         ...focusActivationOptions(activation.focusActivation),
         ...clientPositionOptions(activation.clientPosition),
         ...this.editorUidOptions(id),
         forceReadonly: true,
       }),
-      activation.controller.signal,
+      activation.signal,
     );
     if (!this.isCurrentActivation(activation) || !focused) return 'cancelled';
     this.releaseActivationFocus(activation, false);
@@ -939,10 +946,10 @@ export class PdfAnnotationEditor {
     projected: DocumentAnnotation,
     activation: AnnotationActivation,
   ): Promise<PdfAnnotationActivationResult> {
-    await waitWithSignal(nextTask(), activation.controller.signal);
+    await waitWithSignal(nextTask(), activation.signal);
     if (!this.isCurrentActivation(activation)) return 'cancelled';
     const focused = await waitWithSignal(
-      this.dependencies.commentBridge.focusAnnotation(id, activation.controller.signal, projected, {
+      this.dependencies.commentBridge.focusAnnotation(id, activation.signal, projected, {
         ...focusActivationOptions(activation.focusActivation),
         ...clientPositionOptions(activation.clientPosition),
         editableOnly: true,
@@ -950,7 +957,7 @@ export class PdfAnnotationEditor {
         ...this.editorUidOptions(id),
         preserveSelection: true,
       }),
-      activation.controller.signal,
+      activation.signal,
     );
     if (!this.isCurrentActivation(activation) || !focused) return 'cancelled';
     this.releaseActivationFocus(activation, true);
@@ -978,24 +985,32 @@ export class PdfAnnotationEditor {
   private startAnnotationActivation(
     request: DeferredAnnotationActivation,
   ): Promise<PdfAnnotationActivationResult> {
-    const { clientPosition, externalSignal, focusActivation, id, run } = request;
+    const { externalSignal, focusActivation, id } = request;
     if (this.activationUnavailable(externalSignal)) return Promise.resolve('cancelled');
+    if (focusActivation?.kind === 'root-click' && focusActivation.controller.signal.aborted)
+      return Promise.resolve('cancelled');
     const saveBarrier = this.waitForSaveRelease(externalSignal);
-    if (saveBarrier !== null)
-      return this.resumeActivationAfterSave(saveBarrier, {
-        clientPosition,
-        externalSignal,
-        focusActivation,
-        id,
-        run,
-      });
-    const current = this.activeActivation;
-    const reusable = reusableActivation(current, id, focusActivation);
+    if (saveBarrier !== null) return this.resumeActivationAfterSave(saveBarrier, request);
+    const reusable = reusableActivation(this.activeActivation, id, focusActivation);
     if (reusable !== null) return reusable.promise;
     this.cancelAnnotationActivation('The PDF annotation activation was superseded.');
     const manager = this.availableActivationManager(externalSignal);
     if (manager === null) return Promise.resolve('cancelled');
+    return this.beginAnnotationActivation(request, manager);
+  }
+
+  private beginAnnotationActivation(
+    request: DeferredAnnotationActivation,
+    manager: PdfAnnotationUiManager,
+  ): Promise<PdfAnnotationActivationResult> {
+    const { clientPosition, externalSignal, focusActivation, id, run } = request;
     const controller = new AbortController();
+    // Leaving the viewport cancels focus, but native teardown must still run
+    // under the original lifecycle signal and activation deadline.
+    const signal =
+      focusActivation?.kind === 'root-click'
+        ? AbortSignal.any([controller.signal, focusActivation.controller.signal])
+        : controller.signal;
     const onExternalAbort = (): void => {
       if (externalSignal !== undefined) controller.abort(abortReason(externalSignal));
     };
@@ -1022,11 +1037,12 @@ export class PdfAnnotationEditor {
       removeExternalAbort: () => {
         externalSignal?.removeEventListener('abort', onExternalAbort);
       },
+      signal,
       timedOut: false,
     };
     deadlineTimer = window.setTimeout(() => {
       if (!this.isOwnedActivation(activation)) return;
-      activation.timedOut = true;
+      activation.timedOut = !signal.aborted;
       controller.abort(
         new DOMException('The PDF annotation activation timed out.', 'TimeoutError'),
       );
@@ -1040,19 +1056,11 @@ export class PdfAnnotationEditor {
     saveBarrier: Promise<void>,
     request: DeferredAnnotationActivation,
   ): Promise<PdfAnnotationActivationResult> {
-    const { clientPosition, externalSignal, focusActivation, id, run } = request;
+    const { externalSignal } = request;
     const epoch = this.activationEpoch;
     return saveBarrier.then(
       () =>
-        epoch !== this.activationEpoch
-          ? 'cancelled'
-          : this.startAnnotationActivation({
-              clientPosition,
-              externalSignal,
-              focusActivation,
-              id,
-              run,
-            }),
+        epoch !== this.activationEpoch ? 'cancelled' : this.startAnnotationActivation(request),
       (cause: unknown) => {
         if (externalSignal?.aborted === true || isAbortFailure(cause)) return 'cancelled';
         throw cause;
@@ -1117,11 +1125,7 @@ export class PdfAnnotationEditor {
     } catch (cause) {
       const contextualRejection = this.rejectRecordedContextualFailure(activation);
       if (contextualRejection !== null) await contextualRejection;
-      if (
-        !this.isOwnedActivation(activation) ||
-        activation.controller.signal.aborted ||
-        isAbortFailure(cause)
-      )
+      if (!this.isOwnedActivation(activation) || activation.signal.aborted || isAbortFailure(cause))
         return 'cancelled';
       throw cause;
     }
@@ -1190,8 +1194,8 @@ export class PdfAnnotationEditor {
     if (this.annotationResolver === null || (projected !== null && annotationIsWritable(projected)))
       return projected;
     const resolved = await waitWithSignal(
-      this.annotationResolver(id, activation.controller.signal),
-      activation.controller.signal,
+      this.annotationResolver(id, activation.signal),
+      activation.signal,
     );
     if (!this.isCurrentActivation(activation)) return null;
     activation.projected = resolved ?? projected;
@@ -1400,7 +1404,7 @@ export class PdfAnnotationEditor {
         this.closeContextualEditSession(contextual, {
           signal: activation.controller.signal,
         }),
-        activation.controller.signal,
+        activation.signal,
       );
       if (!this.isCurrentActivation(activation)) return false;
     }
@@ -1411,7 +1415,7 @@ export class PdfAnnotationEditor {
       await this.changeMode(
         this.dependencies.annotationEditorType.NONE,
         {},
-        { signal: activation.controller.signal },
+        { signal: activation.signal },
       );
       if (!this.isCurrentActivation(activation)) return false;
     }
@@ -1438,10 +1442,10 @@ export class PdfAnnotationEditor {
     };
     const controller = new AbortController();
     const onActivationAbort = (): void => {
-      controller.abort(abortReason(activation.controller.signal));
+      controller.abort(abortReason(activation.signal));
     };
-    if (activation.controller.signal.aborted) onActivationAbort();
-    else activation.controller.signal.addEventListener('abort', onActivationAbort, { once: true });
+    if (activation.signal.aborted) onActivationAbort();
+    else activation.signal.addEventListener('abort', onActivationAbort, { once: true });
     const failureOwner: ContextualActivationFailureOwner = {
       activation,
       cause: null,
@@ -1449,7 +1453,7 @@ export class PdfAnnotationEditor {
       controller,
       interrupt: null,
       removeActivationAbort: () => {
-        activation.controller.signal.removeEventListener('abort', onActivationAbort);
+        activation.signal.removeEventListener('abort', onActivationAbort);
       },
       session,
     };
@@ -1521,18 +1525,13 @@ export class PdfAnnotationEditor {
     }
     if (!this.isCurrentActivation(activation)) return 'cancelled';
     const focused = await waitWithSignal(
-      this.dependencies.commentBridge.focusAnnotation(
-        activation.id,
-        activation.controller.signal,
-        projected,
-        {
-          ...focusActivationOptions(activation.focusActivation),
-          ...clientPositionOptions(activation.clientPosition),
-          ...this.editorUidOptions(activation.id),
-          forceReadonly: true,
-        },
-      ),
-      activation.controller.signal,
+      this.dependencies.commentBridge.focusAnnotation(activation.id, activation.signal, projected, {
+        ...focusActivationOptions(activation.focusActivation),
+        ...clientPositionOptions(activation.clientPosition),
+        ...this.editorUidOptions(activation.id),
+        forceReadonly: true,
+      }),
+      activation.signal,
     );
     if (!this.isCurrentActivation(activation) || !focused) return 'cancelled';
     this.releaseActivationFocus(activation, false);
@@ -1607,7 +1606,7 @@ export class PdfAnnotationEditor {
     activation: AnnotationActivation,
   ): AbortSignal {
     const owner = activation.contextualFailureOwner;
-    return owner?.session === session ? owner.controller.signal : activation.controller.signal;
+    return owner?.session === session ? owner.controller.signal : activation.signal;
   }
 
   private contextualFailureOwnerForSession(
@@ -1657,7 +1656,7 @@ export class PdfAnnotationEditor {
   }
 
   private isCurrentActivation(activation: AnnotationActivation): boolean {
-    return this.isOwnedActivation(activation) && !activation.controller.signal.aborted;
+    return this.isOwnedActivation(activation) && !activation.signal.aborted;
   }
 
   private isOwnedActivation(activation: AnnotationActivation): boolean {
@@ -2966,7 +2965,11 @@ export class PdfAnnotationEditor {
     )
       return;
     this.pendingAnnotationFocus = null;
-    this.emitAnnotationFocus(pending.focus);
+    const origin = activation.focusActivation;
+    if (origin?.kind === 'root-click') {
+      origin.stop();
+      this.emitAnnotationFocus(editable ? { ...pending.focus, focusComment: true } : pending.focus);
+    } else this.emitAnnotationFocus(pending.focus);
   }
 
   private clearPendingAnnotationFocus(activation?: AnnotationActivation): void {
@@ -3952,21 +3955,21 @@ function nativeEditorIdentityIds(native: PdfNativeEditorReference): readonly str
 function reusableActivation(
   activation: AnnotationActivation | null,
   id: string,
-  focusActivation: PdfAnnotationFocusActivation | undefined,
+  focusActivation: FocusOrigin | undefined,
 ): AnnotationActivation | null {
   return activation?.id === id &&
     sameFocusActivation(activation.focusActivation, focusActivation) &&
-    !activation.controller.signal.aborted
+    !activation.signal.aborted
     ? activation
     : null;
 }
 
 function sameFocusActivation(
-  left: PdfAnnotationFocusActivation | undefined,
-  right: PdfAnnotationFocusActivation | undefined,
+  left: FocusOrigin | undefined,
+  right: FocusOrigin | undefined,
 ): boolean {
-  if (left === undefined || right === undefined) return left === right;
-  return left.rowId === right.rowId;
+  if (left?.kind === 'sidebar') return right?.kind === 'sidebar' && left.rowId === right.rowId;
+  return left?.kind === right?.kind;
 }
 
 function initialSaveRestoreTarget(
@@ -4463,6 +4466,30 @@ function clientPositionOptions(
   return clientPosition === undefined ? {} : { clientPosition };
 }
 
+// The PDF can take several frames to materialize an editor. A later interaction
+// outside this viewport supersedes the click before the comment takes focus.
+function watchCommentClick(
+  root: HTMLElement,
+  source: PdfAnnotationActivationSource,
+): CommentClick | undefined {
+  if (source.kind !== 'root-click' || source.preserveNativeSelection === true) return undefined;
+  const controller = new AbortController();
+  const doc = root.ownerDocument;
+  const outside = (event: Event): void => {
+    if (!event.composedPath().includes(root)) controller.abort();
+  };
+  doc.addEventListener('focusin', outside, true);
+  doc.addEventListener('pointerdown', outside, true);
+  return {
+    kind: 'root-click',
+    controller,
+    stop: () => {
+      doc.removeEventListener('focusin', outside, true);
+      doc.removeEventListener('pointerdown', outside, true);
+    },
+  };
+}
+
 function sidebarFocusActivation(
   source: PdfAnnotationActivationSource,
 ): PdfAnnotationFocusActivation | undefined {
@@ -4472,10 +4499,10 @@ function sidebarFocusActivation(
     : undefined;
 }
 
-function focusActivationOptions(activation: PdfAnnotationFocusActivation | undefined): {
+function focusActivationOptions(activation: FocusOrigin | undefined): {
   readonly activation?: PdfAnnotationFocusActivation | undefined;
 } {
-  return activation === undefined ? {} : { activation };
+  return activation?.kind === 'sidebar' ? { activation } : {};
 }
 
 function deferred<T>(): {

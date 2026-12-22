@@ -393,6 +393,7 @@ export class AnnotationInteractionController {
     try {
       const request: AnnotationEditorPopoverRequest = {
         color: first.color ?? undefined,
+        focusComment: focus.focusComment,
         onClose: (reason, context) => {
           this.releaseAnnotationFocusLease(focus);
           if (revision !== this.activeSelectionRevision) {

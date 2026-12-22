@@ -583,6 +583,8 @@ describe('PDF annotation interaction integration', () => {
     eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: manager });
     const annotation = nativeAnnotation('', 'persisted-highlight');
     editor.setAnnotationProjection([{ annotation, stableId: 'persisted-highlight' }]);
+    const shell = new ReaderShell(host);
+    const controller = new AnnotationInteractionController(editor, shell, palette);
     const focusKinds: boolean[] = [];
     editor.onAnnotationFocus((focus) => {
       if (focus !== null) {
@@ -599,8 +601,13 @@ describe('PDF annotation interaction integration', () => {
     expect(activationOrder).toEqual(['pdfjs-focus', 'bridge-focus']);
     expect(manager.setSelected).not.toHaveBeenCalled();
     expect(imported.isConnected).toBe(true);
+    const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
+    expect(document.activeElement).toBe(field);
+    expect(field?.selectionStart).toBe(0);
+    controller.destroy();
     editor.destroy();
     bridge.dispose();
+    shell.destroy();
     host.remove();
   });
 

@@ -104,6 +104,27 @@ function editComment(popover: AnnotationEditorPopover, value: string): void {
 }
 
 describe('AnnotationEditorPopover', () => {
+  it('places the caret after the saved comment only on an explicit focus request', () => {
+    const host = document.body.createDiv();
+    const invoker = host.createEl('button');
+    const popover = new AnnotationEditorPopover(host);
+    const annotation = editableAnnotation({ comment: 'Уже есть 📝' });
+    const request = editorRequest({ kind: 'annotation', annotation });
+    invoker.focus();
+    popover.open(request);
+    expect(document.activeElement).toBe(invoker);
+    popover.open({ ...request, focusComment: true });
+    const field = popover.element.querySelector<HTMLTextAreaElement>('textarea');
+    expect(document.activeElement).toBe(field);
+    expect(field?.selectionStart).toBe(annotation.comment.length);
+    expect(field?.selectionEnd).toBe(annotation.comment.length);
+    expect(request.onUpdate).not.toHaveBeenCalled();
+    popover.close('escape', true);
+    expect(document.activeElement).toBe(invoker);
+    popover.destroy();
+    host.remove();
+  });
+
   it('keeps color and deletion available while suppressing unavailable comments', () => {
     const host = document.body.createDiv();
     const popover = new AnnotationEditorPopover(host);
@@ -119,9 +140,10 @@ describe('AnnotationEditorPopover', () => {
       },
     });
     const request = editorRequest({ kind: 'annotation', annotation });
-    popover.open(request);
+    popover.open({ ...request, focusComment: true });
     const comment = popover.element.querySelector<HTMLTextAreaElement>('textarea');
     expect(comment?.disabled).toBe(true);
+    expect(document.activeElement).not.toBe(comment);
     expect(comment?.closest('[hidden]')).not.toBeNull();
     editComment(popover, 'Do not write');
     popover.element.querySelector<HTMLButtonElement>('[data-editor-color="#5fb236"]')?.click();

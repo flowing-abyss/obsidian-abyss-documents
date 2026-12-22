@@ -320,14 +320,20 @@ describe('AbyssDocumentsPlugin', () => {
 
     expect(invalidate.mock.calls.length).toBeGreaterThanOrEqual(5);
   });
-  it('invalidates only PDF cache partitions for public modify, delete, and rename events', async () => {
+  it('invalidates PDF snapshots for modify, delete, and rename after the first reader opens', async () => {
     const app = App.createConfigured__({
       files: { 'Books/Guide.pdf': '', 'Books/Renamed.pdf': '', 'Notes/Guide.md': '' },
     });
     const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
-    const invalidate = vi.spyOn(AnnotationCache.prototype, 'invalidate').mockResolvedValue();
+    const invalidate = vi.spyOn(AnnotationCache.prototype, 'invalidate');
+    const registerView = vi.spyOn(plugin, 'registerView');
     await plugin.onload();
     const pdf = pdfFile(app);
+    app.vault.trigger('modify', pdf);
+    expect(invalidate).not.toHaveBeenCalled();
+    const create = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE)?.[1];
+    if (create === undefined) throw new Error('Expected the document view creator.');
+    create(WorkspaceLeaf.create2__(app).asOriginalType3__());
     const renamed = pdfFile(app, 'Books/Renamed.pdf');
     const markdown = app.vault.getAbstractFileByPath('Notes/Guide.md');
     if (markdown === null) throw new Error('Expected markdown fixture.');

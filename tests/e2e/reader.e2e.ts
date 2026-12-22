@@ -1476,6 +1476,40 @@ describe('PDF reader foundation', () => {
     );
   });
 
+  it('focuses a clicked comment and keeps its icon mounted through dismissal', async () => {
+    await openPdf('Documents/unicode-annotations.pdf');
+    await waitForFirstPage();
+    const icon = $('.abyss-pdf-comment-indicator');
+    await icon.waitForDisplayed();
+    await browser.execute(() => {
+      const marker = document.querySelector('.abyss-pdf-comment-indicator');
+      const page = marker?.closest('.page');
+      if (marker === null || page == null) throw new Error('Missing saved comment indicator.');
+      const observer = new MutationObserver((changes) => {
+        if (changes.some((change) => Array.from(change.removedNodes).includes(marker))) {
+          page.setAttribute('data-marker-removed', '');
+          observer.disconnect();
+        }
+      });
+      observer.observe(page, { childList: true });
+    });
+
+    await $('.annotationLayer .highlightAnnotation').click();
+    const comment = $(`${nativeEditorSelector} textarea[aria-label="Comment"]`);
+    await expect(comment).toBeFocused();
+    await expect(comment).toHaveValue('Unicode annotation #résumé [[Café note]]');
+    await browser
+      .action('pointer')
+      .move({ origin: $('.page[data-page-number="1"]'), x: 20, y: 80 })
+      .down()
+      .up()
+      .perform();
+    await expect($(nativeEditorSelector)).not.toBeDisplayed();
+    await expect($('.annotationLayer .highlightAnnotation')).toBeDisplayed();
+    await expect(icon).toBeDisplayed();
+    await expect($('[data-marker-removed]')).not.toExist();
+  });
+
   it('creates, edits, saves, and reopens an ordinary native Highlight comment', async () => {
     const workingPath = 'Documents/e2e-comment.pdf';
     await resetWorkingPdf('Documents/text-12-pages.pdf', workingPath);
@@ -1769,6 +1803,12 @@ it('projects annotates and searches a PDF from a long Unicode Cyrillic vault pat
   await $('.abyss-annotation-card').waitForExist({ timeout: 10_000 });
   await $('[data-annotation-search]').setValue('Unicode annotation');
   await expect($$('.abyss-annotation-card')).toBeElementsArrayOfSize(1);
+  expect(
+    await browser.executeObsidian(
+      async ({ app }, id) => app.vault.adapter.exists(`${app.vault.configDir}/plugins/${id}/cache`),
+      pluginId,
+    ),
+  ).toBe(false);
   await $('.abyss-annotation-card').click();
   await expect($('[data-control="page-field"]')).toHaveValue('1');
 

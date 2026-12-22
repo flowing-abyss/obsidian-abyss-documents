@@ -10,6 +10,9 @@ describe('bindPdfjsViewerSource', () => {
     );
     expect(bindMarkupLayer(source)).toContain('get abyssAnnotations()');
     expect(() => bindMarkupLayer('')).toThrow(/annotation layer/u);
+    expect(() => bindMarkupLayer(source.replace('toggleEditingMode(isEditing) {', ''))).toThrow(
+      /annotation layer/u,
+    );
     const bound = bindPdfjsSearch(source);
     expect(bound).toContain('case "abyss-hit":');
     expect(bound).toContain('this._scrollMatches = this.#state.type === "again"');

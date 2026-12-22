@@ -485,6 +485,17 @@ describe('PDF reader foundation on Android', () => {
     expect(maximumCards).toBeLessThanOrEqual(32);
   });
 
+  it('focuses the comment field on a single tap on a saved highlight', async () => {
+    await openPdf('Documents/unicode-annotations.pdf');
+    await waitForFirstPage();
+    const mark = '.annotationLayer .highlightAnnotation';
+    await $(mark).waitForDisplayed();
+    await browser.execute('mobile: clickGesture', await nativeCenter(mark));
+    const field = $('textarea[aria-label="Comment"]');
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('Unicode annotation #résumé [[Café note]]');
+  });
+
   it('keeps the annotation comment focused and visible after the keyboard opens', async () => {
     await openPdf('Documents/unicode-annotations.pdf');
     await waitForFirstPage();

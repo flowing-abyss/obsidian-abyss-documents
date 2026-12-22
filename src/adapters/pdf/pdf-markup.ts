@@ -157,21 +157,18 @@ export class PdfMarkup {
     return { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
   }
 
-  activate(id: string, source: AnnotationActivationSource): boolean {
+  activate(id: string, source: AnnotationActivationSource | null): boolean {
     const mark = this.marks.get(id);
     if (mark === undefined) return false;
     if (this.ambiguous.has(id)) throw new Error('Duplicate annotation name on this page.');
     const view = this.host.view(mark.pageIndex);
     if (view === undefined) return false;
     this.select(id);
-    const position = source.clientPosition ?? this.position(id);
-    const activation =
-      source.kind === 'sidebar' && source.rowId !== undefined
-        ? { kind: 'sidebar' as const, rowId: source.rowId }
-        : undefined;
+    const position = source?.clientPosition ?? this.position(id);
+
     this.host.focus(
       {
-        activation,
+        ...markupFocusOptions(source),
         position,
         annotations: [asDocumentMark(mark, view)],
         editable: true,
@@ -211,7 +208,7 @@ export class PdfMarkup {
 
   private create(mark: Mark): void {
     this.commit(null, mark);
-    this.activate(mark.key, { kind: 'root-click' });
+    this.activate(mark.key, null);
   }
   private commit(before: Mark | null, after: Mark | null): void {
     const fallback = before ?? after;
@@ -343,4 +340,12 @@ function validGesture(kind: MarkupTool, a: AnnotationPoint, b: AnnotationPoint):
   const w = Math.abs(a.x - b.x),
     h = Math.abs(a.y - b.y);
   return kind === 'arrow' ? Math.hypot(w, h) > 3 : Math.min(w, h) > 2;
+}
+
+function markupFocusOptions(
+  source: AnnotationActivationSource | null,
+): Pick<AnnotationFocus, 'activation' | 'focusComment'> {
+  if (source?.kind === 'sidebar' && source.rowId !== undefined)
+    return { activation: { kind: 'sidebar', rowId: source.rowId } };
+  return { focusComment: source?.kind === 'root-click' && source.preserveNativeSelection !== true };
 }

@@ -46,6 +46,7 @@ export interface AnnotationEditorCloseContext {
 }
 
 export interface AnnotationEditorPopoverRequest {
+  readonly focusComment?: boolean | undefined;
   readonly onCopyImage?: ((annotation: DocumentAnnotation) => void) | undefined;
   readonly target: AnnotationEditorTarget;
   readonly palette: readonly AnnotationPaletteEntry[];
@@ -480,7 +481,15 @@ export class AnnotationEditorPopover {
     this.resizeComment();
     this.place(anchor, request.target);
     this.observeLiveAnchor(request);
+    if (request.focusComment === true) this.focusComment(request.target);
     return true;
+  }
+
+  private focusComment(target: AnnotationEditorTarget): void {
+    if (target.kind !== 'annotation' || this.commentInput.disabled) return;
+    const end = this.commentInput.value.length;
+    this.commentInput.setSelectionRange(end, end);
+    this.commentInput.focus({ preventScroll: true });
   }
 
   close(

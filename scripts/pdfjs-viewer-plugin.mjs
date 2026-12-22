@@ -66,12 +66,34 @@ $&`,
   return source;
 }
 
-// Reuse the annotation layer's page read, including at a new zoom level.
+// PDF.js resets the page between the canvas and editor paints. Keep our page
+// overlays only for this transition, so zoom and eviction still remove them.
+// https://github.com/mozilla/pdf.js/blob/v6.5.438/web/pdf_page_view.js
 export function bindMarkupLayer(source) {
-  const marker = '#annotations = null;';
-  if (source.split(marker).length !== 2)
-    throw new Error('PDF.js annotation layer binding changed.');
-  return source.replace(marker, '$&\n  get abyssAnnotations() { return this.#annotations; }');
+  function replace(before, after) {
+    if (source.split(before).length !== 2)
+      throw new Error(`PDF.js annotation layer binding changed at ${before}`);
+    source = source.replace(before, after);
+  }
+  replace('#annotations = null;', '$&\n  get abyssAnnotations() { return this.#annotations; }');
+  replace(
+    '    preserveDetailViewState = false\n  } = {}) {\n    const keepPdfBugGroups',
+    '    keepAbyssOverlays = false,\n$&',
+  );
+  replace(
+    `  toggleEditingMode(isEditing) {
+    this.#isEditing = isEditing;
+    if (!this.hasEditableAnnotations()) {
+      return;
+    }
+    this.reset({`,
+    '$&\n      keepAbyssOverlays: true,',
+  );
+  replace(
+    '      if (keepPdfBugGroups && node.classList.contains("pdfBugGroupsLayer")) {',
+    '      if (keepAbyssOverlays && node.matches?.(".abyss-pdf-comment-indicator, .abyss-pdf-markup")) continue;\n$&',
+  );
+  return source;
 }
 
 export function createPdfjsViewerPlugin() {

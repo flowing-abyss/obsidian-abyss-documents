@@ -4483,6 +4483,71 @@ describe('PdfAnnotationEditor lifecycle', () => {
     }
   });
 
+  it.each(['focus', 'pointer'])(
+    'cancels a delayed click after %s moves outside the PDF',
+    async (move) => {
+      const current = fixture();
+      current.eventBus.dispatch('annotationeditoruimanager', {
+        source: current.viewer,
+        uiManager: manager(selectedEditor('late', 9)),
+      });
+      const resolution = deferred<DocumentAnnotation | null>();
+      current.editor.setAnnotationResolver(async () => resolution.promise);
+      const search = document.body.createEl('input');
+      try {
+        const request = current.editor.focusAnnotation('late', { kind: 'root-click' });
+        if (move === 'focus') search.focus();
+        else search.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+        resolution.resolve(createdAnnotation('', { id: 'late' }));
+        await expect(request).resolves.toBe('cancelled');
+        expect(current.commentBridge.focusAnnotation).not.toHaveBeenCalled();
+      } finally {
+        search.remove();
+        current.editor.destroy();
+      }
+    },
+  );
+
+  it('restores text selection when focus leaves during native comment activation', async () => {
+    const current = fixture();
+    const uiManager = manager(selectedEditor('late', 9));
+    current.eventBus.dispatch('annotationeditoruimanager', { source: current.viewer, uiManager });
+    const annotation = createdAnnotation('', { id: 'late' });
+    current.editor.setAnnotationProjection([{ annotation, stableId: 'late' }]);
+    const search = document.body.createEl('input');
+    try {
+      current.commentBridge.focusAnnotation.mockImplementationOnce(async () => {
+        search.focus();
+        return true;
+      });
+      await expect(current.editor.focusAnnotation('late', { kind: 'root-click' })).resolves.toBe(
+        'cancelled',
+      );
+      expect(current.editor.hasContextualEdit).toBe(false);
+      expect(current.viewer.annotationEditorMode).toBe(0);
+      expect(uiManager.disableUserSelect.mock.calls).toEqual([[true], [false]]);
+      expect(document.activeElement).toBe(search);
+    } finally {
+      search.remove();
+      current.editor.destroy();
+    }
+  });
+
+  it('does not reuse a pending comment click for a context request on the same mark', async () => {
+    const current = fixture();
+    current.eventBus.dispatch('annotationeditoruimanager', {
+      source: current.viewer,
+      uiManager: manager(selectedEditor('same', 9)),
+    });
+    const resolution = deferred<DocumentAnnotation | null>();
+    current.editor.setAnnotationResolver(async () => resolution.promise);
+    const first = current.editor.focusAnnotation('same', { kind: 'root-click' });
+    const second = current.editor.focusAnnotation('same', { kind: 'root-context' });
+    resolution.resolve(createdAnnotation('', { id: 'same' }));
+    await expect(Promise.all([first, second])).resolves.toEqual(['cancelled', 'editable']);
+    current.editor.destroy();
+  });
+
   it('coalesces a double activation of the same persisted id', async () => {
     const current = fixture();
     const annotation = createdAnnotation('', { id: 'double' });

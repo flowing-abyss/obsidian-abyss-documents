@@ -119,6 +119,7 @@ describe('PDF markup tools', () => {
       s.layer.setTool(tool);
       expect(s.layer.selection(selection)).toBe(true);
       expect(s.annotation()).toMatchObject({ selectedText: 'two lines', type: tool });
+      expect(s.focus.mock.lastCall?.[0].focusComment).not.toBe(true);
       expect(s.storage.setValue.mock.calls[0]?.[1]).toMatchObject({
         quadPoints: [15, 290, 60, 290, 15, 280, 60, 280, 15, 280, 60, 280, 15, 270, 60, 270],
       });
@@ -143,6 +144,7 @@ describe('PDF markup tools', () => {
     s.layer.render(0);
     expect(s.layer.activate(id, { kind: 'root-click', clientPosition: { x: 1, y: 3 } })).toBe(true);
     expect(s.annotation()).toMatchObject({ comment: 'prior', identity: { id }, type: 'text-note' });
+    expect(s.focus.mock.lastCall?.[0].focusComment).toBe(true);
     s.layer.remove(id);
     expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({ id: '7R', deleted: true });
     s.layer.render(0);

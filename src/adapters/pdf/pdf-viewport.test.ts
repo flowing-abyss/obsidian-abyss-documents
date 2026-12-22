@@ -618,6 +618,30 @@ describe('PdfDocumentViewport', () => {
     }
   });
 
+  it('keeps the second page marker while its annotation layer awaits repaint', async () => {
+    const { host, runtime, viewport } = await annotationBarrierFixture([['first'], ['note']]);
+    const page = host.querySelector<HTMLElement>('[data-page-number="2"]');
+    const note = host.querySelector<HTMLElement>('[data-annotation-id="note"]');
+    if (page === null || note === null) throw new Error('Missing second page annotation');
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 800));
+    const bounds = vi.spyOn(note, 'getBoundingClientRect');
+    note.dataset['comment'] = 'note';
+    dispatchAnnotationLayer(runtime, 2);
+    const icon = page.querySelector('.abyss-pdf-comment-indicator');
+    expect(icon).not.toBeNull();
+    bounds.mockReturnValue(new DOMRect());
+    dispatchAnnotationLayer(runtime, 1);
+    expect(page.querySelector('.abyss-pdf-comment-indicator')).toBe(icon);
+    bounds.mockReturnValue(new DOMRect(20, 10, 100, 8));
+    dispatchAnnotationLayer(runtime, 2);
+    expect(page.querySelector('.abyss-pdf-comment-indicator')).toBe(icon);
+    bounds.mockReturnValue(new DOMRect());
+    note.dataset['comment'] = '';
+    dispatchAnnotationLayer(runtime, 1);
+    expect(page.querySelector('.abyss-pdf-comment-indicator')).toBeNull();
+    await viewport.destroy();
+  });
+
   it('prefers live comments over stale originals regardless of layer order', async () => {
     const { host, runtime, eventBus, viewer, viewport } = await annotationBarrierFixture([
       ['note'],

@@ -300,12 +300,9 @@ export default class AbyssDocumentsPlugin extends Plugin {
   override onload(): Promise<void> | void {
     beginPluginActivation(this.manifest.version);
     try {
-      // Cache entries can become stale even before the first reader opens.
-      const cache = new AnnotationCache(this.app.vault.adapter, this.app.vault.configDir);
-      this.registerAnnotationCacheInvalidation(cache);
       let services: AbyssDocumentViewServices | undefined;
       this.registerView(DOCUMENT_VIEW_TYPE, (leaf) => {
-        services ??= this.createReaderServices(cache);
+        services ??= this.createReaderServices();
         return new AbyssDocumentView(leaf, services);
       });
       // Obsidian owns the PDF extension. Hand off only settled core PDF leaves.
@@ -316,7 +313,9 @@ export default class AbyssDocumentsPlugin extends Plugin {
     }
   }
 
-  private createReaderServices(annotationCache: AnnotationCache): AbyssDocumentViewServices {
+  private createReaderServices(): AbyssDocumentViewServices {
+    const annotationCache = new AnnotationCache();
+    this.registerAnnotationCacheInvalidation(annotationCache);
     this.register(installPdfEditorDocumentMetrics(this.app.workspace.containerEl.ownerDocument));
     const store = new PluginDataStore(this);
     this.store = store;

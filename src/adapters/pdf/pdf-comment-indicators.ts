@@ -44,7 +44,7 @@ export function markCommentIndicator({ div: page, viewport }: MarkupView, mark: 
 export class PdfCommentIndicators {
   private readonly original = new WeakMap<readonly unknown[], ReadonlySet<string>>();
   private readonly visible = new Map<string, HTMLElement>();
-  private readonly pending = new Map<string, Position | null>();
+  private readonly pending = new Map<string, Position | 'keep' | null>();
 
   private saved(raw: readonly unknown[] | null | undefined, id: string): boolean {
     if (raw == null) return false;
@@ -85,7 +85,12 @@ export class PdfCommentIndicators {
     box: AnnotationPageBox['box'],
     rect: DOMRect,
   ): void {
-    if (box.width <= 0 || box.height <= 0 || rect.width === 0) return;
+    if (box.width <= 0 || box.height <= 0 || rect.width === 0) {
+      // A neighbouring page can finish repainting while this layer is still hidden.
+      if (!this.pending.has(id) && this.visible.get(id)?.parentElement === page)
+        this.pending.set(id, 'keep');
+      return;
+    }
     this.pending.set(id, {
       page,
       x: (rect.right - box.left) / box.width,
@@ -100,7 +105,8 @@ export class PdfCommentIndicators {
       this.visible.delete(id);
     }
     for (const [id, position] of this.pending)
-      if (position !== null) this.visible.set(id, draw(position, this.visible.get(id)));
+      if (position !== null && position !== 'keep')
+        this.visible.set(id, draw(position, this.visible.get(id)));
     this.pending.clear();
   }
 

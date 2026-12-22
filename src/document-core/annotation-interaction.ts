@@ -26,6 +26,7 @@ export interface AnnotationFocus {
   readonly activation?: AnnotationFocusActivation | undefined;
   readonly annotations: readonly DocumentAnnotation[];
   readonly editable: boolean;
+  readonly focusComment?: boolean | undefined;
   readonly lease?: AnnotationFocusLease | undefined;
   readonly position?: { readonly x: number; readonly y: number } | undefined;
 }

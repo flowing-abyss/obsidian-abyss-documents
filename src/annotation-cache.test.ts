@@ -1,34 +1,8 @@
-import type { DataAdapter } from 'obsidian';
-import { describe, expect, it, vi } from 'vitest';
-import { AnnotationCache, type AnnotationCacheV2 } from './annotation-cache.js';
-import { asAnnotationId } from './document-core/annotations.js';
+import { describe, expect, it } from 'vitest';
+import { AnnotationCache, StaleAnnotationCacheReadError } from './annotation-cache.js';
+import { asAnnotationId, type DocumentAnnotation } from './document-core/annotations.js';
 
-const CONFIG_DIR = '.config-test';
-
-function adapter(initial: Record<string, string> = {}) {
-  const files = new Map(Object.entries(initial));
-  const read = vi.fn(async (path: string) => {
-    const found = files.get(path);
-    if (found === undefined) throw new Error('missing');
-    return found;
-  });
-  const write = vi.fn(async (path: string, data: string) => {
-    files.set(path, data);
-  });
-  const value = {
-    exists: vi.fn(async (path: string) => files.has(path)),
-    read,
-    write,
-    mkdir: vi.fn(async () => undefined),
-    remove: vi.fn(async (path: string) => {
-      files.delete(path);
-    }),
-  } as unknown as DataAdapter;
-  return { files, read, value, write };
-}
-
-const record: AnnotationCacheV2 = {
-  version: 2,
+const record = {
   documentPath: 'Books/Guide.pdf',
   fingerprint: 'fp',
   annotations: [
@@ -61,406 +35,82 @@ const record: AnnotationCacheV2 = {
         },
       },
     },
-  ],
+  ] satisfies DocumentAnnotation[],
 };
 
-function cachedAnnotation(): Record<string, unknown> {
-  return JSON.parse(JSON.stringify(record.annotations[0])) as Record<string, unknown>;
-}
-
 describe('AnnotationCache', () => {
-  it('re-extracts old PDF rows that allow comments to replace a FreeText label', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const path = await cache.partitionPath(record.documentPath);
-    fixture.files.set(
-      path,
-      JSON.stringify({
-        ...record,
-        annotations: [{ ...cachedAnnotation(), type: 'free-text' }],
-      }),
-    );
-    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-  });
-
-  it('ignores an annotations-v1 partition containing structural rows and writability state', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const currentPath = await cache.partitionPath(record.documentPath);
-    const oldPath = currentPath.replace('/annotations-v2/', '/annotations-v1/');
-    fixture.files.set(
-      oldPath,
-      JSON.stringify({
-        ...record,
-        version: 1,
-        annotations: [
-          {
-            ...cachedAnnotation(),
-            type: 'unsupported',
-            externalType: 'Link',
-            writable: false,
-          },
-        ],
-      }),
-    );
-
-    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-    expect(fixture.files.has(oldPath)).toBe(true);
-  });
-
-  it('writes cache v2 without transient materialization or binding state', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const transient = {
-      ...record,
-      pendingRevision: 7,
-      annotations: record.annotations.map((annotation) => ({
-        ...annotation,
-        materialized: true,
-        bound: { nativeId: 'temporary-binding' },
-      })),
-    };
-
-    await cache.write(transient);
-
-    const payload = JSON.parse([...fixture.files.values()][0] ?? 'null') as Record<string, unknown>;
-    expect(payload['version']).toBe(2);
-    expect(payload).not.toHaveProperty('pendingRevision');
-    expect((payload['annotations'] as unknown[])[0]).not.toHaveProperty('materialized');
-    expect((payload['annotations'] as unknown[])[0]).not.toHaveProperty('bound');
-  });
-
-  it('uses a bounded SHA-256 partition for long Cyrillic paths and still verifies the source path', async () => {
-    const documentPath =
-      'Библиотека/Очень длинное название документа на русском языке с повторяющимися словами и символами.pdf';
-    const neighboringPath = documentPath.replace('символами', 'символом');
-    expect(
-      new TextEncoder().encode(`${encodeURIComponent(documentPath)}.json`).byteLength,
-    ).toBeGreaterThan(255);
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-
-    const path = await cache.partitionPath(documentPath);
-    const repeatedPath = await cache.partitionPath(documentPath);
-    const neighboringPartition = await cache.partitionPath(neighboringPath);
-    const basename = path.slice(path.lastIndexOf('/') + 1);
-
-    expect(path).toBe(repeatedPath);
-    expect(basename).toMatch(/^[0-9a-f]{64}\.json$/u);
-    expect(new TextEncoder().encode(basename).byteLength).toBeLessThanOrEqual(255);
-    expect(neighboringPartition).not.toBe(path);
-
-    const longPathRecord = { ...record, documentPath };
-    await cache.write(longPathRecord);
-    await expect(cache.read(documentPath, record.fingerprint)).resolves.toEqual(record.annotations);
-    await expect(cache.read(neighboringPath, record.fingerprint)).resolves.toBeNull();
-  });
-
-  it('stores the derived partition below configDir and reads only a matching fingerprint', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
+  it('only reuses the same PDF revision during the current plugin session', async () => {
+    const cache = new AnnotationCache();
+    const { documentPath, fingerprint, annotations } = record;
     await cache.write(record);
-
-    expect([...fixture.files.keys()][0]).toMatch(
-      /^\.config-test\/plugins\/abyss-documents\/cache\/annotations-v2\//u,
-    );
-    await expect(cache.read('Books/Guide.pdf', 'fp')).resolves.toEqual(record.annotations);
-    await expect(cache.read('Books/Guide.pdf', 'other')).resolves.toBeNull();
+    expect(await cache.read(documentPath, fingerprint)).toEqual(annotations);
+    expect(await cache.read(documentPath, 'updated')).toBeNull();
+    expect(await cache.read('Another.pdf', fingerprint)).toBeNull();
+    expect(await new AnnotationCache().read(documentPath, fingerprint)).toBeNull();
   });
 
-  it.each(['not json', JSON.stringify({ ...record, version: 3 })])(
-    'deletes a corrupt or future cache partition and permits a rebuild: %s',
-    async (payload) => {
-      const fixture = adapter();
-      const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-      const path = await cache.partitionPath(record.documentPath);
-      fixture.files.set(path, payload);
-
-      await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-      expect(fixture.files.has(path)).toBe(false);
-      await cache.write(record);
-      expect(fixture.files.has(path)).toBe(true);
-    },
-  );
-
-  it('deletes a partition containing malformed annotation records', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const path = await cache.partitionPath(record.documentPath);
-    fixture.files.set(path, JSON.stringify({ ...record, annotations: [{}] }));
-    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-    expect(fixture.files.has(path)).toBe(false);
+  it('keeps an empty extraction distinct from a cache miss', async () => {
+    const cache = new AnnotationCache();
+    await cache.write({ ...record, annotations: [] });
+    expect(await cache.read(record.documentPath, record.fingerprint)).toEqual([]);
   });
 
-  it.each([null, { identity: {}, type: 'highlight' }, { identity: {}, anchor: {} }])(
-    'deletes malformed cache annotation shape %#',
-    async (annotation) => {
-      const fixture = adapter();
-      const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-      const path = await cache.partitionPath(record.documentPath);
-      fixture.files.set(path, JSON.stringify({ ...record, annotations: [annotation] }));
-      await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-    },
-  );
+  it('drops transient viewer bindings and isolates the cached snapshot from edits', async () => {
+    const cache = new AnnotationCache();
+    const annotations = record.annotations.map((row) => ({
+      ...row,
+      tags: [...row.tags],
+      bound: { nativeId: 'live' },
+    }));
+    await cache.write({ ...record, annotations });
+    annotations[0]?.tags.push('unsaved');
+    const read = () => cache.read(record.documentPath, record.fingerprint);
+    const first = await read();
+    expect(first).toEqual(record.annotations);
+    expect((await read())?.[0]).not.toBe(first?.[0]);
+  });
 
-  it.each([
-    ['missing tags', { tags: undefined }],
-    ['null links', { links: null }],
-    ['wrong comment type', { comment: 4 }],
-    ['unknown annotation discriminant', { type: 'unrecognized-markup' }],
-    ['malformed identity', { identity: { kind: 'stable', id: '' } }],
-    ['malformed anchor', { anchor: { kind: 'fixed-page', pageIndex: -1 } }],
-    [
-      'malformed nested geometry',
+  it('evicts the least recently read document and rejects its delayed extraction', async () => {
+    const cache = new AnnotationCache();
+    const path = (i: number) => `Books/${i}.pdf`;
+    const stale = cache.generation(path(1));
+    for (let i = 1; i <= 8; i++) await cache.write({ ...record, documentPath: path(i) });
+    expect(await cache.read(path(1), 'fp')).toEqual(record.annotations);
+    await cache.write({ ...record, documentPath: path(9) });
+    expect(await cache.read(path(1), 'fp')).toEqual(record.annotations);
+    expect(await cache.read(path(2), 'fp')).toBeNull();
+    for (let i = 10; i <= 18; i++) await cache.write({ ...record, documentPath: path(i) });
+    expect(await cache.write({ ...record, documentPath: path(1) }, stale)).toBe(false);
+  });
+
+  it('skips oversized snapshots without losing the next usable revision', async () => {
+    const cache = new AnnotationCache();
+    const huge = record.annotations.flatMap((row) => [
+      { ...row, comment: 'x'.repeat(2 ** 21) },
       {
-        anchor: {
-          kind: 'fixed-page',
-          pageIndex: 0,
-          coordinateSpace: 'page-points-top-left',
-          geometry: { kind: 'rectangle', rectangle: { x: 0, y: null, width: 1, height: 1 } },
+        ...row,
+        get comment(): string {
+          throw new Error('Rows after the size limit should not be serialized.');
         },
       },
-    ],
-    ['malformed capabilities', { capabilities: { geometry: { available: true } } }],
-  ])('deletes a cache record with %s', async (_label, override) => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const path = await cache.partitionPath(record.documentPath);
-    fixture.files.set(
-      path,
-      JSON.stringify({
-        ...record,
-        annotations: [{ ...record.annotations[0], ...override }],
-      }),
-    );
-
-    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-    expect(fixture.files.has(path)).toBe(false);
+    ]);
+    expect(await cache.write({ ...record, annotations: huge })).toBe(false);
+    expect(await cache.read(record.documentPath, 'fp')).toBeNull();
+    expect(await cache.write(record)).toBe(true);
+    expect(await cache.read(record.documentPath, 'fp')).toEqual(record.annotations);
   });
 
-  it('accepts every persisted annotation, anchor, geometry, identity, and reason discriminant', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const path = await cache.partitionPath(record.documentPath);
-    const types = ['highlight', 'underline', 'ink', 'text-note', 'free-text', 'unsupported'];
-    const reasons = [
-      'document-read-only',
-      'signed-document',
-      'encrypted-document',
-      'permission-restricted',
-      'pure-xfa',
-      'unsupported-annotation',
-      'unsupported-adapter',
-      'identity-conflict',
-      'lossy-conversion',
-    ];
-    const geometries = [
-      { kind: 'point', point: { x: 1, y: 2 } },
-      { kind: 'rectangle', rectangle: { x: 1, y: 2, width: 3, height: 4 } },
-      {
-        kind: 'quadrilaterals',
-        quadrilaterals: [
-          {
-            bottomLeft: { x: 1, y: 2 },
-            bottomRight: { x: 3, y: 2 },
-            topLeft: { x: 1, y: 4 },
-            topRight: { x: 3, y: 4 },
-          },
-        ],
-      },
-      { kind: 'ink', paths: [[{ x: 1, y: 2 }]] },
-    ];
-    const annotations = reasons.map((code, index) => {
-      const value = cachedAnnotation();
-      value['type'] = types[index % types.length];
-      value['identity'] = { kind: 'legacy', fingerprint: `legacy-${index}` };
-      value['externalType'] = 'pdf-type';
-      value['createdAt'] = '2026-08-11T12:00:00.000Z';
-      value['modifiedAt'] = '2026-08-12T12:00:00.000Z';
-      value['anchor'] =
-        index === 0
-          ? {
-              kind: 'reflowable-text',
-              selector: { exact: 'text', prefix: '', suffix: '' },
-              progression: 0.5,
-            }
-          : {
-              kind: 'fixed-page',
-              pageIndex: index,
-              coordinateSpace: 'page-points-top-left',
-              geometry: geometries[index % geometries.length],
-            };
-      const unavailable = { available: false, reason: { code, message: 'Unavailable' } };
-      value['capabilities'] = {
-        geometry: unavailable,
-        comment: unavailable,
-        color: unavailable,
-        deletion: unavailable,
-        metadata: unavailable,
-        conversions: { highlight: unavailable, underline: unavailable },
-      };
-      return value;
-    });
-    fixture.files.set(path, JSON.stringify({ ...record, annotations }));
-
-    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toHaveLength(9);
-  });
-
-  it.each([
-    ['empty document path', { documentPath: '' }],
-    ['empty fingerprint', { fingerprint: '' }],
-    ['non-array annotations', { annotations: null }],
-  ])('deletes malformed cache root: %s', async (_label, override) => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const path = await cache.partitionPath(record.documentPath);
-    fixture.files.set(path, JSON.stringify({ ...record, ...override }));
-    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-  });
-
-  it.each([
-    ['external type', { externalType: 2 }],
-    ['color', { color: 2 }],
-    ['selected text', { selectedText: [] }],
-    ['author', { author: null }],
-    ['created timestamp type', { createdAt: 4 }],
-    ['created timestamp value', { createdAt: 'not-a-date' }],
-    ['modified timestamp normalization', { modifiedAt: '2026-08-11' }],
-    ['tag entry', { tags: ['ok', 2] }],
-    ['link entry', { links: [null] }],
-    ['legacy identity', { identity: { kind: 'legacy', fingerprint: '' } }],
-    ['identity record', { identity: [] }],
-    ['anchor record', { anchor: null }],
-    [
-      'reflowable selector',
-      { anchor: { kind: 'reflowable-text', selector: null, progression: null } },
-    ],
-    [
-      'reflowable selector exact',
-      {
-        anchor: {
-          kind: 'reflowable-text',
-          selector: { exact: 1, prefix: '', suffix: '' },
-          progression: null,
-        },
-      },
-    ],
-    [
-      'reflowable progression',
-      {
-        anchor: {
-          kind: 'reflowable-text',
-          selector: { exact: '', prefix: '', suffix: '' },
-          progression: 2,
-        },
-      },
-    ],
-    [
-      'rectangle size',
-      {
-        anchor: {
-          kind: 'fixed-page',
-          pageIndex: 0,
-          coordinateSpace: 'page-points-top-left',
-          geometry: { kind: 'rectangle', rectangle: { x: 0, y: 0, width: -1, height: 1 } },
-        },
-      },
-    ],
-    [
-      'quadrilateral point',
-      {
-        anchor: {
-          kind: 'fixed-page',
-          pageIndex: 0,
-          coordinateSpace: 'page-points-top-left',
-          geometry: { kind: 'quadrilaterals', quadrilaterals: [{ topLeft: null }] },
-        },
-      },
-    ],
-    [
-      'ink path',
-      {
-        anchor: {
-          kind: 'fixed-page',
-          pageIndex: 0,
-          coordinateSpace: 'page-points-top-left',
-          geometry: { kind: 'ink', paths: [null] },
-        },
-      },
-    ],
-    ['capability reason', { capabilities: { conversions: {} } }],
-  ])('rejects malformed nested persisted field: %s', async (_label, override) => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const path = await cache.partitionPath(record.documentPath);
-    fixture.files.set(
-      path,
-      JSON.stringify({ ...record, annotations: [{ ...cachedAnnotation(), ...override }] }),
-    );
-    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-  });
-
-  it('invalidates modify/delete and moves no derived state on rename', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    await cache.write(record);
-    await cache.invalidate(record.documentPath);
-    expect(fixture.files.size).toBe(0);
-  });
-
-  it('rejects a stale extraction write after invalidation advances the generation', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
+  it('rejects stale reads and writes after invalidation even if the same path is reused', async () => {
+    const cache = new AnnotationCache();
     const generation = cache.generation(record.documentPath);
+    await cache.write(record, generation);
     await cache.invalidate(record.documentPath);
-
-    await expect(cache.write(record, generation)).resolves.toBe(false);
-    expect(fixture.files.size).toBe(0);
-    await expect(cache.write(record, cache.generation(record.documentPath))).resolves.toBe(true);
-  });
-
-  it('removes a write invalidated while the adapter is persisting it', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    fixture.write.mockImplementation(async (path, data) => {
-      fixture.files.set(path, data);
-      await cache.invalidate(record.documentPath);
-    });
-
-    await expect(cache.write(record)).resolves.toBe(false);
-    expect(fixture.files.size).toBe(0);
-  });
-
-  it('rejects a read invalidated while the adapter is loading it', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const path = await cache.partitionPath(record.documentPath);
-    fixture.files.set(path, JSON.stringify(record));
-    let releaseRead: (() => void) | undefined;
-    const blocked = new Promise<void>((resolve) => {
-      releaseRead = resolve;
-    });
-    fixture.read.mockImplementation(async () => {
-      await blocked;
-      return JSON.stringify(record);
-    });
-    const generation = cache.generation(record.documentPath);
-    const reading = cache.read(record.documentPath, record.fingerprint, generation);
-    await vi.waitFor(() => {
-      expect(fixture.read).toHaveBeenCalled();
-    });
-    await cache.invalidate(record.documentPath);
-    releaseRead?.();
-
-    await expect(reading).rejects.toMatchObject({ name: 'AbortError' });
-  });
-
-  it('rejects valid-shaped data for a different path without deleting it', async () => {
-    const fixture = adapter();
-    const cache = new AnnotationCache(fixture.value, CONFIG_DIR);
-    const path = await cache.partitionPath(record.documentPath);
-    fixture.files.set(path, JSON.stringify({ ...record, documentPath: 'Other.pdf' }));
-    await expect(cache.read(record.documentPath, record.fingerprint)).resolves.toBeNull();
-    expect(fixture.files.has(path)).toBe(true);
+    expect(await cache.read(record.documentPath, 'fp')).toBeNull();
+    await cache.write({ ...record, fingerprint: 'new' });
+    await expect(cache.read(record.documentPath, 'fp', generation)).rejects.toBeInstanceOf(
+      StaleAnnotationCacheReadError,
+    );
+    expect(await cache.write(record, generation)).toBe(false);
+    expect(await cache.read(record.documentPath, 'new')).toEqual(record.annotations);
   });
 });
