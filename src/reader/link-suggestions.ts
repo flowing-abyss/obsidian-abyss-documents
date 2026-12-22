@@ -104,24 +104,23 @@ export class LinkSuggestionService implements AnnotationSuggestionProvider {
   ): readonly AnnotationSuggestion[] {
     if (kind === 'tag') return this.suggestTags(query);
     const key = normalize(query.trim());
-    const suggestions: AnnotationSuggestion[] = [];
+    const matches: Array<{ display: string; file: TFile }> = [];
     for (const candidate of this.index().links) {
-      const display = candidate.names.find((name) => normalize(name).includes(key));
-      if (display === undefined) continue;
-      const alias = display === candidate.file.basename ? undefined : display;
-      suggestions.push({
-        display,
-        path: candidate.file.path,
-        insertion: this.fileManager.generateMarkdownLink(
-          candidate.file,
-          sourcePath,
-          undefined,
-          alias,
-        ),
-      });
+      const display =
+        key.length === 0
+          ? candidate.names[0]
+          : candidate.names.find((name) => normalize(name).includes(key));
+      if (display !== undefined) matches.push({ display, file: candidate.file });
     }
-    suggestions.sort((left, right) => left.display.localeCompare(right.display));
-    return suggestions.slice(0, 50);
+    matches.sort((left, right) => left.display.localeCompare(right.display));
+    return matches.slice(0, 50).map(({ display, file }) => {
+      const alias = display === file.basename ? undefined : display;
+      return {
+        display,
+        path: file.path,
+        insertion: this.fileManager.generateMarkdownLink(file, sourcePath, undefined, alias),
+      };
+    });
   }
 
   invalidate(): void {

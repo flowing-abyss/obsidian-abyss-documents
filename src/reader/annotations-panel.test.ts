@@ -2820,6 +2820,54 @@ describe('area cards', () => {
     expect(observers.size).toBe(0);
   });
 
+  it('limits concurrent previews per panel and drops hidden or disposed work after a failure', async () => {
+    const { observers, createObjectURL } = previewEnvironment();
+    const finish: Array<(blob: Blob) => void> = [];
+    const renderAreaThumbnail = vi
+      .fn(
+        () =>
+          new Promise<Blob>((resolve) => {
+            finish.push(resolve);
+          }),
+      )
+      .mockRejectedValueOnce(new Error('Broken page'));
+    const options = { onNavigate: vi.fn(), canCopyText: true, renderAreaThumbnail };
+    const panel = new AnnotationsPanel(createDiv(), options);
+    const other = new AnnotationsPanel(createDiv(), options);
+    const rows = Array.from({ length: 5 }, (_, i) => ({
+      key: String(i),
+      nativeId: String(i),
+      writable: true,
+      annotation: area(i),
+    }));
+    try {
+      panel.setProjectedAnnotations(rows);
+      const signals = [...observers.values()];
+      expect(signals).toHaveLength(5);
+      for (const notify of signals) notify(true);
+      expect(renderAreaThumbnail).toHaveBeenCalledTimes(2);
+      signals[2]?.(false);
+      other.setProjectedAnnotations(rows.slice(0, 1));
+      for (const notify of observers.values()) {
+        if (!signals.includes(notify)) notify(true);
+      }
+      expect(renderAreaThumbnail).toHaveBeenCalledTimes(3);
+      await vi.waitFor(() => {
+        expect(renderAreaThumbnail).toHaveBeenNthCalledWith(4, rows[3]?.annotation);
+      });
+      panel.setProjectedAnnotations([]);
+      other.destroy();
+      expect(observers.size).toBe(0);
+      for (const resolve of finish) resolve(new Blob(['late']));
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
+      expect(renderAreaThumbnail).toHaveBeenCalledTimes(4);
+      expect(createObjectURL).not.toHaveBeenCalled();
+    } finally {
+      panel.destroy();
+      other.destroy();
+    }
+  });
+
   it('discards an undecodable preview without losing the area card or revoking its URL twice', async () => {
     const root = createDiv();
     const { show, revokeObjectURL } = previewEnvironment();

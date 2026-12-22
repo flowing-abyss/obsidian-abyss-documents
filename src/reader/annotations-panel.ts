@@ -65,6 +65,7 @@ export interface ResolvedAnnotationPanelActivation extends AnnotationPanelActiva
 }
 
 type AreaImageAction = 'copy' | 'save' | 'insert';
+const MAX_ACTIVE_THUMBNAILS = 2;
 
 interface AreaThumbnail {
   readonly anchor: DocumentAnnotation['anchor'];
@@ -99,6 +100,8 @@ export class AnnotationsPanel {
   private readonly footer: HTMLElement;
   private readonly menus: ReaderMenus;
   private readonly thumbnails = new Map<string, AreaThumbnail>();
+  private readonly pendingThumbnails = new Set<() => void>();
+  private activeThumbnails = 0;
   private readonly gestures = new Map<string, LongPressMenuGesture>();
   private readonly clearColors: HTMLButtonElement;
   private readonly list: HTMLElement;
@@ -850,6 +853,15 @@ export class AnnotationsPanel {
     return header;
   }
 
+  private startPendingThumbnails(): void {
+    for (const start of this.pendingThumbnails) {
+      if (this.activeThumbnails >= MAX_ACTIVE_THUMBNAILS) break;
+      this.pendingThumbnails.delete(start);
+      this.activeThumbnails += 1;
+      start();
+    }
+  }
+
   private cardThumbnail(annotation: DocumentAnnotation, rowId: string): HTMLImageElement | null {
     const current = this.thumbnails.get(rowId);
     if (
@@ -886,15 +898,29 @@ export class AnnotationsPanel {
       image.remove();
       this.virtual.scheduleMeasurement();
     };
-    const observer = new owner.IntersectionObserver((entries) => {
-      if (!entries.some((entry) => entry.isIntersecting) || thumbnail.image === null) return;
+    const start = (): void => {
       observer.disconnect();
-      load().catch(failed);
+      void load()
+        .catch(failed)
+        .finally(() => {
+          this.activeThumbnails -= 1;
+          this.startPendingThumbnails();
+        });
+    };
+    const observer = new owner.IntersectionObserver((entries) => {
+      if (thumbnail.image === null) return;
+      if (entries[entries.length - 1]?.isIntersecting !== true) {
+        this.pendingThumbnails.delete(start);
+        return;
+      }
+      this.pendingThumbnails.add(start);
+      this.startPendingThumbnails();
     });
     const thumbnail: AreaThumbnail = {
       anchor: annotation.anchor,
       image,
-      destroy() {
+      destroy: () => {
+        this.pendingThumbnails.delete(start);
         observer.disconnect();
         image.onerror = null;
         thumbnail.image = null;

@@ -106,14 +106,17 @@ describe('annotation link suggestions', () => {
   it('uses basenames, sorts and caps candidates, and ignores malformed tokens', () => {
     const candidates = Array.from({ length: 60 }, (_, index) =>
       md(`Notes/Z${String(index).padStart(2, '0')}.md`),
-    );
+    ).reverse();
+    const generateMarkdownLink = vi.fn((file: TFile) => `[[${file.basename}]]`);
     const service = new LinkSuggestionService(
       { getMarkdownFiles: () => candidates },
       { getFileCache: () => ({}) },
-      { generateMarkdownLink: (file) => `[[${file.basename}]]` },
+      { generateMarkdownLink },
     );
     const results = service.suggest('link', ' z ', 'Source.md');
     expect(results).toHaveLength(50);
+    expect(generateMarkdownLink).toHaveBeenCalledTimes(50);
+    expect(results[49]?.display).toBe('Z49');
     expect(results[0]?.display).toBe('Z00');
     expect(results[0]?.insertion).toBe('[[Z00]]');
     expect(parseAnnotationTokens('# #Tag #tag [[ ]] [[bad[link]] [[open')).toEqual({
@@ -124,6 +127,20 @@ describe('annotation link suggestions', () => {
       tags: [],
       links: ['One'],
     });
+  });
+
+  it('uses the first matching name per file and retains equal aliases in vault order', () => {
+    const files = [md('Z/Zebra.md'), md('A/Apple.md'), md('M/Idea.md')];
+    const service = new LinkSuggestionService(
+      { getMarkdownFiles: () => files },
+      { getFileCache: () => ({ frontmatter: { aliases: ['Ideas', 'Idea 2'] } }) },
+      { generateMarkdownLink: (file, _source, _subpath, alias) => alias ?? file.basename },
+    );
+    expect(service.suggest('link', 'idea', 'Source.md')).toEqual([
+      { path: 'M/Idea.md', display: 'Idea', insertion: 'Idea' },
+      { path: 'Z/Zebra.md', display: 'Ideas', insertion: 'Ideas' },
+      { path: 'A/Apple.md', display: 'Ideas', insertion: 'Ideas' },
+    ]);
   });
 
   it('preserves the first raw Unicode link target while comparing canonically', () => {
