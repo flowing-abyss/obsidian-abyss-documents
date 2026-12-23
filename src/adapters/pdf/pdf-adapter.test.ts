@@ -2,6 +2,7 @@ import type { TFile, Vault } from 'obsidian';
 import { App, TFile as MockTFile } from 'obsidian-test-mocks/obsidian';
 import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
 import { describe, expect, it, vi } from 'vitest';
+import type { DocumentViewport } from '../../document-core/document.js';
 import { DocumentOpenError } from '../../document-core/errors.js';
 import {
   beginPluginActivation,
@@ -10,7 +11,7 @@ import {
 } from '../../reader-performance.js';
 import { PdfDocumentAdapter } from './pdf-adapter.js';
 import { type PdfRuntime, PdfRuntimeLoader } from './pdf-runtime.js';
-import type { PdfViewportFactory } from './pdf-session.js';
+import { PdfDocumentSession, type PdfViewportFactory } from './pdf-session.js';
 
 function file(path: string): TFile {
   const app = App.createConfigured__({ files: { [path]: '' } });
@@ -84,17 +85,104 @@ function adapterFixture(options: {
   const runtimeLoader = {
     load: vi.fn(async () => runtime),
   } as unknown as Pick<PdfRuntimeLoader, 'load'>;
-  const viewportFactory = vi.fn() as unknown as PdfViewportFactory;
+  const viewportFactory = vi.fn<PdfViewportFactory>();
   return {
     adapter: new PdfDocumentAdapter(vault, runtimeLoader, viewportFactory),
     bytes,
     destroy,
     getDocument,
     vault,
+    viewportFactory,
   };
 }
 
+function positionFixture(value: string, document = pdf()) {
+  const saveWithReadingPosition = vi.fn(async () => new Uint8Array([5, 6, 7]));
+  Object.assign(document, {
+    getMetadata: async () => ({ info: { Custom: new Map([['ReadingPosition', value]]) } }),
+    saveWithReadingPosition,
+  });
+  const fixture = adapterFixture({ pdf: document });
+  let onDirty: ((dirty: boolean) => void) | null = null;
+  const save = vi.fn(async () => new Uint8Array([9]));
+  const viewport = {
+    annotationEditor: {
+      onDirty(listener: (dirty: boolean) => void) {
+        onDirty = listener;
+        return () => {
+          onDirty = null;
+        };
+      },
+      save,
+    },
+    readingAnchor: { pageIndex: 2 },
+  };
+  fixture.viewportFactory.mockReturnValue(viewport as unknown as DocumentViewport);
+  const open = async (signal: AbortSignal) => {
+    const session = await fixture.adapter.open(file('Books/Guide.pdf'), signal);
+    if (!(session instanceof PdfDocumentSession)) throw new Error('Expected PDF session');
+    return session;
+  };
+  return { open, edit: () => onDirty?.(true), save, saveWithReadingPosition };
+}
+
 describe('PdfDocumentAdapter', () => {
+  it('exposes the opening position and saves the viewport anchor with compatible extra fields', async () => {
+    const { open, edit, save, saveWithReadingPosition } = positionFixture(
+      '{"version":1,"page":2,"y":32,"extra":7}',
+    );
+    const { signal } = new AbortController();
+    const session = await open(signal);
+    expect(session.initialReadingPosition).toEqual({
+      pageIndex: 1,
+      coordinateSpace: 'page-points-top-left',
+      y: 32,
+    });
+    await session.createViewport();
+    const native = session.createNativeEditableSession(vi.fn());
+    if (native === null) throw new Error('Expected writable PDF');
+    native.queueReadingPosition?.();
+    const prepared = await native.prepare(native.pendingRevision, signal);
+    expect(prepared.bytes).toEqual(new Uint8Array([5, 6, 7]));
+    expect(saveWithReadingPosition).toHaveBeenCalledWith('{"version":1,"page":3,"extra":7}', true);
+    await native.commit(prepared, native.baseToken);
+    edit();
+    await native.prepare(native.pendingRevision, signal);
+    expect(save).toHaveBeenCalledWith(signal, '{"version":1,"page":3,"extra":7}');
+    await session.close();
+  });
+
+  it('keeps unsupported position versions intact when the viewport moves', async () => {
+    const { open, edit, save } = positionFixture('{"version":2,"page":2}');
+    const { signal } = new AbortController();
+    const session = await open(signal);
+    expect(session.initialReadingPosition).toBeNull();
+    await session.createViewport();
+    const native = session.createNativeEditableSession(vi.fn());
+    if (native === null) throw new Error('Expected writable PDF');
+    native.queueReadingPosition?.();
+    expect(native.isDirty).toBe(false);
+    edit();
+    await native.prepare(native.pendingRevision, signal);
+    expect(save).toHaveBeenCalledWith(signal, undefined);
+    await session.close();
+  });
+
+  it('cancels a pending metadata read without waiting for the worker response', async () => {
+    const pending = deferred<Awaited<ReturnType<PDFDocumentProxy['getMetadata']>>>();
+    const getMetadata = vi.fn(() => pending.promise);
+    const { adapter, destroy } = adapterFixture({ pdf: pdf({ getMetadata }) });
+    const controller = new AbortController();
+    const opening = adapter.open(file('Books/Guide.pdf'), controller.signal);
+    await vi.waitFor(() => {
+      expect(getMetadata).toHaveBeenCalledOnce();
+    });
+    controller.abort();
+    await expect(opening).rejects.toMatchObject({ name: 'DocumentCancelledError' });
+    expect(destroy).toHaveBeenCalledOnce();
+    pending.reject(new Error('Worker destroyed'));
+  });
+
   it('refuses an unsupported renderer before reading a vault PDF or starting a worker', async () => {
     beginPluginActivation();
     endPluginActivation();
@@ -246,10 +334,13 @@ describe('PdfDocumentAdapter', () => {
       code: 'permission-restricted',
     },
   ])('opens a $name document without annotation writing', async ({ document, code }) => {
-    const { adapter } = adapterFixture({ pdf: document });
+    const { open } = positionFixture('{"version":1,"page":2}', document);
 
-    const session = await adapter.open(file('Books/Guide.pdf'), AbortSignal.timeout(1_000));
+    const session = await open(AbortSignal.timeout(1_000));
 
+    expect(session.initialReadingPosition).toEqual({ pageIndex: 1 });
+    await session.createViewport();
+    expect(session.createNativeEditableSession(vi.fn())).toBeNull();
     expect(session.capabilities.has('annotation-write')).toBe(false);
     expect(session).toMatchObject({
       annotationCapabilities: { readOnlyReason: { code } },

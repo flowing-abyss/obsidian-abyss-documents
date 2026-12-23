@@ -4,6 +4,7 @@ import type { AnnotationSink, DocumentAnnotation } from '../../document-core/ann
 import type {
   DocumentCapability,
   DocumentDescriptor,
+  DocumentLocation,
   DocumentSession,
   DocumentViewport,
   OutlineItem,
@@ -17,6 +18,7 @@ import { extractAnnotations } from './pdf-annotations.js';
 import { renderAreaImage } from './pdf-area-image.js';
 import { PdfEditableSession } from './pdf-editable-session.js';
 import { isPdfAbortFailure, mapPdfOutline } from './pdf-mappers.js';
+import { savePdfWithPosition, type PdfReadingPosition } from './pdf-reading-position.js';
 import type { PdfRuntime } from './pdf-runtime.js';
 import { PdfTextSearch } from './pdf-text-search.js';
 
@@ -49,12 +51,14 @@ export interface PdfViewportContext {
 
 interface PdfSessionAnnotationAccess {
   readonly annotationCapabilities: PdfAnnotationCapabilities;
+  readonly readingPosition?: PdfReadingPosition;
   readonly viewportFactory: PdfViewportFactory;
   readonly openedBaseToken?: BaseToken | null;
 }
 
 export class PdfDocumentSession implements DocumentSession {
   readonly descriptor: DocumentDescriptor;
+  readonly initialReadingPosition: DocumentLocation | null;
   readonly annotationCacheKey: string;
   readonly capabilities: ReadonlySet<DocumentCapability>;
   readonly annotationCapabilities: PdfAnnotationCapabilities;
@@ -91,6 +95,7 @@ export class PdfDocumentSession implements DocumentSession {
         : []),
     ]);
     this.annotationCapabilities = annotationAccess.annotationCapabilities;
+    this.initialReadingPosition = annotationAccess.readingPosition?.location ?? null;
     this.editingCapabilities = annotationAccess.annotationCapabilities.editing;
   }
 
@@ -243,13 +248,29 @@ export class PdfDocumentSession implements DocumentSession {
   ): NativeEditableSaveSession | null {
     if (this.editableSession !== null) return this.editableSession;
     const openedBaseToken = this.annotationAccess.openedBaseToken ?? null;
-    if (openedBaseToken === null || this.createdViewport === null) return null;
+    if (
+      openedBaseToken === null ||
+      this.createdViewport === null ||
+      this.annotationCapabilities.readOnlyReason !== null
+    )
+      return null;
     const editor = annotationEditorOf(this.createdViewport);
     if (editor === null) return null;
+    const codec = this.annotationAccess.readingPosition;
     this.editableSession = new PdfEditableSession(
       this.descriptor.path,
       openedBaseToken,
-      editor,
+      codec === undefined
+        ? editor
+        : {
+            onDirty: (listener) => editor.onDirty(listener),
+            save: (signal, position) => editor.save(signal, position),
+            position: {
+              codec,
+              viewport: this.createdViewport,
+              saveOnly: (json) => savePdfWithPosition(this.pdf, json, true),
+            },
+          },
       onRevision,
     );
     return this.editableSession;

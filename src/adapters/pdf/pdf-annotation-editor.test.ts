@@ -5470,6 +5470,20 @@ describe('PdfAnnotationEditor lifecycle', () => {
     expect(modeRequests).toEqual([{ editComment: false, editId: 'highlight-1', mode: 9 }]);
   });
 
+  it('serializes annotation storage and the position in one editor save', async () => {
+    const { editor, eventBus, pdf, viewer, saveDocument } = fixture();
+    const saveWithReadingPosition = vi.fn(async () => new Uint8Array([5, 6, 7]));
+    Object.assign(pdf, { saveWithReadingPosition });
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: manager() });
+
+    const json = '{"version":1,"page":3,"y":184.5}';
+    const bytes = await editor.save(new AbortController().signal, json);
+
+    expect(bytes).toEqual(new Uint8Array([5, 6, 7]));
+    expect(saveWithReadingPosition).toHaveBeenCalledWith(json, false);
+    expect(saveDocument).not.toHaveBeenCalled();
+  });
+
   it('re-arms the same contextual annotation target after autosave', async () => {
     const { editor, eventBus, modeRequests, viewer } = fixture();
     const uiManager = manager(selectedEditor('highlight-1', 9));

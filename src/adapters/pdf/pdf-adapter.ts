@@ -7,6 +7,7 @@ import {
   type PdfAnnotationCapabilities,
 } from './pdf-annotation-capabilities.js';
 import { mapPdfOpenFailure } from './pdf-mappers.js';
+import { readPdfReadingPosition, type PdfReadingPosition } from './pdf-reading-position.js';
 import type { PdfRuntimeLoader } from './pdf-runtime.js';
 import { PdfDocumentSession, type PdfViewportFactory } from './pdf-session.js';
 import { baseTokenFor } from './pdf-write-boundary.js';
@@ -57,20 +58,23 @@ function abortReason(signal: AbortSignal): Error {
     : new DOMException('Opening this PDF was cancelled.', 'AbortError');
 }
 
-function waitForAnnotationCapabilities(
+function waitForDocumentAccess(
   pdf: PDFDocumentProxy,
   permissionFlags: Parameters<typeof loadPdfAnnotationCapabilities>[1],
   signal: AbortSignal,
-): Promise<PdfAnnotationCapabilities> {
+): Promise<[PdfAnnotationCapabilities, PdfReadingPosition]> {
   if (signal.aborted) return Promise.reject(abortReason(signal));
-  const loading = loadPdfAnnotationCapabilities(pdf, permissionFlags);
-  return new Promise<PdfAnnotationCapabilities>((resolve, reject) => {
+  const loading = Promise.all([
+    loadPdfAnnotationCapabilities(pdf, permissionFlags),
+    readPdfReadingPosition(pdf),
+  ]);
+  return new Promise((resolve, reject) => {
     const abort = loadingTaskAbort(signal, reject);
     signal.addEventListener('abort', abort, { once: true });
     loading.then(
-      (capabilities) => {
+      (access) => {
         signal.removeEventListener('abort', abort);
-        resolve(capabilities);
+        resolve(access);
       },
       (cause: unknown) => {
         signal.removeEventListener('abort', abort);
@@ -110,7 +114,7 @@ export class PdfDocumentAdapter implements DocumentAdapter {
         waitForDocument(loadingTask, signal),
       ]);
       if (signal.aborted) throw abortReason(signal);
-      const annotationCapabilities = await waitForAnnotationCapabilities(
+      const [annotationCapabilities, readingPosition] = await waitForDocumentAccess(
         pdf,
         runtime.pdfjsLib.PermissionFlag,
         signal,
@@ -118,6 +122,7 @@ export class PdfDocumentAdapter implements DocumentAdapter {
       signal.throwIfAborted();
       const session = new PdfDocumentSession(file, pdf, runtime.pdfjsViewer, {
         annotationCapabilities,
+        readingPosition,
         openedBaseToken: baseToken,
         viewportFactory: this.viewportFactory,
       });

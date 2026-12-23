@@ -24,6 +24,7 @@ import type {
 } from './pdf-comment-bridge.js';
 import { PdfInk, type InkManager } from './pdf-ink.js';
 import type { PdfMarkup } from './pdf-markup.js';
+import { savePdfWithPosition } from './pdf-reading-position.js';
 import type { PdfSelectionObserver, PdfTextSelection } from './pdf-selection-observer.js';
 export type {
   AnnotationActivationResult as PdfAnnotationActivationResult,
@@ -2551,16 +2552,16 @@ export class PdfAnnotationEditor {
     this.emitColor(color);
   }
 
-  async save(signal: AbortSignal): Promise<Uint8Array> {
+  async save(signal: AbortSignal, position?: string): Promise<Uint8Array> {
     this.dependencies.commentBridge.beginPersistence();
     try {
-      return await this.saveDuringPersistence(signal);
+      return await this.saveDuringPersistence(signal, position);
     } finally {
       this.dependencies.commentBridge.endPersistence();
     }
   }
 
-  private async saveDuringPersistence(signal: AbortSignal): Promise<Uint8Array> {
+  private async saveDuringPersistence(signal: AbortSignal, position?: string): Promise<Uint8Array> {
     const prepared = this.prepareSave(signal);
     const context = prepared instanceof Promise ? await prepared : prepared;
     const { manager, revision } = context;
@@ -2572,7 +2573,10 @@ export class PdfAnnotationEditor {
     let restoredMode: number | null = null;
     try {
       restoredMode = await this.pauseForSave(manager, revision, signal);
-      outcome = { bytes: await this.captureBytes(manager, revision, signal), failure: null };
+      outcome = {
+        bytes: await this.captureBytes(manager, revision, signal, position),
+        failure: null,
+      };
     } catch (cause) {
       outcome = { bytes: null, failure: asError(cause) };
     } finally {
@@ -2803,8 +2807,12 @@ export class PdfAnnotationEditor {
     manager: PdfAnnotationUiManager,
     revision: number,
     signal: AbortSignal,
+    position?: string,
   ): Promise<Uint8Array> {
-    const bytes = await this.dependencies.pdf.saveDocument();
+    const bytes =
+      position === undefined
+        ? await this.dependencies.pdf.saveDocument()
+        : await savePdfWithPosition(this.dependencies.pdf, position, false);
     this.requireCurrentSave(manager, revision, signal);
     return ownPdfBytes(bytes);
   }

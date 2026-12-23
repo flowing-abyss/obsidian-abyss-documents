@@ -1,6 +1,7 @@
 import type { FileStats, TFile, Vault } from 'obsidian';
 import { App, TFile as MockTFile } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
+import type { DocumentLocation } from '../../document-core/document.js';
 import {
   DocumentSaveCoordinator,
   SaveConflictError,
@@ -19,7 +20,7 @@ const baseToken: BaseToken = {
 
 function editor(savedBytes = new Uint8Array([1, 2, 3, 4])) {
   let dirtyListener: ((dirty: boolean) => void) | null = null;
-  const save = vi.fn(async () => savedBytes);
+  const save = vi.fn(async (_signal: AbortSignal, _position?: string) => savedBytes);
   return {
     bridge: {
       onDirty(listener: (dirty: boolean) => void) {
@@ -39,6 +40,35 @@ function editor(savedBytes = new Uint8Array([1, 2, 3, 4])) {
     save,
     savedBytes,
   };
+}
+
+function anchor(pageIndex: number, y: number): DocumentLocation {
+  return { pageIndex, y, coordinateSpace: 'page-points-top-left' };
+}
+
+function readingSession(initial: DocumentLocation | null = null) {
+  const viewport: { readingAnchor: DocumentLocation | null } = { readingAnchor: null };
+  const native = editor();
+  const revisions: number[] = [];
+  const saveOnly = vi.fn(async (_json: string) => new Uint8Array([5, 6, 7]));
+  const session = new PdfEditableSession(
+    'Books/Guide.pdf',
+    baseToken,
+    {
+      ...native.bridge,
+      position: {
+        viewport,
+        codec: {
+          location: initial,
+          writable: true,
+          encode: ({ pageIndex, y }) => JSON.stringify({ version: 1, page: pageIndex + 1, y }),
+        },
+        saveOnly,
+      },
+    },
+    (revision) => revisions.push(revision),
+  );
+  return { native, revisions, saveOnly, session, viewport };
 }
 
 function writablePdf(initial = new Uint8Array([1, 2, 3, 4])) {
@@ -86,6 +116,120 @@ function saveRevision(coordinator: DocumentSaveCoordinator, session: PdfEditable
 }
 
 describe('PdfEditableSession', () => {
+  it('skips passive opens and rounding drift, then saves a moved anchor outside the editor', async () => {
+    const { native, revisions, saveOnly, session, viewport } = readingSession(anchor(1, 21));
+    session.queueReadingPosition();
+    viewport.readingAnchor = anchor(1, 22);
+    session.queueReadingPosition();
+    expect(session.isDirty).toBe(false);
+    viewport.readingAnchor = anchor(1, 22.5);
+    session.queueReadingPosition();
+    session.queueReadingPosition();
+    expect(revisions).toEqual([1]);
+    expect(session.isReadingPositionOnly(1)).toBe(true);
+
+    const prepared = await session.prepare(1, new AbortController().signal);
+    expect(saveOnly).toHaveBeenCalledWith('{"version":1,"page":2,"y":22.5}');
+    expect(native.save).not.toHaveBeenCalled();
+    expect(session.isDirty).toBe(true);
+    session.commit(prepared, baseToken);
+    session.acceptVerifiedReload(baseToken);
+    expect(session.isReadingPositionOnly(1)).toBe(true);
+    session.queueReadingPosition();
+    expect(session.isDirty).toBe(false);
+    session.destroy();
+    viewport.readingAnchor = anchor(2, 0);
+    session.queueReadingPosition();
+    expect(revisions).toEqual([1]);
+  });
+
+  it('saves the live anchor with edits before idle and keeps it when the viewport becomes hidden', async () => {
+    const { native, revisions, saveOnly, session, viewport } = readingSession();
+    const { signal } = new AbortController();
+    viewport.readingAnchor = anchor(1, 17);
+    native.dirty();
+    session.commit(await session.prepare(1, signal), baseToken);
+    expect(session.isReadingPositionOnly(1)).toBe(false);
+    expect(native.save).toHaveBeenCalledWith(signal, '{"version":1,"page":2,"y":17}');
+    session.queueReadingPosition();
+    expect(revisions).toEqual([1]);
+
+    viewport.readingAnchor = null;
+    native.dirty();
+    session.commit(await session.prepare(2, signal), baseToken);
+    expect(native.save).toHaveBeenLastCalledWith(signal, '{"version":1,"page":2,"y":17}');
+
+    viewport.readingAnchor = anchor(2, 12);
+    session.queueReadingPosition();
+    expect(session.isReadingPositionOnly(3)).toBe(true);
+    session.commit(await session.prepare(3, signal), baseToken);
+    expect(native.save).toHaveBeenLastCalledWith(signal, '{"version":1,"page":3,"y":12}');
+    expect(saveOnly).not.toHaveBeenCalled();
+  });
+
+  it('coalesces a flush with a pending edit and keeps movement during serialization pending', async () => {
+    const { native, revisions, session, viewport } = readingSession(anchor(0, 5));
+    const { signal } = new AbortController();
+    native.dirty();
+    viewport.readingAnchor = anchor(1, 17);
+    session.queueReadingPosition();
+    expect(revisions).toEqual([1]);
+    const gate = deferred<typeof native.savedBytes>();
+    native.save.mockReturnValueOnce(gate.promise);
+    const first = session.prepare(1, signal);
+    viewport.readingAnchor = anchor(0, 5);
+    session.queueReadingPosition();
+    gate.resolve(native.savedBytes);
+    session.commit(await first, baseToken);
+    expect(revisions).toEqual([1, 2]);
+    expect(session.isDirty).toBe(true);
+    expect(session.isReadingPositionOnly(2)).toBe(true);
+    session.commit(await session.prepare(2, signal), baseToken);
+    expect(native.save).toHaveBeenNthCalledWith(1, signal, '{"version":1,"page":2,"y":17}');
+    expect(native.save).toHaveBeenNthCalledWith(2, signal, '{"version":1,"page":1,"y":5}');
+    session.queueReadingPosition();
+    expect(session.isDirty).toBe(false);
+  });
+
+  it('retains failed snapshots for retry without discarding unconfirmed annotations', async () => {
+    const { native, revisions, session, viewport } = readingSession();
+    const { signal } = new AbortController();
+    native.dirty();
+    viewport.readingAnchor = anchor(1, 9);
+    const first = await session.prepare(1, signal);
+    viewport.readingAnchor = anchor(2, 99);
+    session.queueReadingPosition();
+    expect(revisions).toEqual([1, 2]);
+    expect(await session.prepare(1, signal)).toBe(first);
+    expect(session.isReadingPositionOnly(2)).toBe(false);
+    session.discardReadingPosition(2);
+    expect(session.isDirty).toBe(true);
+    session.commit(await session.prepare(2, signal), baseToken);
+    expect(session.isReadingPositionOnly(2)).toBe(false);
+    expect(native.save).toHaveBeenLastCalledWith(signal, '{"version":1,"page":3,"y":99}');
+  });
+
+  it('can requeue a discarded position and preserves edits made during the failed write', async () => {
+    const { native, revisions, session, viewport } = readingSession();
+    const { signal } = new AbortController();
+    viewport.readingAnchor = anchor(2, 99);
+    session.queueReadingPosition();
+    await session.prepare(1, signal);
+    session.discardReadingPosition(1);
+    expect(session.isDirty).toBe(false);
+    await expect(session.prepare(1, signal)).rejects.toMatchObject({ name: 'InvalidStateError' });
+    session.queueReadingPosition();
+    expect(revisions).toEqual([1, 2]);
+    await session.prepare(2, signal);
+    native.dirty();
+    expect(session.isReadingPositionOnly(2)).toBe(true);
+    session.discardReadingPosition(2);
+    expect(session.isDirty).toBe(true);
+    expect(session.isReadingPositionOnly(3)).toBe(false);
+    session.commit(await session.prepare(3, signal), baseToken);
+    expect(native.save).toHaveBeenCalledWith(signal, '{"version":1,"page":3,"y":99}');
+  });
+
   it('broadcasts verified restoration to a clean peer before that peer saves', async () => {
     const pdf = writablePdf();
     const openedToken = await baseTokenFor(pdf.bytes, pdf.source.stat.mtime);
