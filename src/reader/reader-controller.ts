@@ -35,6 +35,7 @@ import {
   type ReadingProfileId,
 } from '../document-core/reading.js';
 import {
+  ReadingPositionDeferredError,
   SaveConflictError,
   isNativeRecoverySource,
   isNativeSaveRecoveryFailure,
@@ -187,7 +188,12 @@ interface ReaderControllerServices {
   readonly annotationCache?: AnnotationCache;
   readonly profileService?: ReadingProfileService;
   readonly saveCoordinator?: Pick<DocumentSaveCoordinator, 'save'> &
-    Partial<Pick<DocumentSaveCoordinator, 'inspectRecovery' | 'recover' | 'register' | 'whenIdle'>>;
+    Partial<
+      Pick<
+        DocumentSaveCoordinator,
+        'inspectRecovery' | 'recover' | 'register' | 'whenIdle' | 'hasBusyPeer'
+      >
+    >;
   readonly resolveSaveConflict?: (path: string) => Promise<SaveConflictAction>;
   readonly confirmSaveRecovery?: (path: string, current: BaseToken) => Promise<boolean>;
   readonly saveFailureBoundary?: SaveFailureNoticeBoundary;
@@ -234,6 +240,7 @@ interface AnnotationSelectionRetryRequest {
 }
 
 interface NavigationOptions {
+  readonly passive?: boolean;
   readonly annotationSelectionRetry?: AnnotationSelectionRetryRequest;
   readonly onArrive?: () => void;
   readonly onFailure?: () => void;
@@ -337,6 +344,16 @@ class AutomaticSaveDeferredError extends Error {
   }
 }
 
+function needsPositionRecovery(cause: unknown): boolean {
+  if (!isNativeSaveRecoveryFailure(cause) || cause.restored) return false;
+  return !('stage' in cause && (cause.stage === 'pre-read' || cause.stage === 'pre-write'));
+}
+
+// All views share the vault's TFile. Track only a token, so a hidden tab's
+// older timer cannot overwrite newer movement or keep a closed view alive.
+const lastReadingView = new WeakMap<TFile, symbol>();
+const READING_POSITION_IDLE_MS = 30_000;
+
 export class ReaderController {
   private queue: Promise<void> = Promise.resolve();
   private activeOpen: AbortController | null = null;
@@ -384,6 +401,9 @@ export class ReaderController {
   private readonly profileService: ReadingProfileService;
   private readonly saveCoordinator: ReaderControllerServices['saveCoordinator'];
   private readonly saveFailureBoundary: SaveFailureNoticeBoundary;
+  private readonly readingView = Symbol('reading-view');
+  private observedAnchor: DocumentLocation | null = null;
+  private cancelPositionTimer: (() => void) | null = null;
   private nativeSaveSession: NativeEditableSaveSession | null = null;
   private autosave: AutosaveScheduler | null = null;
   private saveAbort: AbortController | null = null;
@@ -447,6 +467,9 @@ export class ReaderController {
   close(): Promise<void> {
     this.lifecycleRequestGeneration += 1;
     this.activeOpen?.abort();
+    // A controlled tab switch may detach the host before the queued flush.
+    // Read the viewport now, while it can sample a pending scroll.
+    if (this.ownsReadingPosition()) this.cancelPositionTimer?.();
     this.activeOpen = null;
     return this.enqueue(() => this.releaseCurrent());
   }
@@ -526,6 +549,7 @@ export class ReaderController {
           'The annotation editor still has changes that could not be persisted.',
           'InvalidStateError',
         );
+      this.queueReadingPosition();
       await this.autosave?.flush();
     } finally {
       this.manualSaveOverrideDepth -= 1;
@@ -629,6 +653,8 @@ export class ReaderController {
         this.throwIfCancelled(file, abortController.signal);
       }
       await this.mountCurrent(file, host, abortController.signal);
+      const position = this.session?.initialReadingPosition;
+      if (!discardCurrent && position != null) this.viewport?.restoreReadingAnchor?.(position);
     } finally {
       if (this.activeOpen === abortController) this.activeOpen = null;
     }
@@ -825,6 +851,62 @@ export class ReaderController {
     this.nativeSaveSession = native;
     this.autosave = scheduler;
     this.registerNativeSaveBroadcast(session, native, scheduler);
+  }
+
+  private ownsReadingPosition(): boolean {
+    const file = this.currentFile;
+    const anchor = this.viewport?.readingAnchor;
+    if (file === null || anchor == null) return false;
+    if (this.observedAnchor !== anchor) {
+      this.observedAnchor = anchor;
+      lastReadingView.set(file, this.readingView);
+    }
+    return lastReadingView.get(file) === this.readingView;
+  }
+
+  private scheduleReadingPosition(shell: ReaderShell): void {
+    if (
+      this.nativeSaveSession?.queueReadingPosition === undefined ||
+      this.lifecycleFlushActive ||
+      !this.ownsReadingPosition()
+    )
+      return;
+    this.cancelPositionTimer?.();
+    const owner = shell.root.win;
+    const timeout = owner.setTimeout(() => {
+      this.cancelPositionTimer = null;
+      this.checkpointReadingPosition();
+    }, READING_POSITION_IDLE_MS);
+    this.cancelPositionTimer = () => {
+      owner.clearTimeout(timeout);
+    };
+  }
+
+  checkpointReadingPosition(): void {
+    const scheduler = this.autosave;
+    if (scheduler === null || this.lifecycleFlushActive) return;
+    if (this.automaticSaveBlocked()) {
+      if (this.shell !== null) this.scheduleReadingPosition(this.shell);
+      return;
+    }
+    this.queueReadingPosition();
+    void scheduler.resumeAutomaticSave().catch(() => undefined);
+  }
+
+  private queueReadingPosition(): void {
+    this.cancelPositionTimer?.();
+    this.cancelPositionTimer = null;
+    // A metadata-only save must never invalidate another tab's pending edits.
+    const file = this.currentFile;
+    const native = this.nativeSaveSession;
+    if (
+      file === null ||
+      native === null ||
+      !this.ownsReadingPosition() ||
+      this.saveCoordinator?.hasBusyPeer?.(file.path, native) === true
+    )
+      return;
+    native.queueReadingPosition?.();
   }
 
   private observeEditorClose(session: DocumentSession, shell: ReaderShell): void {
@@ -1059,6 +1141,16 @@ export class ReaderController {
         this.markAnnotationSaveRecovered();
         this.saveFailureBoundary.clear(this.saveFailureOwner, session.descriptor.path);
       }
+    } catch (cause) {
+      // A best-effort bookmark must not pause annotation editing or prevent
+      // closing the tab. Ambiguous writes still require the recovery flow.
+      if (native.isReadingPositionOnly?.(revision) !== true || needsPositionRecovery(cause))
+        throw cause;
+      native.discardReadingPosition?.(revision);
+      if (cause instanceof ReadingPositionDeferredError) return;
+      const path = session.descriptor.path;
+      new Notice(`Could not save reading position in ${session.descriptor.name}.`);
+      console.error('[abyss-documents] Failed to save PDF reading position', { path, cause });
     } finally {
       if (this.saveAbort === abort) this.saveAbort = null;
       finishSave(verified);
@@ -1091,6 +1183,7 @@ export class ReaderController {
         await this.writeNativeRevision(write, signal);
         return;
       }
+      if (native.isReadingPositionOnly?.(revision) === true) throw cause;
       await this.resolveNativeSaveConflict(request, cause, signal);
     }
   }
@@ -1185,7 +1278,11 @@ export class ReaderController {
       await this.acceptPeerVerifiedReload(session, native, scheduler, token);
     };
     try {
-      this.unregisterSaveBroadcast = coordinator.register(session.descriptor.path, listener);
+      this.unregisterSaveBroadcast = coordinator.register(
+        session.descriptor.path,
+        listener,
+        (source) => source === native || (!this.hasLocalWork() && !this.automaticSaveBlocked()),
+      );
     } catch (cause) {
       this.nativeSaveSession = null;
       this.autosave = null;
@@ -1210,8 +1307,12 @@ export class ReaderController {
     const { native, revision, session, source, token } = context;
     if (this.nativeSaveSession !== native || native.acceptVerifiedReload === undefined) return;
     native.acceptVerifiedReload(token);
-    if (!isNativeRecoverySource(source))
+    if (!isNativeRecoverySource(source) && native.isReadingPositionOnly?.(revision) !== true)
       this.markVerifiedAnnotationsStale(session, token, revision, source);
+  }
+
+  private hasPendingPosition(native: NativeEditableSaveSession): boolean {
+    return native.isDirty && native.isReadingPositionOnly?.(native.pendingRevision) === true;
   }
 
   private async acceptPeerVerifiedReload(
@@ -1220,6 +1321,14 @@ export class ReaderController {
     scheduler: AutosaveScheduler,
     token: BaseToken,
   ): Promise<void> {
+    if (this.hasPendingPosition(native) && !scheduler.isPaused) {
+      // A verified edit wins over a pending bookmark. The queued writer
+      // must be allowed to drain before this view can accept the new file.
+      if (scheduler.lifecycleSnapshot().inFlight) return;
+      const pending = native.pendingRevision;
+      scheduler.discardPending(pending);
+      native.discardReadingPosition?.(pending);
+    }
     if (native.isDirty || this.shell?.annotationEditorPendingChanges === true) {
       scheduler.pauseForFailure(
         new SaveConflictError(session.descriptor.path, native.baseToken, token),
@@ -1227,6 +1336,8 @@ export class ReaderController {
       );
       return;
     }
+    // Never queue a reload behind a close that may be draining this same writer.
+    if (this.lifecycleFlushActive) return;
     await this.reloadCleanPeerAfterVerifiedSave(
       session,
       native,
@@ -1570,7 +1681,7 @@ export class ReaderController {
   private restorePosition(state: ReaderResumeState): void {
     const features = this.shell?.features;
     if (features?.zoom === true && state.scale !== 'page-width') this.setScale(state.scale);
-    if (features?.pages === true) this.navigateToLocation(state.location);
+    if (features?.pages === true) this.navigateToLocation(state.location, { passive: true });
   }
 
   private async reloadCleanPeerAfterVerifiedSave(
@@ -1830,6 +1941,7 @@ export class ReaderController {
     const hostWasInert = host?.inert ?? false;
     try {
       await this.prepareInteractionForRelease(interaction, host);
+      this.queueReadingPosition();
       await this.autosave?.flush();
     } catch (cause) {
       if (!(cause instanceof SaveDiscardedError)) {
@@ -1861,6 +1973,7 @@ export class ReaderController {
 
   private resetReaderState(): void {
     this.readingPosition = { pageIndex: 0 };
+    this.observedAnchor = null;
     this.cancelAnnotationActivation(false);
     this.cancelPendingAnnotationSelectionRetry();
     this.selectedAnnotationNativeId = null;
@@ -1885,6 +1998,8 @@ export class ReaderController {
     this.refreshWait = null;
     this.unregisterAnnotationEditorClose?.();
     this.unregisterAnnotationEditorClose = null;
+    this.cancelPositionTimer?.();
+    this.cancelPositionTimer = null;
     this.autosave?.destroy();
     this.autosave = null;
     this.saveAbort?.abort(new DOMException('The PDF view was closed.', 'AbortError'));
@@ -3116,8 +3231,11 @@ export class ReaderController {
         annotationSelectionRetry.nativeId,
       );
     }
-    void viewport
-      .goTo(destination)
+    const navigation =
+      options.passive === true && viewport.restoreReadingAnchor !== undefined
+        ? viewport.goTo(destination, { passive: true })
+        : viewport.goTo(destination);
+    void navigation
       .then(() => {
         this.finishNavigation(revision);
         if (this.viewport === viewport && revision === this.navigationRequestRevision) onArrive?.();
@@ -3369,6 +3487,7 @@ export class ReaderController {
         this.retryPendingAnnotationSelection(viewport, shell, event.pageIndex);
         return;
       case 'reading-position':
+        this.scheduleReadingPosition(shell);
         this.updateReadingPosition(shell, event.location);
         return;
       case 'annotation-select':

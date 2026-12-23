@@ -317,6 +317,39 @@ describe('AbyssDocumentView', () => {
     expect(fixture.view.contentEl.querySelector('[data-action="retry"]')).toBeNull();
   });
 
+  it('requests a reading position checkpoint only when moving to the background', () => {
+    const checkpointReadingPosition = vi.fn();
+    const { view } = viewFixture({ ...controller().reader, checkpointReadingPosition });
+    const owner = view.contentEl.doc;
+    view.load();
+    const hidden = vi.spyOn(owner, 'hidden', 'get').mockReturnValue(false);
+    owner.dispatchEvent(new Event('visibilitychange'));
+    expect(checkpointReadingPosition).not.toHaveBeenCalled();
+    hidden.mockReturnValue(true);
+    owner.dispatchEvent(new Event('visibilitychange'));
+    view.unload();
+    owner.dispatchEvent(new Event('visibilitychange'));
+    expect(checkpointReadingPosition).toHaveBeenCalledOnce();
+  });
+
+  it('waits for the last reading position on immediate reopen, without holding up other files', async () => {
+    const closing = controller();
+    const first = viewFixture(closing.reader);
+    const opened = controller();
+    const second = viewFixture(opened.reader);
+    await first.view.onLoadFile(first.file);
+    const gate = deferred<undefined>();
+    closing.close.mockImplementationOnce(() => gate.promise);
+    const close = first.view.onUnloadFile(first.file);
+    const reopen = second.view.onLoadFile(first.file);
+    const unrelated = viewFixture(controller().reader, 'Other.pdf');
+    await unrelated.view.onLoadFile(unrelated.file);
+    expect(opened.open).not.toHaveBeenCalled();
+    gate.resolve(undefined);
+    await Promise.all([close, reopen]);
+    expect(opened.open).toHaveBeenCalledOnce();
+  });
+
   it('closes the controller before delegating file unload', async () => {
     const reader = controller();
     const fixture = viewFixture(reader.reader);

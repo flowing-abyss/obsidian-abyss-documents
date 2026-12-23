@@ -356,6 +356,14 @@ async function resetWorkingPdf(sourcePath: string, targetPath: string): Promise<
   );
 }
 
+// Navigation persists in the PDF, so each independent scenario starts
+// with its own copy of the pristine shared fixture.
+async function openNavigationCopy(name: string): Promise<void> {
+  const working = `Documents/reader-navigation-${name}.pdf`;
+  await resetWorkingPdf(`Documents/${name}.pdf`, working);
+  await openPdf(working);
+}
+
 async function waitForAnnotationSave(
   baseline: AnnotationSaveBaseline,
   leafId?: string,
@@ -706,13 +714,13 @@ describe('PDF reader foundation', () => {
   });
 
   it('scrolls to the last of 700 search results in a bounded window', async () => {
-    await openPdf('Documents/text-700-pages.pdf');
+    await openNavigationCopy('text-700-pages');
     await waitForFirstPage();
     await checkVirtualSearch();
   });
 
   it('Ctrl/Cmd+F searches the PDF document only', async () => {
-    await openPdf('Documents/text-12-pages.pdf');
+    await openNavigationCopy('text-12-pages');
     await waitForFirstPage();
 
     await browser.execute(() => {
@@ -886,7 +894,7 @@ describe('PDF reader foundation', () => {
   });
 
   it('opens a two-level outline and navigates to its destination', async () => {
-    await openPdf('Documents/outline-20-pages.pdf');
+    await openNavigationCopy('outline-20-pages');
     await waitForFirstPage();
 
     await browser.execute(() => {
@@ -961,8 +969,40 @@ describe('PDF reader foundation', () => {
     await expect($('[data-e2e-viewport-identity="preserved"]')).toExist();
   });
 
+  it('resumes mid-page after an immediate reopen and from the PDF copied under another name', async () => {
+    const path = 'Documents/reader-position.pdf';
+    const copy = 'Documents/reader-position-copy.pdf';
+    await resetWorkingPdf('Documents/text-12-pages.pdf', path);
+    await openPdf(path);
+    await waitForFirstPage();
+    await $('[data-control="page-field"]').setValue('6');
+    await browser.keys(Key.Enter);
+    await waitForTargetPageCanvas('6');
+    const offset = (scroll = false) =>
+      browser.execute((move) => {
+        const viewport = document.querySelector<HTMLElement>('[data-document-viewport]');
+        const page = viewport?.querySelector<HTMLElement>('.page[data-page-number="6"]');
+        if (viewport === null || page == null) throw new Error('Expected the sixth page');
+        if (move) viewport.scrollTop += 170;
+        return viewport.getBoundingClientRect().top - page.getBoundingClientRect().top;
+      }, scroll);
+    const expected = await offset(true);
+    expect(expected).toBeGreaterThan(100);
+    await browser.executeObsidian(({ app }) => {
+      app.workspace.detachLeavesOfType('abyss-document-view');
+    });
+    await openPdf(path);
+    await waitForTargetPageCanvas('6');
+    expect(Math.abs((await offset()) - expected)).toBeLessThan(3);
+    await closeReaderLeaves();
+    await resetWorkingPdf(path, copy);
+    await openPdf(copy);
+    await waitForTargetPageCanvas('6');
+    expect(Math.abs((await offset()) - expected)).toBeLessThan(3);
+  });
+
   it('accepts bounded direct page entry', async () => {
-    await openPdf('Documents/text-12-pages.pdf');
+    await openNavigationCopy('text-12-pages');
     await waitForFirstPage();
 
     const page = $('[data-control="page-field"]');
@@ -1116,7 +1156,7 @@ describe('PDF reader foundation', () => {
   });
 
   it('keeps rendered long-document DOM bounded during distant navigation', async () => {
-    await openPdf('Documents/text-700-pages.pdf');
+    await openNavigationCopy('text-700-pages');
     await waitForFirstPage();
 
     const page = $('[data-control="page-field"]');
@@ -1153,7 +1193,7 @@ describe('PDF reader foundation', () => {
   });
 
   it('windows previews in two columns and reveals the current page on reopening the tab', async () => {
-    await openPdf('Documents/text-700-pages.pdf');
+    await openNavigationCopy('text-700-pages');
     await waitForFirstPage();
     await $('[data-control="sidebar"]').click();
     const tab = $('[data-tab="previews"]');

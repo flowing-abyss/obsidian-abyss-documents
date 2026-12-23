@@ -112,6 +112,27 @@ describe('PdfWriteBoundary', () => {
     expect(readerPerformanceSnapshot().counters.maxConcurrentWrites).toBe(1);
   });
 
+  it('rechecks peer activity after hashing and immediately before writing', async () => {
+    const test = fixture();
+    const expected = await baseTokenFor(test.bytes, 10);
+    const busy = new Error('Editing');
+    await expect(
+      test.boundary.write({
+        path: test.source.path,
+        expected,
+        bytes: new Uint8Array([7]),
+        overwrite: false,
+        verifyPdf: vi.fn(),
+        signal: new AbortController().signal,
+        beforeWrite: () => {
+          expect(test.vault.readBinary).toHaveBeenCalledOnce();
+          throw busy;
+        },
+      }),
+    ).rejects.toBe(busy);
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+  });
+
   it('rejects a foreign pre-write value before modifying the PDF', async () => {
     const test = fixture();
     const expected = await baseTokenFor(new Uint8Array([1, 2, 3, 4]), 10);

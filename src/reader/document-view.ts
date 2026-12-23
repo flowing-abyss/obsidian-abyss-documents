@@ -32,6 +32,7 @@ export interface ReaderViewController {
   searchDocument(): void;
   refreshReadingSettings(): void;
   resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean>;
+  checkpointReadingPosition?(): void;
   canSaveDocument?(): boolean;
   saveDocument(): Promise<void>;
 }
@@ -43,6 +44,11 @@ export interface AbyssDocumentViewServices {
 export interface AnnotationSaveLifecycleViewBoundary {
   annotationSaveLifecycleSnapshot(): AnnotationSaveLifecycleSnapshot | null;
 }
+
+// A leaf may detach without awaiting onUnloadFile. Publish its close before
+// the controller starts draining editors, well before a vault write is queued.
+// Peer refreshes bypass this barrier so they can finish inside a save broadcast.
+const closingFiles = new WeakMap<TFile, Set<Promise<void>>>();
 
 export class AbyssDocumentView extends FileView {
   private readonly controller: ReaderViewController;
@@ -57,6 +63,10 @@ export class AbyssDocumentView extends FileView {
   constructor(leaf: WorkspaceLeaf, services: AbyssDocumentViewServices) {
     super(leaf);
     this.controller = services.createController();
+    const owner = this.contentEl.doc;
+    this.registerDomEvent(owner, 'visibilitychange', () => {
+      if (owner.hidden) this.controller.checkpointReadingPosition?.();
+    });
     this.watchFileChanges();
     this.scope = new Scope(this.app.scope);
     this.scope.register(['Mod'], 'f', () => {
@@ -130,6 +140,8 @@ export class AbyssDocumentView extends FileView {
   override async onLoadFile(file: TFile): Promise<void> {
     const generation = ++this.loadGeneration;
     await super.onLoadFile(file);
+    const pending = closingFiles.get(file);
+    if (pending !== undefined) await Promise.allSettled(pending);
     await this.openAtBoundary(file, generation);
   }
 
@@ -154,7 +166,16 @@ export class AbyssDocumentView extends FileView {
 
   override async onUnloadFile(file: TFile): Promise<void> {
     ++this.loadGeneration;
-    await this.controller.close();
+    const closing = this.controller.close();
+    const pending = closingFiles.get(file) ?? new Set<Promise<void>>();
+    closingFiles.set(file, pending);
+    pending.add(closing);
+    try {
+      await closing;
+    } finally {
+      pending.delete(closing);
+      if (pending.size === 0) closingFiles.delete(file);
+    }
     this.lastOpenFailureNoticeKey = null;
     this.clearOpenFailure();
     await super.onUnloadFile(file);

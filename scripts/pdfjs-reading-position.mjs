@@ -49,7 +49,11 @@ export function adaptReadingPositionWriter(source) {
   // documentInfo silently drops unreadable dictionaries and unsupported custom types.
   bind(
     'if (!(infoDict instanceof Dict)) {',
-    `if (xref.trailer.has("Info") && (!(infoDict instanceof Dict) ||
+    `// PDF.js can display a recovered file even when an incremental
+    // update of its damaged xref chain would be ignored on reopen.
+    docInfo.abyssProtectedPosition = xref.countUpdatesAfter(0) === null ||
+      xref.getCatalogObj().has("Perms");
+    if (xref.trailer.has("Info") && (!(infoDict instanceof Dict) ||
         (infoDict.has("ReadingPosition") && typeof infoDict.get("ReadingPosition") !== "string"))) {
       docInfo.abyssInvalidPosition = true;
     }
@@ -73,7 +77,9 @@ export function adaptReadingPositionWriter(source) {
       let positionInfo, positionInfoRef;
       if (readingPosition !== null) {
         const info = xref.trailer.get("Info");
-        if (isPureXfa || (xref.trailer.has("Info") && !(info instanceof Dict))) {
+        const meta = await pdfManager.ensureDoc("documentInfo");
+        if (isPureXfa || meta.IsXFAPresent || meta.IsSignaturesPresent ||
+            meta.abyssProtectedPosition || meta.abyssInvalidPosition) {
           throw new Error("Cannot write a reading position in this PDF.");
         }
         if (info?.has("ReadingPosition")) {

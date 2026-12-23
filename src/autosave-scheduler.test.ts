@@ -22,6 +22,20 @@ describe('AutosaveScheduler', () => {
     expect(save.mock.calls.some(([, reason]) => reason === 'maximum-latency')).toBe(true);
   });
 
+  it('retires only the pending position superseded by a peer save', async () => {
+    const save = vi.fn(async () => undefined);
+    const scheduler = new AutosaveScheduler(save);
+    scheduler.markDirty(1);
+    scheduler.discardPending(1);
+    await scheduler.flush();
+    await vi.runAllTimersAsync();
+    expect(save).not.toHaveBeenCalled();
+    scheduler.markDirty(2);
+    scheduler.discardPending(1);
+    await scheduler.flush();
+    expect(save).toHaveBeenCalledExactlyOnceWith(2, 'manual');
+  });
+
   it('coalesces edits during one in-flight save into the newest following generation', async () => {
     let release!: () => void;
     const first = new Promise<void>((resolve) => {

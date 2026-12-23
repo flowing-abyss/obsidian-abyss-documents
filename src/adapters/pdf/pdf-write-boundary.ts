@@ -95,6 +95,7 @@ export class PdfWriteBoundary implements NativePdfWriteBoundary {
     const file = this.requireFile(request.path);
     const preimage = await this.readPreimage(file, request);
     await this.assertMayWrite(file, request, preimage);
+    request.beforeWrite?.();
     // Materializing a stored annotation may mark PDF.js storage dirty even
     // when saveDocument returns the original bytes. Keep all verification
     // steps, but avoid modifying the file's timestamp or waking sync clients.

@@ -59,17 +59,45 @@ function positionFor(pageCount: number, stored?: PositionRecord): PdfReadingPosi
   };
 }
 
+function preserveNumber(_key: string, value: unknown): unknown {
+  // Reject numbers that JSON.stringify would silently round or turn into null,
+  // including those in fields introduced by a different reader.
+  if (
+    typeof value === 'number' &&
+    (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value)))
+  ) {
+    throw new RangeError('Unsupported number in PDF reading position.');
+  }
+  return value;
+}
+
+function permitsPositionUpdates(info: object): boolean {
+  return (
+    !('IsSignaturesPresent' in info && info.IsSignaturesPresent === true) &&
+    !('IsXFAPresent' in info && info.IsXFAPresent === true) &&
+    !('abyssProtectedPosition' in info && info.abyssProtectedPosition === true)
+  );
+}
+
+function decodePosition(raw: unknown, pageCount: number, writable: boolean): PdfReadingPosition {
+  if (typeof raw !== 'string') return UNAVAILABLE;
+  const stored: unknown = JSON.parse(raw, preserveNumber);
+  if (!validRecord(stored, pageCount)) return UNAVAILABLE;
+  return writable
+    ? positionFor(pageCount, stored)
+    : { ...UNAVAILABLE, location: locationOf(stored) };
+}
+
 export async function readPdfReadingPosition(pdf: PDFDocumentProxy): Promise<PdfReadingPosition> {
   try {
     const { info } = await pdf.getMetadata();
     if ('abyssInvalidPosition' in info) return UNAVAILABLE;
     const custom = 'Custom' in info ? info.Custom : undefined;
     if (custom !== undefined && !(custom instanceof Map)) return UNAVAILABLE;
-    if (custom?.has('ReadingPosition') !== true) return positionFor(pdf.numPages);
-    const raw: unknown = custom.get('ReadingPosition');
-    if (typeof raw !== 'string') return UNAVAILABLE;
-    const stored: unknown = JSON.parse(raw);
-    return validRecord(stored, pdf.numPages) ? positionFor(pdf.numPages, stored) : UNAVAILABLE;
+    const writable = permitsPositionUpdates(info);
+    if (custom?.has('ReadingPosition') !== true)
+      return writable ? positionFor(pdf.numPages) : UNAVAILABLE;
+    return decodePosition(custom.get('ReadingPosition'), pdf.numPages, writable);
   } catch {
     // Metadata errors must not block opening or look like permission to create fresh metadata.
     return UNAVAILABLE;

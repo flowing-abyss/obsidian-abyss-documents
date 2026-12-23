@@ -50,9 +50,11 @@ async function closeReaderLeaves(): Promise<void> {
 }
 
 async function openOutline(): Promise<void> {
-  await browser.executeObsidian(async ({ app }) => {
-    await app.workspace.openLinkText('Documents/outline-20-pages.pdf', '', false);
-  });
+  const path = 'Documents/sidebar-outline.pdf';
+  await resetWorkingPdf('Documents/outline-20-pages.pdf', path);
+  await browser.executeObsidian(async ({ app }, copy) => {
+    await app.workspace.openLinkText(copy, '', false);
+  }, path);
   await $('[data-abyss-document]').waitForDisplayed({ timeout: 15_000 });
   await $('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)').waitForExist({
     timeout: 15_000,

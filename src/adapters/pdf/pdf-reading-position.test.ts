@@ -41,6 +41,8 @@ describe('PDF reading position', () => {
   it.each([
     null,
     2,
+    '{"version":1,"page":2,"extra":{"id":9007199254740993}}',
+    '{"version":1,"page":1,"labels":[1e999]}',
     'broken',
     'null',
     '[]',
@@ -75,6 +77,18 @@ describe('PDF reading position', () => {
         writable: false,
       });
     }
+  });
+
+  it.each([
+    { IsSignaturesPresent: true },
+    { IsXFAPresent: true },
+    { abyssProtectedPosition: true },
+  ])('reads a known anchor but disables updates in protected documents %j', async (flags) => {
+    const position = await readPdfReadingPosition(
+      documentWith({ ...flags, Custom: new Map([['ReadingPosition', '{"version":1,"page":3}']]) }),
+    );
+    expect(position).toMatchObject({ location: { pageIndex: 2 }, writable: false });
+    expect((await readPdfReadingPosition(documentWith(flags))).writable).toBe(false);
   });
 
   it('rejects invalid anchors before serialization', async () => {

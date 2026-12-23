@@ -14,6 +14,7 @@ export interface PdfWriteRequest {
   readonly expected: BaseToken;
   readonly bytes: Uint8Array;
   readonly overwrite: boolean;
+  readonly beforeWrite?: () => void;
   readonly verifyPdf: PdfReopenVerifier;
   readonly signal: AbortSignal;
 }
@@ -74,6 +75,7 @@ export interface PreparedNativeSave {
 }
 
 export interface NativeSaveSource {
+  isReadingPositionOnly?(revision: number): boolean;
   prepare(revision: number, signal: AbortSignal): Promise<PreparedNativeSave>;
   commit(prepared: PreparedNativeSave, token: BaseToken): void | Promise<void>;
   acceptVerifiedReload?(token: BaseToken): void;
@@ -99,6 +101,9 @@ export function isNativeRecoverySource(
 
 export interface NativeEditableSaveSession extends NativeSaveSource {
   readonly baseToken: BaseToken;
+  /** Snapshot a changed anchor into the normal native save queue. */
+  queueReadingPosition?(): void;
+  discardReadingPosition?(revision: number): void;
   readonly committedRevision?: number;
   readonly pendingRevision: number;
   readonly isDirty: boolean;
@@ -127,9 +132,16 @@ interface RetainedPreparation {
   readonly prepared: PreparedNativeSave;
 }
 
+export class ReadingPositionDeferredError extends Error {}
+
+type CanReload = (source: NativeSaveSource) => boolean;
+
 export class DocumentSaveCoordinator {
   private readonly tails = new Map<string, Promise<void>>();
-  private readonly listeners = new Map<string, Set<VerifiedReloadListener>>();
+  private readonly listeners = new Map<
+    string,
+    Map<VerifiedReloadListener, CanReload | undefined>
+  >();
   private readonly retained = new WeakMap<NativeSaveSource, RetainedPreparation>();
 
   constructor(
@@ -166,10 +178,18 @@ export class DocumentSaveCoordinator {
     await this.tails.get(normalizeDocumentPath(path));
   }
 
-  register(path: string, listener: VerifiedReloadListener): () => void {
+  hasBusyPeer(path: string, source: NativeSaveSource): boolean {
+    const views = this.listeners.get(normalizeDocumentPath(path));
+    if (views === undefined || views.size < 2) return false;
+    for (const ready of views.values()) if (ready?.(source) !== true) return true;
+    return false;
+  }
+
+  register(path: string, listener: VerifiedReloadListener, canReload?: CanReload): () => void {
     const key = normalizeDocumentPath(path);
-    const listeners = this.listeners.get(key) ?? new Set<VerifiedReloadListener>();
-    listeners.add(listener);
+    const listeners =
+      this.listeners.get(key) ?? new Map<VerifiedReloadListener, CanReload | undefined>();
+    listeners.set(listener, canReload);
     this.listeners.set(key, listeners);
     return () => {
       listeners.delete(listener);
@@ -206,9 +226,16 @@ export class DocumentSaveCoordinator {
     key: string,
     signal: AbortSignal,
   ): Promise<VerifiedSaveResult> {
+    const positionOnly = request.source.isReadingPositionOnly?.(request.revision) === true;
+    const checkPeers = (): void => {
+      if (this.hasBusyPeer(key, request.source)) throw new ReadingPositionDeferredError();
+    };
+    if (positionOnly) checkPeers();
     const prepared = await this.prepareOnce(request, signal);
     requirePreparation(prepared, request);
+    // A peer can open or start editing during serialization or preimage hashing.
     const writeRequest: PdfWriteRequest = {
+      ...(positionOnly ? { beforeWrite: checkPeers } : {}),
       path: request.path,
       expected: request.baseToken,
       bytes: prepared.bytes,
@@ -263,6 +290,7 @@ export class DocumentSaveCoordinator {
     const retained = this.retained.get(request.source);
     if (retained?.revision === request.revision) return retained.prepared;
     const prepared = await request.source.prepare(request.revision, signal);
+    if (request.source.isReadingPositionOnly?.(request.revision) === true) return prepared;
     const retainedPreparation = Object.freeze({ revision: request.revision, prepared });
     this.retained.set(request.source, retainedPreparation);
     return prepared;
@@ -274,7 +302,7 @@ export class DocumentSaveCoordinator {
     revision: number,
     source: VerifiedReloadSource,
   ): Promise<void> {
-    const listeners = [...(this.listeners.get(key) ?? [])];
+    const listeners = [...(this.listeners.get(key)?.keys() ?? [])];
     for (const listener of listeners) {
       try {
         await listener(verified.token, revision, source);

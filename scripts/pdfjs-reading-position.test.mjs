@@ -164,6 +164,37 @@ describe('PDF.js incremental reading position', () => {
     });
   });
 
+  it.each(['signature', 'certification', 'xfa'])(
+    'protects %s even without a parsed signature or enabled form renderer',
+    async (kind) => {
+      const pdf = await PDFDocument.create({ updateMetadata: false });
+      pdf.addPage();
+      pdf.addPage();
+      const context = pdf.context;
+      if (kind === 'certification')
+        pdf.catalog.set(PDFName.of('Perms'), context.obj({ DocMDP: { Type: 'Sig' } }));
+      else {
+        const flags =
+          kind === 'xfa' ? { XFA: context.register(context.stream('<xfa/>')) } : { SigFlags: 3 };
+        pdf.catalog.set(PDFName.of('AcroForm'), context.obj({ Fields: [], ...flags }));
+      }
+      const result = exercise(await pdf.save());
+      expect(result).toMatchObject({
+        writable: false,
+        error: expect.stringMatching(/reading position/iu),
+      });
+    },
+  );
+
+  it('avoids writing a position in a recovered document with a missing startxref', async () => {
+    const input = Buffer.from(await fixture(false));
+    const result = exercise(input.subarray(0, input.lastIndexOf('startxref')));
+    expect(result).toMatchObject({
+      writable: false,
+      error: expect.stringMatching(/reading position/iu),
+    });
+  });
+
   it('rejects a stock worker that silently ignores metadata', async () => {
     expect(exercise(await fixture(false), true).error).toMatch(/reading position/iu);
   });

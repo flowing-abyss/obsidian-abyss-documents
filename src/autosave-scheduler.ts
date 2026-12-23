@@ -59,6 +59,12 @@ export class AutosaveScheduler {
     this.scheduleAutomaticSave();
   }
 
+  discardPending(generation: number): void {
+    if (this.inFlight !== null || this.paused || generation !== this.newestGeneration) return;
+    this.clearTimers();
+    this.newestGeneration = this.savedGeneration;
+  }
+
   private scheduleAutomaticSave(): void {
     if (this.destroyed || this.paused || this.newestGeneration <= this.savedGeneration) return;
     this.clearIdle();
