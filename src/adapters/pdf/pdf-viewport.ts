@@ -567,7 +567,10 @@ export class PdfDocumentViewport implements DocumentViewport {
     return ++this.navigationRequestRevision;
   }
 
-  async goTo(location: DocumentLocation, options?: { readonly passive: boolean }): Promise<void> {
+  async goTo(
+    location: DocumentLocation,
+    options: { readonly passive: boolean } = { passive: false },
+  ): Promise<void> {
     this.arrival?.clear();
     const revision = this.beginNavigation();
     const lifecycleRevision = this.navigationLifecycleRevision;
@@ -577,7 +580,11 @@ export class PdfDocumentViewport implements DocumentViewport {
     );
     if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return;
     this.selectionObserverInstance?.invalidate();
-    const request = { location, passive: options?.passive ?? false };
+    if (options.passive && location.coordinateSpace === 'page-points-top-left') {
+      this.restoreReadingAnchor(location);
+      return;
+    }
+    const request = { location, passive: options.passive };
     if (!this.pagesInitialized) {
       this.pendingLocation = request;
       return;
@@ -1435,6 +1442,10 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   get resumeLocation(): DocumentLocation | null {
+    // A hidden tab may still have the initial page-one updateviewarea event.
+    // Prefer the exact scroll or opening target over that rounded reading line.
+    const anchor = this.readingAnchor ?? this.openingAnchor?.location;
+    if (anchor !== undefined) return anchor;
     const location = this.lastReadingPosition;
     if (location?.y === undefined) return null;
     return { ...location, y: location.y + SCROLL_ROUNDING_TOLERANCE_POINTS };

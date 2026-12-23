@@ -143,6 +143,21 @@ describe('PdfEditableSession', () => {
     expect(revisions).toEqual([1]);
   });
 
+  it('uses the last scroll across a passive peer reload and skips repeats', async () => {
+    const { revisions, saveOnly, session, viewport } = readingSession(anchor(1, 21));
+    const pending = anchor(5, 68);
+    session.queueReadingPosition(pending);
+    const prepared = await session.prepare(1, new AbortController().signal);
+    expect(saveOnly).toHaveBeenCalledWith('{"version":1,"page":6,"y":68}');
+    session.commit(prepared, baseToken);
+    session.queueReadingPosition(pending);
+    expect(revisions).toEqual([1]);
+    viewport.readingAnchor = anchor(6, 12);
+    session.queueReadingPosition(pending);
+    await session.prepare(2, new AbortController().signal);
+    expect(saveOnly).toHaveBeenLastCalledWith('{"version":1,"page":7,"y":12}');
+  });
+
   it('saves the live anchor with edits before idle and keeps it when the viewport becomes hidden', async () => {
     const { native, revisions, saveOnly, session, viewport } = readingSession();
     const { signal } = new AbortController();

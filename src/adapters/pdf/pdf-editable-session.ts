@@ -73,11 +73,10 @@ export class PdfEditableSession implements NativeEditableSaveSession, NativeSave
     return this.base;
   }
 
-  queueReadingPosition(): void {
+  queueReadingPosition(fallback?: DocumentLocation): void {
     if (this.destroyed || this.position === null) return;
-    const anchor = this.position.viewport.readingAnchor;
-    if (anchor == null || samePosition(anchor, this.queuedLocation ?? this.verifiedLocation))
-      return;
+    const anchor = this.position.viewport.readingAnchor ?? fallback;
+    if (!isNewPosition(anchor, this.queuedLocation ?? this.verifiedLocation)) return;
     this.queuedLocation = anchor;
     // An uncaptured revision can still take the latest anchor in prepare().
     if (this.isDirty && this.snapshot?.revision !== this.revision) return;
@@ -161,9 +160,13 @@ export class PdfEditableSession implements NativeEditableSaveSession, NativeSave
   }
 }
 
-function samePosition(location: DocumentLocation, previous: DocumentLocation | null): boolean {
+function isNewPosition(
+  location: DocumentLocation | null | undefined,
+  previous: DocumentLocation | null,
+): location is DocumentLocation {
   return (
-    location.pageIndex === (previous?.pageIndex ?? 0) &&
-    Math.abs((location.y ?? 0) - (previous?.y ?? 0)) <= 1
+    location != null &&
+    (location.pageIndex !== (previous?.pageIndex ?? 0) ||
+      Math.abs((location.y ?? 0) - (previous?.y ?? 0)) > 1)
   );
 }

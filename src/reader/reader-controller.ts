@@ -403,6 +403,8 @@ export class ReaderController {
   private readonly saveFailureBoundary: SaveFailureNoticeBoundary;
   private readonly readingView = Symbol('reading-view');
   private observedAnchor: DocumentLocation | null = null;
+  private reloadingPositionFor: TFile | null = null;
+  private positionCheckpointPending = false;
   private cancelPositionTimer: (() => void) | null = null;
   private nativeSaveSession: NativeEditableSaveSession | null = null;
   private autosave: AutosaveScheduler | null = null;
@@ -464,14 +466,23 @@ export class ReaderController {
     return this.enqueue(() => this.openOnce(file, host, abortController, discardCurrent));
   }
 
-  close(): Promise<void> {
+  async close(): Promise<void> {
+    // Capture a pending scroll while the host can still be measured.
+    const ownsPosition = this.ownsReadingPosition();
+    if (ownsPosition) this.cancelPositionTimer?.();
+    const peer = this.reloadingPositionFor ?? (ownsPosition ? this.busyPositionPeer() : null);
+    if (peer !== null) {
+      // The writer can be waiting for our reload. Keep the lifecycle queue
+      // available until the new PDF is mounted and safe to write against.
+      const generation = this.lifecycleRequestGeneration;
+      this.positionCheckpointPending = true;
+      await this.saveCoordinator?.whenIdle?.(peer.path);
+      if (generation !== this.lifecycleRequestGeneration) return;
+    }
     this.lifecycleRequestGeneration += 1;
     this.activeOpen?.abort();
-    // A controlled tab switch may detach the host before the queued flush.
-    // Read the viewport now, while it can sample a pending scroll.
-    if (this.ownsReadingPosition()) this.cancelPositionTimer?.();
     this.activeOpen = null;
-    return this.enqueue(() => this.releaseCurrent());
+    await this.enqueue(() => this.releaseCurrent());
   }
 
   annotationSaveLifecycleSnapshot(): AnnotationSaveLifecycleSnapshot | null {
@@ -855,7 +866,7 @@ export class ReaderController {
 
   private ownsReadingPosition(): boolean {
     const file = this.currentFile;
-    const anchor = this.viewport?.readingAnchor;
+    const anchor = this.viewport?.readingAnchor ?? this.observedAnchor;
     if (file === null || anchor == null) return false;
     if (this.observedAnchor !== anchor) {
       this.observedAnchor = anchor;
@@ -864,7 +875,7 @@ export class ReaderController {
     return lastReadingView.get(file) === this.readingView;
   }
 
-  private scheduleReadingPosition(shell: ReaderShell): void {
+  private scheduleReadingPosition(shell: ReaderShell, delay = READING_POSITION_IDLE_MS): void {
     if (
       this.nativeSaveSession?.queueReadingPosition === undefined ||
       this.lifecycleFlushActive ||
@@ -876,7 +887,7 @@ export class ReaderController {
     const timeout = owner.setTimeout(() => {
       this.cancelPositionTimer = null;
       this.checkpointReadingPosition();
-    }, READING_POSITION_IDLE_MS);
+    }, delay);
     this.cancelPositionTimer = () => {
       owner.clearTimeout(timeout);
     };
@@ -884,7 +895,12 @@ export class ReaderController {
 
   checkpointReadingPosition(): void {
     const scheduler = this.autosave;
-    if (scheduler === null || this.lifecycleFlushActive) return;
+    if (this.lifecycleFlushActive) return;
+    if (scheduler === null) {
+      // A switch can land between unmount and mount during a peer refresh.
+      this.positionCheckpointPending = true;
+      return;
+    }
     if (this.automaticSaveBlocked()) {
       if (this.shell !== null) this.scheduleReadingPosition(this.shell);
       return;
@@ -896,17 +912,42 @@ export class ReaderController {
   private queueReadingPosition(): void {
     this.cancelPositionTimer?.();
     this.cancelPositionTimer = null;
+    if (!this.ownsReadingPosition()) return;
+    const peer = this.busyPositionPeer();
+    if (peer !== null) {
+      this.deferPositionCheckpoint(peer);
+      return;
+    }
+    this.positionCheckpointPending = false;
+    this.nativeSaveSession?.queueReadingPosition?.(this.observedAnchor ?? undefined);
+  }
+
+  private busyPositionPeer(): TFile | null {
     // A metadata-only save must never invalidate another tab's pending edits.
     const file = this.currentFile;
     const native = this.nativeSaveSession;
-    if (
-      file === null ||
-      native === null ||
-      !this.ownsReadingPosition() ||
-      this.saveCoordinator?.hasBusyPeer?.(file.path, native) === true
-    )
-      return;
-    native.queueReadingPosition?.();
+    if (file === null || native === null) return null;
+    return this.saveCoordinator?.hasBusyPeer?.(file.path, native) === true ? file : null;
+  }
+
+  private deferPositionCheckpoint(file: TFile): void {
+    if (this.positionCheckpointPending || this.lifecycleFlushActive) return;
+    this.positionCheckpointPending = true;
+    const shell = this.shell;
+    // Do not block a verified broadcast on its own writer. Retry once after
+    // all sibling reloads and the writer's scheduler have settled.
+    this.saveCoordinator
+      ?.whenIdle?.(file.path)
+      .then(() => {
+        if (shell !== null && shell === this.shell && this.positionCheckpointPending)
+          this.scheduleReadingPosition(shell, 0);
+      })
+      .catch((cause: unknown) => {
+        console.error('[abyss-documents] Failed to resume PDF position save', {
+          path: file.path,
+          cause,
+        });
+      });
   }
 
   private observeEditorClose(session: DocumentSession, shell: ReaderShell): void {
@@ -1684,6 +1725,18 @@ export class ReaderController {
     if (features?.pages === true) this.navigateToLocation(state.location, { passive: true });
   }
 
+  private resumePeerPosition(file: TFile, anchor: DocumentLocation | null, due: boolean): void {
+    // The new viewport restores passively. Only carry real motion across the
+    // remount, and never take ownership back from a more recent reader.
+    if (anchor === null || this.shell === null || lastReadingView.get(file) !== this.readingView)
+      return;
+    this.observedAnchor = anchor;
+    const checkpoint = due || this.positionCheckpointPending;
+    this.positionCheckpointPending = false;
+    if (checkpoint) this.deferPositionCheckpoint(file);
+    else this.scheduleReadingPosition(this.shell);
+  }
+
   private async reloadCleanPeerAfterVerifiedSave(
     session: DocumentSession,
     native: NativeEditableSaveSession,
@@ -1700,8 +1753,13 @@ export class ReaderController {
       this.activeOpen = abortController;
       try {
         const state = this.captureResumeState();
+        const due = this.positionCheckpointPending;
+        const pending = due || this.cancelPositionTimer !== null;
+        const anchor = pending && this.ownsReadingPosition() ? this.observedAnchor : null;
+        this.reloadingPositionFor = anchor === null ? null : file;
         await this.openOnce(file, host, abortController, true);
         this.restoreReader(state);
+        this.resumePeerPosition(file, anchor, due);
       } catch (cause) {
         if (
           this.lifecycleRequestGeneration !== lifecycleGeneration ||
@@ -1709,6 +1767,8 @@ export class ReaderController {
         )
           return;
         this.reportExternalReloadFailure(file, host, cause);
+      } finally {
+        this.reloadingPositionFor = null;
       }
     });
   }
@@ -1974,6 +2034,7 @@ export class ReaderController {
   private resetReaderState(): void {
     this.readingPosition = { pageIndex: 0 };
     this.observedAnchor = null;
+    this.positionCheckpointPending = false;
     this.cancelAnnotationActivation(false);
     this.cancelPendingAnnotationSelectionRetry();
     this.selectedAnnotationNativeId = null;

@@ -19,6 +19,7 @@ import { asAnnotationId } from '../document-core/annotations.js';
 import { DocumentAdapterRegistry } from '../document-core/document-adapter.js';
 import type {
   DocumentAdapter,
+  DocumentLocation,
   DocumentSession,
   DocumentViewport,
 } from '../document-core/document.js';
@@ -543,8 +544,8 @@ function positionFixture(shared?: DocumentSaveCoordinator) {
           return revision;
         },
         isDirty: false,
-        queueReadingPosition() {
-          queue();
+        queueReadingPosition(anchor?: DocumentLocation) {
+          queue(anchor);
           if (!changed) return;
           changed = false;
           onRevision(++revision);
@@ -577,12 +578,32 @@ function positionFixture(shared?: DocumentSaveCoordinator) {
     resolveSaveConflict,
     discard,
     baseToken,
-    move() {
+    move(pageIndex = 2) {
       changed = true;
-      Object.assign(view.value, { readingAnchor: { pageIndex: 2 } });
-      view.emit({ type: 'reading-position', location: { pageIndex: 2 } });
+      const location = { pageIndex };
+      Object.assign(view.value, { readingAnchor: location });
+      view.emit({ type: 'reading-position', location });
     },
   };
+}
+
+async function scrollDuringPeerWrite() {
+  const first = positionFixture();
+  const last = positionFixture(first.coordinator);
+  await first.reader.open(first.pdf, createDiv());
+  await last.reader.open(first.pdf, createDiv());
+  const entered = deferred<void>();
+  const gate = deferred<void>();
+  first.write.mockImplementationOnce(async () => {
+    entered.resolve();
+    await gate.promise;
+    return { token: { ...first.baseToken, mtime: 11 } };
+  });
+  first.move(1);
+  first.reader.checkpointReadingPosition();
+  await entered.promise;
+  last.move(2);
+  return { first, last, gate };
 }
 
 describe('PDF reading position', () => {
@@ -703,6 +724,107 @@ describe('PDF reading position', () => {
       vi.useRealTimers();
     }
   });
+
+  it.each(['before', 'during', 'after'])(
+    'keeps a newer scroll when switching away %s a peer refresh',
+    async (when) => {
+      const { first, last, gate } = await scrollDuringPeerWrite();
+      // A replacement viewport has no motion until the next real scroll.
+      last.view.destroy.mockImplementationOnce(async () => {
+        Object.assign(last.view.value, { readingAnchor: null });
+        if (when === 'during') last.reader.checkpointReadingPosition();
+        return undefined;
+      });
+      if (when === 'before') last.reader.checkpointReadingPosition();
+      gate.resolve();
+      await first.coordinator.whenIdle(first.pdf.path);
+      expect(last.view.destroy).toHaveBeenCalledOnce();
+      if (when === 'after') last.reader.checkpointReadingPosition();
+      await vi.waitFor(() => {
+        expect(first.write).toHaveBeenCalledTimes(2);
+      });
+      expect(last.queue).toHaveBeenCalledWith({ pageIndex: 2 });
+      await last.reader.close();
+      await first.reader.close();
+      expect(first.write).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('finishes a refresh before closing a temporarily unmounted reader', async () => {
+    const { first, last, gate } = await scrollDuringPeerWrite();
+    const unmounted = deferred<void>();
+    const resume = deferred<void>();
+    last.view.destroy.mockImplementationOnce(async () => {
+      Object.assign(last.view.value, { readingAnchor: null });
+      unmounted.resolve();
+      await resume.promise;
+      return undefined;
+    });
+    gate.resolve();
+    await unmounted.promise;
+    const closing = last.reader.close();
+    resume.resolve();
+    await closing;
+    expect(last.queue).toHaveBeenCalledWith({ pageIndex: 2 });
+    expect(first.write).toHaveBeenCalledTimes(2);
+    await first.reader.close();
+  });
+
+  it('keeps the idle delay for a newer scroll in an active peer', async () => {
+    vi.useFakeTimers();
+    try {
+      const { first, last, gate } = await scrollDuringPeerWrite();
+      last.view.destroy.mockImplementationOnce(async () => {
+        Object.assign(last.view.value, { readingAnchor: null });
+        return undefined;
+      });
+      gate.resolve();
+      await first.coordinator.whenIdle(first.pdf.path);
+      await vi.advanceTimersByTimeAsync(29_000);
+      expect(first.write).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(first.write).toHaveBeenCalledTimes(2);
+      await last.reader.close();
+      await first.reader.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each(['close', 'slow third reader'])(
+    'drains the peer write before saving the latest position on %s',
+    async (scenario) => {
+      const { first, last, gate } = await scrollDuringPeerWrite();
+      const third = deferred<void>();
+      const reloading = deferred<void>();
+      const unregister = first.coordinator.register(
+        first.pdf.path,
+        async () => {
+          reloading.resolve();
+          await third.promise;
+        },
+        () => true,
+      );
+      last.reader.checkpointReadingPosition();
+      const closing = scenario === 'close' ? last.reader.close() : null;
+      await waitForAnimationFrame();
+      gate.resolve();
+      await reloading.promise;
+      await waitForAnimationFrame();
+      expect(first.write).toHaveBeenCalledOnce();
+      third.resolve();
+      await first.coordinator.whenIdle(first.pdf.path);
+      unregister();
+      await closing;
+      await vi.waitFor(() => {
+        expect(first.write).toHaveBeenCalledTimes(2);
+      });
+      expect(last.queue).toHaveBeenCalledWith({ pageIndex: 2 });
+      if (closing === null) await last.reader.close();
+      await first.reader.close();
+      expect(first.write).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it('rechecks peer state after the reading position has been queued', async () => {
     const f = positionFixture();

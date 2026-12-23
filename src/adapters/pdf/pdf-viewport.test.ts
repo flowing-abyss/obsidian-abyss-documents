@@ -3542,6 +3542,24 @@ describe('PdfDocumentViewport', () => {
     expect(viewport.readingAnchor).toEqual(expected);
   });
 
+  it('resumes a restored tab at its exact point despite a stale first-page view area', async () => {
+    const { viewport, root, eventBus, linkService } = await readingViewport();
+    const position = { coordinateSpace: 'page-points-top-left', pageIndex: 1, y: 60 } as const;
+    eventBus.dispatch('pagesinit', {});
+    eventBus.dispatch('updateviewarea', { location: { pageNumber: 1, top: 820 } });
+    viewport.restoreReadingAnchor(position);
+    vi.spyOn(root, 'clientHeight', 'get').mockReturnValue(0);
+    expect(viewport.resumeLocation).toEqual(position);
+    expect(viewport.readingAnchor).toBeNull();
+    vi.spyOn(root, 'clientHeight', 'get').mockReturnValue(600);
+    await viewport.goTo(position, { passive: true });
+    expect(linkService.positions).toEqual([
+      [2, 70, 20],
+      [2, 70, 20],
+    ]);
+    expect(viewport.readingAnchor).toBeNull();
+  });
+
   it('does not mark initial layout, scale changes, live refresh or hidden views as movement', async () => {
     const { viewport, eventBus, root, linkService } = await readingViewport();
     root.scrollTop = 1027;

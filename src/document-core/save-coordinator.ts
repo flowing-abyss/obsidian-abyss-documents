@@ -1,4 +1,5 @@
 import { asUtcTimestamp } from './annotations.js';
+import type { DocumentLocation } from './document.js';
 import type { VerifiedSaveResult } from './mutation-ledger.js';
 
 export interface BaseToken {
@@ -102,7 +103,7 @@ export function isNativeRecoverySource(
 export interface NativeEditableSaveSession extends NativeSaveSource {
   readonly baseToken: BaseToken;
   /** Snapshot a changed anchor into the normal native save queue. */
-  queueReadingPosition?(): void;
+  queueReadingPosition?(fallback?: DocumentLocation): void;
   discardReadingPosition?(revision: number): void;
   readonly committedRevision?: number;
   readonly pendingRevision: number;
