@@ -4,6 +4,7 @@ import { adaptHighlightEditor } from './pdfjs-highlight.mjs';
 import { adaptImageInversion } from './pdfjs-images.mjs';
 import { adaptInk } from './pdfjs-ink.mjs';
 import { adaptCoreOwner } from './pdfjs-owner-window.mjs';
+import { adaptReadingPositionTransport } from './pdfjs-reading-position.mjs';
 
 // PDF.js requires CSS round(), introduced in Chromium 125. Obsidian can run
 // current app code on an older installer, so its legacy core also needs this fallback.
@@ -65,7 +66,8 @@ export function adaptPdfjsCoreSource(source) {
       }`,
     );
   const core = adaptCoreOwner(adaptPdfjsLayerDimensions(source).replace(body, wrapped));
-  return adaptDrawingRemoval(adaptHighlightEditor(adaptInk(adaptImageInversion(core))));
+  const drawing = adaptDrawingRemoval(adaptHighlightEditor(adaptInk(adaptImageInversion(core))));
+  return adaptReadingPositionTransport(drawing);
 }
 
 export function createPdfjsCorePlugin() {
