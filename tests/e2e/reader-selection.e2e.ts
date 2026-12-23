@@ -4312,7 +4312,9 @@ describe('reader selection-first annotations', () => {
           { timeout: 5_000, timeoutMsg: 'Page 1 selection geometry did not return to view.' },
         );
       }
-      await dragFixtureTextWhileInspectingPalette();
+      // Use the same selection gesture twice. A plain drag on the saved mark
+      // now transfers it to a note, while Shift selects the underlying text.
+      await dragFixtureTextWhileInspectingPalette({ modifierKeys: [Key.Shift] });
       const popover = $(nativeEditorSelector);
       await popover.waitForDisplayed({ timeout: 5_000 });
       await popover.$('[aria-label="Comment"]').click();
