@@ -67,6 +67,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   private readonly body: HTMLElement;
   private readonly focusReturn = new FocusReturn();
   private readonly intentHandler: (intent: ReaderShellIntent) => void;
+  private toolRequest = 0;
   private annotationEditorGeneration = 0;
   private editorRowId: string | undefined;
   private quickHighlightState: QuickHighlightState = { armed: false, color: '#ffd400' };
@@ -216,12 +217,7 @@ export class ReaderShell implements AnnotationInteractionHost {
       this.toolbar.annotationHost,
       palette,
       (intent) => {
-        if (intent.type === 'set-annotation-tool') {
-          if (!this.closeAnnotationEditor()) return;
-          // A toolbar click leaves focus on the button, outside the document shortcuts.
-          this.readingViewport.focus({ preventScroll: true });
-        }
-        this.intentHandler(intent);
+        this.handleAnnotationToolbarIntent(intent);
       },
       {
         tools,
@@ -235,6 +231,40 @@ export class ReaderShell implements AnnotationInteractionHost {
     this.toolbar.attachAnnotations(this.annotationToolbarValue);
     this.applyQuickHighlightState();
     return this.annotationToolbarValue;
+  }
+
+  private handleAnnotationToolbarIntent(intent: AnnotationToolbarIntent): void {
+    if (intent.type !== 'set-annotation-tool') {
+      this.intentHandler(intent);
+      return;
+    }
+    const request = ++this.toolRequest;
+    if (!this.closeAnnotationEditor('click-away')) return;
+    // Keep subsequent shortcuts in the document even if the previous comment is still saving.
+    this.readingViewport.focus({ preventScroll: true });
+    if (!this.annotationEditorPendingChanges) {
+      this.intentHandler(intent);
+      return;
+    }
+    const toolbar = this.annotationToolbar;
+    const generation = this.annotationEditorGeneration;
+    this.flushAnnotationEditor()
+      .then((saved) => {
+        if (
+          request !== this.toolRequest ||
+          toolbar !== this.annotationToolbar ||
+          generation !== this.annotationEditorGeneration
+        )
+          return;
+        if (saved) this.intentHandler(intent);
+        else this.announce('Could not save the comment. The tool has not changed.');
+      })
+      .catch((cause: unknown) => {
+        console.error('[abyss-documents] Could not finish the comment before switching tools', {
+          cause,
+        });
+        this.announce('Could not save the comment. The tool has not changed.');
+      });
   }
 
   setQuickHighlightState(state: QuickHighlightState): void {

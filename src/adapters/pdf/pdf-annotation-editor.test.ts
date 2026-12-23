@@ -7367,6 +7367,68 @@ describe('PdfAnnotationEditor save boundary', () => {
     expect(fixtureValue.modeRequests).toEqual([{ mode: 0 }, { mode: 3 }]);
   });
 
+  it('honors Select while PDF.js is still repainting before enabling Ink', async () => {
+    const current = fixture();
+    current.eventBus.dispatch('annotationeditoruimanager', {
+      source: current.viewer,
+      uiManager: manager(),
+    });
+    const modes = vi.fn();
+    current.editor.onMode(modes);
+    const finishPaint = (mode: number) => {
+      current.viewer.currentMode = mode;
+      current.eventBus.dispatch('annotationeditormodechanged', { source: current.viewer, mode });
+    };
+    Object.defineProperty(current.viewer, 'annotationEditorMode', {
+      set: (request: { mode: number }) => {
+        current.modeRequests.push({ ...request });
+        if (request.mode !== 15) finishPaint(request.mode);
+      },
+    });
+    const ink = current.editor.setTool('ink');
+    const select = current.editor.setQuickHighlight({ enabled: false, color: '#ffd400' });
+    finishPaint(15);
+    await Promise.all([ink, select]);
+    expect(modes).not.toHaveBeenCalledWith('ink');
+    expect(current.viewer.annotationEditorMode).toBe(0);
+    expect(current.modeRequests).toEqual([{ mode: 15 }, { mode: 0 }]);
+  });
+
+  it('lets a gesture that started during serialization finish before applying a queued tool', async () => {
+    const released = deferred<void>();
+    let drawing = false;
+    const markup = {
+      get pending() {
+        return drawing;
+      },
+      whenIdle: vi.fn(() => released.promise),
+      setTool: vi.fn(),
+    };
+    const current = fixture({ markup: markup as unknown as PdfMarkup });
+    const bytes = deferred<Uint8Array<ArrayBuffer>>();
+    current.eventBus.dispatch('annotationeditoruimanager', {
+      source: current.viewer,
+      uiManager: manager(),
+    });
+    await current.editor.setTool('area');
+    current.saveDocument.mockReturnValue(bytes.promise);
+    const saving = current.editor.save(new AbortController().signal);
+    await vi.waitFor(() => {
+      expect(current.saveDocument).toHaveBeenCalledOnce();
+    });
+    const arrow = current.editor.setTool('arrow');
+    drawing = true;
+    bytes.resolve(new Uint8Array([37, 80, 68, 70]));
+    await vi.waitFor(() => {
+      expect(markup.whenIdle).toHaveBeenCalledOnce();
+    });
+    expect(markup.setTool).toHaveBeenLastCalledWith('area');
+    drawing = false;
+    released.resolve();
+    await Promise.all([saving, arrow]);
+    expect(markup.setTool).toHaveBeenLastCalledWith('arrow');
+  });
+
   it('keeps Ink mounted through autosave and applies only the final queued tool', async () => {
     const current = fixture();
     const pending = deferred<Uint8Array<ArrayBuffer>>();

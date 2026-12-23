@@ -236,6 +236,46 @@ describe('ReaderShell', () => {
     shell.destroy();
   });
 
+  it('finishes a pending comment and only applies the latest tool without taking focus back', async () => {
+    const send = vi.fn();
+    const shell = new ReaderShell(document.body.createDiv(), send);
+    const toolbar = shell.configureAnnotationToolbar([], null, false, ['ink', 'text-note']);
+    let finish!: (note: DocumentAnnotation) => void;
+    const creating = new Promise<DocumentAnnotation>((resolve) => {
+      finish = resolve;
+    });
+    const onUpdate = vi.fn(() => true);
+    shell.openAnnotationEditor({
+      ...annotationEditorRequest(annotation('pending')),
+      palette: [{ color: '#ffd400', meaning: 'Key idea', name: 'Yellow' }],
+      target: { kind: 'selection', selection: selection() },
+      onCreate: () => creating,
+      onUpdate,
+    });
+    const comment = shell.root.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
+    const ink = toolbar.root.querySelector<HTMLButtonElement>('[data-annotation-tool="ink"]');
+    if (comment === null || ink === null) throw new Error('Missing controls');
+    comment.focus();
+    comment.value = 'Keep draft';
+    comment.dispatchEvent(new Event('input', { bubbles: true }));
+    ink.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
+    ink.focus();
+    ink.click();
+    expect(shell.annotationEditorPendingChanges).toBe(true);
+    expect(press('1')).toBe(true);
+    expect(send).not.toHaveBeenCalled();
+    const input = shell.root.createEl('input');
+    input.focus();
+    finish(annotation('created'));
+    await vi.waitFor(() => {
+      expect(send).toHaveBeenCalledOnce();
+    });
+    expect(onUpdate).toHaveBeenCalledWith(expect.objectContaining({ comment: 'Keep draft' }));
+    expect(send).toHaveBeenCalledWith({ type: 'set-annotation-tool', tool: 'select' });
+    expect(document.activeElement).toBe(input);
+    shell.destroy();
+  });
+
   it('numbers pinned tool slots in order only while reading the focused document', () => {
     const send = vi.fn();
     const shell = new ReaderShell(document.body.createDiv(), send);

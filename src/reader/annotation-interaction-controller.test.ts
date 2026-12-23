@@ -1590,6 +1590,37 @@ describe('AnnotationInteractionController', () => {
     reader.remove();
   });
 
+  it('lets tool activation return focus to the viewport after clicking away from a note', async () => {
+    const reader = document.body.createDiv({ cls: 'abyss-documents' });
+    const viewer = reader.createDiv({ attr: { 'data-document-viewport': '', tabindex: '0' } });
+    const tool = reader.createEl('button');
+    const neutralization = deferred<void>();
+    const test = fixture();
+    test.abortInteraction.mockImplementation(async () => {
+      await neutralization.promise;
+    });
+    test.emitAnnotationFocus({
+      annotations: [nativeAnnotation('Note')],
+      editable: true,
+      position: { x: 10, y: 20 },
+    });
+    const request = test.opened[test.opened.length - 1];
+    if (request === undefined) throw new Error('Expected editor');
+    tool.focus();
+    Reflect.apply(request.onClose, undefined, ['click-away', { focusTarget: tool }]);
+    viewer.focus({ preventScroll: true });
+    test.controller.requestTool('ink');
+    neutralization.resolve();
+    await new Promise<void>((resolve) =>
+      reader.win.requestAnimationFrame(() => {
+        resolve();
+      }),
+    );
+    expect(document.activeElement).toBe(viewer);
+    test.controller.destroy();
+    reader.remove();
+  });
+
   it('restores the clicked search input when native neutralization leaves focus in the viewer', async () => {
     const reader = document.body.createDiv({ cls: 'abyss-documents' });
     const viewer = reader.createDiv({ attr: { 'data-document-viewport': '' } });

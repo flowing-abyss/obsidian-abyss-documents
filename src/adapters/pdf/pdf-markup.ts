@@ -317,7 +317,14 @@ export class PdfMarkup {
     this.start(event, this.tool);
   };
   private start(event: PointerEvent, tool: MarkupTool): void {
-    const page = (event.target as Element).closest<HTMLElement>('.page[data-page-number]');
+    const target = event.target as Element;
+    if (
+      target.closest(
+        'input, textarea, select, button, [contenteditable]:not([contenteditable=false])',
+      ) !== null
+    )
+      return;
+    const page = target.closest<HTMLElement>('.page[data-page-number]');
     if (page === null) return;
     const index = Number(page.dataset['pageNumber']) - 1;
     const view = this.host.view(index);

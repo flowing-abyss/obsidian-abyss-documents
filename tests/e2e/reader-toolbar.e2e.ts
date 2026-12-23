@@ -1415,6 +1415,13 @@ describe('reader compact toolbar', () => {
     await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'true');
     await browser.keys('1');
     await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+    const offset = await browser.execute(() => {
+      const viewport = document.querySelector<HTMLElement>('[data-document-viewport]');
+      if (viewport === null) throw new Error('Missing document viewport');
+      viewport.scrollTop = 90;
+      return viewport.scrollTop;
+    });
+    expect(offset).toBeGreaterThan(0);
     await $(note).click();
     await expect($(note)).toHaveAttribute('aria-pressed', 'true');
     await $('.pdfViewer .page[data-page-number="1"]').click();
@@ -1424,6 +1431,10 @@ describe('reader compact toolbar', () => {
     await browser.keys('1');
     await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(editor).not.toBeDisplayed();
+    const after = await browser.execute(
+      () => document.querySelector('[data-document-viewport]')?.scrollTop,
+    );
+    expect(after).toBe(offset);
     await chooseMenuOption('Customize tools…');
     await $('.modal [data-action="reset"]').click();
     await $(save).click();

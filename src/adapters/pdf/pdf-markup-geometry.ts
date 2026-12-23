@@ -249,14 +249,22 @@ function outline(mark: Mark): string {
       return `M${l} ${b}H${r}V${t}H${l}Z`;
   }
 }
+function linearChannel(byte: number): number {
+  const value = byte / 255;
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+}
+
 function addNoteLines(svg: SVGSVGElement, mark: Mark, transform: string): void {
   const [left, , , top] = mark.rect as [number, number, number, number];
   const [red, green, blue] = mark.color as [number, number, number];
-  const brightness = 0.299 * red + 0.587 * green + 0.114 * blue;
+  const luminance =
+    0.2126 * linearChannel(red) + 0.7152 * linearChannel(green) + 0.0722 * linearChannel(blue);
+  const darkContrast = (luminance + 0.05) / (linearChannel(40) + 0.05);
+  const whiteContrast = 1.05 / (luminance + 0.05);
   const lines = svg.ownerDocument.createElementNS(svg.namespaceURI, 'path');
   lines.setAttribute('d', `M${left + 4} ${top - 4}h10m-10 -3h10m-10 -3h6`);
   lines.setAttribute('transform', transform);
-  lines.setAttribute('stroke', brightness > 160 ? '#282828' : '#fff');
+  lines.setAttribute('stroke', darkContrast > whiteContrast ? '#282828' : '#fff');
   lines.setAttribute('stroke-width', '1.4');
   lines.setAttribute('stroke-linecap', 'round');
   lines.setAttribute('fill', 'none');

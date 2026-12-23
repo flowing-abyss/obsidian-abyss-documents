@@ -145,6 +145,8 @@ export class AnnotationInteractionController {
   }
 
   requestTool(tool: AnnotationTool, color?: string): boolean {
+    // Explicit tool activation supersedes the previous popover's click-away focus target.
+    this.stopNativeFocusGuard();
     this.disarmForMarkup(tool);
     if (this.destroyed || (tool !== 'highlight' && tool !== 'select')) return false;
     if (this.activeEditorKind !== 'annotation' && !this.closeActiveSelection()) return false;

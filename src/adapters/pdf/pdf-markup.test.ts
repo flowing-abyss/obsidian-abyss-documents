@@ -194,6 +194,22 @@ describe('PDF markup tools', () => {
     expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({ id: '7R', deleted: false });
     s.layer.destroy();
   });
+  it('leaves editable PDF widgets alone while a markup tool is armed', () => {
+    const s = setup();
+    s.layer.setTool('text-note');
+    const input = s.div.createEl('input');
+    input.focus();
+    const event = new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      isPrimary: true,
+    });
+    input.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(false);
+    expect(s.layer.pending).toBe(false);
+    expect(document.activeElement).toBe(input);
+    s.layer.destroy();
+  });
   it('keeps focus in the viewport when placing a sticky note from a focused toolbar', () => {
     const s = setup();
     const button = document.body.createEl('button');
@@ -217,6 +233,8 @@ describe('PDF markup tools', () => {
     s.layer.update(id, { comment: 'Read this', color: '#62b433' });
     expect(s.div.querySelector('.abyss-pdf-comment-indicator')).toBeNull();
     expect(paths()).toHaveLength(2);
+    expect(paths()[1]?.getAttribute('stroke')).toBe('#282828');
+    s.layer.update(id, { color: '#40205c' });
     expect(paths()[1]?.getAttribute('stroke')).toBe('#fff');
     s.layer.update(id, { color: '#ffd400' });
     expect(paths()[1]?.getAttribute('stroke')).toBe('#282828');

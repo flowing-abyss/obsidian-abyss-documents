@@ -452,6 +452,8 @@ export class PdfAnnotationEditor {
   private managerEventsEnabled = true;
   private pendingModeChange: PendingModeChange | null = null;
   private pendingSelectionTransaction: PendingSelectionTransaction | null = null;
+  private nativeToolChange: { mode: number; settled: Promise<void>; superseded: boolean } | null =
+    null;
   private toolIntentRevision = 0;
   private queuedToolIntent: QueuedToolIntent | null = null;
   private readonly queuedMutations: QueuedMutation[] = [];
@@ -552,10 +554,32 @@ export class PdfAnnotationEditor {
     if (contextual !== null) await this.closeContextualEditSession(contextual);
     const modeOptions: PdfAnnotationModeOptions =
       options.isFromKeyboard === undefined ? {} : { isFromKeyboard: options.isFromKeyboard };
-    if (this.saving)
-      return this.queueToolIntent(tool, modeOptions, this.requireManager(), this.lifecycleRevision);
+    await this.enterToolMode(tool, modeOptions, intentRevision);
+  }
+
+  private async enterToolMode(
+    tool: PdfAnnotationTool,
+    options: PdfAnnotationModeOptions,
+    intentRevision: number,
+  ): Promise<void> {
     const mode = this.modeFor(tool);
-    await this.changeMode(mode, modeOptions);
+    // PDF.js can report NONE until the first editable page finishes repainting.
+    // Wait for that transition before deciding whether the new mode is already active.
+    const pending = this.nativeToolChange;
+    if (pending !== null && pending.mode !== this.dependencies.viewer.annotationEditorMode) {
+      pending.superseded = pending.mode !== mode;
+      await pending.settled;
+      if (intentRevision !== this.toolIntentRevision || this.toolIntentInterrupted()) return;
+    }
+    if (this.saving)
+      return this.queueToolIntent(tool, options, this.requireManager(), this.lifecycleRevision);
+    const change = { mode, settled: this.changeMode(mode, options), superseded: false };
+    this.nativeToolChange = change;
+    try {
+      await change.settled;
+    } finally {
+      if (this.nativeToolChange === change) this.nativeToolChange = null;
+    }
   }
 
   private toolIntentInterrupted(): boolean {
@@ -2575,6 +2599,9 @@ export class PdfAnnotationEditor {
     let restoreFailure: Error | null = null;
     try {
       do {
+        // A new stroke can start while saveDocument is serializing the previous one.
+        const gesture = this.pendingToolGesture;
+        if (gesture !== null) await gesture;
         const queued = this.takeQueuedToolIntent(manager, revision);
         if (queued !== null) {
           queuedIntents.push(queued);
@@ -2703,6 +2730,12 @@ export class PdfAnnotationEditor {
       this.saving ||
       this.dependencies.annotationRoot.querySelector('[contenteditable=true]:focus-within') !== null
     );
+  }
+
+  private get pendingToolGesture(): Promise<void> | null {
+    if (this.queuedToolIntent === null) return null;
+    const markup = this.dependencies.markup;
+    return markup?.pending === true ? markup.whenIdle() : this.pendingInk;
   }
 
   private get pendingInk(): Promise<void> | null {
@@ -3082,16 +3115,18 @@ export class PdfAnnotationEditor {
     if (data?.['source'] !== this.dependencies.viewer || typeof data['mode'] !== 'number') return;
     const mode = data['mode'];
     this.releaseClosingContextualSession(mode);
-    if (this.saving) return;
-    if (
-      this.logicalMode === 'one-shot' &&
-      mode === this.dependencies.annotationEditorType.HIGHLIGHT
-    ) {
-      return;
-    }
-    if (this.contextualEditSession?.mode === mode) return;
-    this.setLogicalMode(this.logicalModeForNative(mode));
+    if (!this.isTransientMode(mode)) this.setLogicalMode(this.logicalModeForNative(mode));
   };
+
+  private isTransientMode(mode: number): boolean {
+    return (
+      this.saving ||
+      this.nativeToolChange?.superseded === true ||
+      (this.logicalMode === 'one-shot' &&
+        mode === this.dependencies.annotationEditorType.HIGHLIGHT) ||
+      this.contextualEditSession?.mode === mode
+    );
+  }
 
   private readonly onNativeModeRequest = (event: unknown): void => {
     if (this.destroyed || !this.managerEventsEnabled) return;
