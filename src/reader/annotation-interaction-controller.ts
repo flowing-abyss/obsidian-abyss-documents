@@ -72,6 +72,7 @@ const NATIVE_FOCUS_GUARD_MS = 250;
 
 export class AnnotationInteractionController {
   private readonly cleanups: Array<() => void> = [];
+  private sidebarDeletion: { rowId: string; focus?: AnnotationFocus } | null = null;
   private activeAbort: AbortController | null = null;
   private activeColor: string;
   private activeEditorKind: AnnotationEditorTarget['kind'] | null = null;
@@ -175,6 +176,33 @@ export class AnnotationInteractionController {
     } else if (!this.closeActiveSelection()) return 'cancelled';
     this.abortCommit('The PDF annotation selection was superseded by annotation activation.');
     return this.interaction.focusAnnotation(stableId, source);
+  }
+
+  async deleteFromSidebar(
+    stableId: string,
+    source: AnnotationActivationSource & { kind: 'sidebar'; rowId: string },
+    annotation: DocumentAnnotation,
+  ): Promise<boolean> {
+    if (activationUnavailable(this.destroyed, source)) return false;
+    // A closing popup still owns a usable editor. Delete before its layer is torn down.
+    if (this.interaction.canDeleteWithoutActivation?.(stableId) === true)
+      return this.deleteAnnotations([annotation]);
+    await this.waitForNativeEditorNeutralization();
+    // Materialize the native editor for undo, without opening a popover or depending on a mounted card.
+    const pending: { rowId: string; focus?: AnnotationFocus } = { rowId: source.rowId };
+    this.sidebarDeletion = pending;
+    try {
+      const result = await this.interaction.focusAnnotation(stableId, source);
+      if (result !== 'editable' || this.destroyed) return false;
+      try {
+        return this.deleteAnnotations([annotation]);
+      } finally {
+        this.neutralizeNativeEditor();
+      }
+    } finally {
+      this.sidebarDeletion = null;
+      pending.focus?.lease?.release();
+    }
   }
 
   selectAnnotation(stableId: string): boolean {
@@ -363,7 +391,7 @@ export class AnnotationInteractionController {
           return selectionAnchor(selection);
         return this.interaction.resolveSelectionAnchor(selection.token);
       },
-      target: { kind: 'selection', selection },
+      target: { kind: 'selection', selection, styles: this.interaction.selectionStyles },
     });
     if (opened) {
       this.interaction.retainSelection?.(selection.token);
@@ -437,6 +465,12 @@ export class AnnotationInteractionController {
   }
 
   private ignoreAnnotationFocus(focus: AnnotationFocus | null): boolean {
+    const deletion = this.sidebarDeletion;
+    if (deletion !== null && focus?.activation?.rowId === deletion.rowId) {
+      deletion.focus?.lease?.release();
+      deletion.focus = focus;
+      return true;
+    }
     if (!this.destroyed && this.activeAbort === null) return false;
     if (focus !== null) this.releaseAnnotationFocusLease(focus);
     return true;
@@ -487,7 +521,11 @@ export class AnnotationInteractionController {
       const result = await this.interaction.commitSelection(
         creation.selection.token,
         creation.comment.length === 0
-          ? { color: creation.color, kind: 'highlight' }
+          ? {
+              color: creation.color,
+              kind: 'highlight',
+              ...(creation.textStyle === undefined ? {} : { textStyle: creation.textStyle }),
+            }
           : { color: creation.color, kind: 'comment', seed: creation.comment },
         abort.signal,
       );
@@ -544,6 +582,7 @@ export class AnnotationInteractionController {
   ): void {
     if (materializeEditor) this.activeEditorKind = 'annotation';
     this.options.onSelectionCreateCommit?.(creation, result);
+    this.interaction.selectAnnotation?.(annotationIdentity(result));
     if (materializeEditor) this.ownedSelectionRevision = revision;
     this.interaction.releaseSelection?.(creation.selection.token);
     if (!materializeEditor && this.stickyArmed && this.queuedStickySelection === null) {

@@ -8,6 +8,7 @@ export function createMarkupClass() {
     ['ellipse', 'Circle'],
     ['arrow', 'Line'],
     ['text-note', 'Text'],
+    ['highlight', 'Highlight'],
     ['underline', 'Underline'],
     ['strikeout', 'StrikeOut'],
   ]);
@@ -79,14 +80,27 @@ export function createMarkupClass() {
     }
   }
 
+  function textOutlines(quads) {
+    const outlines = [];
+    for (let i = 0; i < quads.length; i += 8) {
+      const [a, b, c, d, e, f, g, h] = quads.slice(i, i + 8);
+      outlines.push([a, b, c, d, g, h, e, f]);
+    }
+    return outlines;
+  }
+
   function validNumbers(values, count) {
     return isNumberArray(values, count) && values.every(Number.isFinite);
+  }
+
+  function isTextStyle(kind) {
+    return kind === 'underline' || kind === 'strikeout' || kind === 'highlight';
   }
 
   function validGeometry(kind, rect, line, quads) {
     if (!validNumbers(rect, 4) || rect[2] <= rect[0] || rect[3] <= rect[1]) return false;
     if (kind === 'arrow') return validNumbers(line, 4);
-    if (kind !== 'underline' && kind !== 'strikeout') return true;
+    if (!isTextStyle(kind)) return true;
     return validNumbers(quads, null) && quads.length > 0 && quads.length % 8 === 0;
   }
 
@@ -120,7 +134,10 @@ export function createMarkupClass() {
     // Check both identities before PDF.js resolves an edit or frees a deleted object.
     static async checkTarget(page, change) {
       const current = (await page._parsedAnnotations).find((a) => a.ref?.toString() === change.id);
-      if (current?.data.abyssKind !== change.abyssKind || current.data.abyssId !== change.abyssId) {
+      const previous = current?.data.abyssKind;
+      const compatible =
+        previous === change.abyssKind || (isTextStyle(previous) && isTextStyle(change.abyssKind));
+      if (!compatible || !previous || current.data.abyssId !== change.abyssId) {
         throw new Error('PDF markup no longer matches the original annotation.');
       }
     }
@@ -149,7 +166,8 @@ export function createMarkupClass() {
       const { abyssKind, abyssId, abyssQuote, rect, color, comment, oldAnnotation } = annotation;
       const dict = oldAnnotation || new Dict(xref);
       dict.setIfName('Type', 'Annot');
-      dict.setIfName('Subtype', subtypes.get(abyssKind));
+      dict.set('Subtype', Name.get(subtypes.get(abyssKind)));
+      if (isTextStyle(abyssKind)) dict.set('CA', abyssKind === 'highlight' ? 0.4 : 1);
       dict.setIfName('AbyssKind', abyssKind);
       dict.set('NM', stringToAsciiOrUTF16BE(abyssId));
       dict.set('Rect', rect);
@@ -175,6 +193,32 @@ export function createMarkupClass() {
       return dict;
     }
 
+    // getQuadPoints normalizes each line to a box for the display editor.
+    // Text markup cannot be dragged, so retain the original PDF coordinates
+    // and author. Only the appearance needs a consistent Z ordering.
+    static restoreTextGeometry(annotation, dict) {
+      const rect = dict.getArray('Rect');
+      const quads = dict.getArray('QuadPoints');
+      if (!validGeometry(annotation.abyssTextStyle, rect, null, quads)) return;
+      annotation.rect = rect;
+      annotation.quadPoints = quads;
+      if (dict.has('T')) delete annotation.user;
+      const paint = quads.slice();
+      for (let i = 0; i < paint.length; i += 8) {
+        const [a, b, c, d, e, f, g, h] = paint.slice(i, i + 8);
+        // Counterclockwise PDF order starts at bottom left and ends at top left.
+        if ((c - a) * (g - e) + (d - b) * (h - f) < 0) paint.splice(i, 8, g, h, e, f, a, b, c, d);
+      }
+      if (annotation.abyssTextStyle === 'highlight') annotation.outlines = textOutlines(paint);
+      else annotation.lineQuads = paint;
+    }
+
+    static textLineStream(annotation, xref) {
+      const { color, rect, quadPoints, abyssTextStyle } = annotation;
+      const drawing = `q ${getPdfColor(color, false)} ${textLines(annotation.lineQuads ?? quadPoints, abyssTextStyle === 'strikeout')} Q`;
+      return this.stream(drawing, rect, xref);
+    }
+
     static createNewAppearanceStream(annotation, xref) {
       const { abyssKind, abyssId, color, rect, lineCoordinates, quadPoints } = annotation;
       if (
@@ -185,7 +229,18 @@ export function createMarkupClass() {
       ) {
         throw new Error('Invalid PDF markup data.');
       }
+      if (abyssKind === 'highlight') {
+        const outlines = textOutlines(quadPoints);
+        return HighlightAnnotation.createNewAppearanceStream(
+          { ...annotation, outlines, opacity: 0.4 },
+          xref,
+        );
+      }
       const drawing = `q 2 w 1 J 1 j ${getPdfColor(color, false)} ${getPdfColor(color, true)} ${shapePath(annotation)} Q`;
+      return this.stream(drawing, rect, xref);
+    }
+
+    static stream(drawing, rect, xref) {
       const stream = new Dict(xref);
       stream.setIfName('Type', 'XObject');
       stream.setIfName('Subtype', 'Form');

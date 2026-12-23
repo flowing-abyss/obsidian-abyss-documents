@@ -7,12 +7,14 @@ import type {
   TextSelection,
 } from '../../document-core/annotation-interaction.js';
 import {
+  isConvertibleAnnotationType,
   isMarkupTool,
   type AnnotationPoint,
   type MarkupTool,
 } from '../../document-core/annotations.js';
 import type { ViewportAnnotationChange } from '../../document-core/document.js';
 import { markCommentIndicator } from './pdf-comment-indicators.js';
+import { clearFrame } from './pdf-frame.js';
 import {
   asDocumentMark,
   importedMark,
@@ -22,6 +24,7 @@ import {
   rgb,
   shape,
   textMark,
+  TYPES,
   type Mark,
   type MarkupView,
 } from './pdf-markup-geometry.js';
@@ -117,9 +120,23 @@ export class PdfMarkup {
   private paint(view: MarkupView, mark: Mark): void {
     const svg = paintMark(view, mark);
     if (mark.comment.trim().length > 0) this.indicators.set(svg, markCommentIndicator(view, mark));
-    if (mark.key === this.selected)
-      svg.firstElementChild?.setAttribute('data-abyss-annotation-selected', 'true');
+    if (mark.key === this.selected) this.frame(mark, svg, view);
   }
+  private frame(mark: Mark, svg: SVGSVGElement, view: MarkupView): void {
+    clearFrame(this.host.root);
+    svg.firstElementChild?.setAttribute('data-abyss-annotation-selected', 'true');
+    const [left, bottom, right, top] = mark.rect as [number, number, number, number];
+    const rect = svg.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'rect');
+    rect.classList.add('abyss-annotation-frame');
+    rect.setAttribute('transform', `matrix(${view.viewport.transform.join(' ')})`);
+    const pad = 3 / Math.hypot(view.viewport.transform[0] ?? 1, view.viewport.transform[1] ?? 0);
+    rect.setAttribute('x', String(left - pad));
+    rect.setAttribute('y', String(bottom - pad));
+    rect.setAttribute('width', String(right - left + 2 * pad));
+    rect.setAttribute('height', String(top - bottom + 2 * pad));
+    svg.append(rect);
+  }
+
   private removeMark(id: string): void {
     const svg = this.node(id)?.ownerSVGElement;
     if (svg == null) return;
@@ -144,23 +161,30 @@ export class PdfMarkup {
     return this.node(id)?.getBoundingClientRect() ?? null;
   }
   select(id: string | null): boolean {
-    if (this.selected !== null)
-      this.node(this.selected)?.removeAttribute('data-abyss-annotation-selected');
     this.selected = id;
+    clearFrame(this.host.root);
     if (id === null) return false;
     const node = this.node(id);
-    node?.setAttribute('data-abyss-annotation-selected', 'true');
-    return node !== null;
+    const mark = this.marks.get(id);
+    if (mark === undefined || node?.ownerSVGElement == null) return false;
+    const view = this.host.view(mark.pageIndex);
+    if (view === undefined) return false;
+    this.frame(mark, node.ownerSVGElement, view);
+    return true;
   }
   private position(id: string): { x: number; y: number } {
     const rect = this.anchor(id);
     return { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
   }
 
-  activate(id: string, source: AnnotationActivationSource | null): boolean {
-    const mark = this.marks.get(id);
-    if (mark === undefined) return false;
+  private editableMark(id: string): Mark | undefined {
     if (this.ambiguous.has(id)) throw new Error('Duplicate annotation name on this page.');
+    return this.marks.get(id);
+  }
+
+  activate(id: string, source: AnnotationActivationSource | null): boolean {
+    const mark = this.editableMark(id);
+    if (mark === undefined) return false;
     const view = this.host.view(mark.pageIndex);
     if (view === undefined) return false;
     this.select(id);
@@ -189,18 +213,23 @@ export class PdfMarkup {
     return true;
   }
 
-  update(id: string, update: Pick<AnnotationUpdate, 'color' | 'comment'>): boolean {
-    const mark = this.marks.get(id);
+  update(id: string, update: Omit<AnnotationUpdate, 'annotations'>): boolean {
+    const mark = this.editableMark(id);
     if (mark === undefined) return false;
+    const abyssKind = update.textStyle ?? mark.abyssKind;
+    if (update.textStyle !== undefined && !isConvertibleAnnotationType(mark.abyssKind))
+      return false;
     this.commit(mark, {
       ...mark,
+      abyssKind,
+      annotationType: TYPES[abyssKind],
       color: update.color !== undefined ? rgb(update.color) : mark.color,
       comment: update.comment ?? mark.comment,
     });
     return true;
   }
   remove(id: string): boolean {
-    const mark = this.marks.get(id);
+    const mark = this.editableMark(id);
     if (mark === undefined) return false;
     this.commit(mark, null);
     return true;
@@ -335,7 +364,7 @@ export class PdfMarkup {
   };
 }
 
-function validGesture(kind: MarkupTool, a: AnnotationPoint, b: AnnotationPoint): boolean {
+function validGesture(kind: Mark['abyssKind'], a: AnnotationPoint, b: AnnotationPoint): boolean {
   if (kind === 'text-note') return true;
   const w = Math.abs(a.x - b.x),
     h = Math.abs(a.y - b.y);

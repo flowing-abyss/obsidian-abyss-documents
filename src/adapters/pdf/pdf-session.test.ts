@@ -204,6 +204,7 @@ describe('PdfDocumentSession', () => {
     });
     expect(session.capabilities).toEqual(
       new Set([
+        'page-previews',
         'page-navigation',
         'zoom',
         'page-layout',
@@ -507,4 +508,51 @@ describe('PdfDocumentSession', () => {
     expect(configured.createNativeEditableSession(vi.fn())).toBeNull();
     await configured.close();
   });
+});
+
+it('leaves cleanup of visible PDF pages to the viewer after rendering a thumbnail', async () => {
+  const page = {
+    cleanup: vi.fn(),
+    getViewport: () => ({ width: 300, height: 450 }),
+    render: () => ({ promise: Promise.resolve() }),
+  };
+  const { session, createdViewport } = sessionFixture({ getPage: async () => page as never });
+  const previewRendered = vi.fn();
+  Object.assign(createdViewport, { previewRendered });
+  await session.createViewport();
+  await session.renderPagePreview(
+    2,
+    document.createElement('canvas'),
+    new AbortController().signal,
+  );
+  expect(previewRendered).toHaveBeenCalledExactlyOnceWith(3, page);
+  expect(page.cleanup).not.toHaveBeenCalled();
+});
+
+it('bounds a rotated page preview and cancels its PDF render on eviction', async () => {
+  const cancel = vi.fn();
+  const render = vi.fn(() => ({ promise: Promise.resolve(), cancel }));
+  const cleanup = vi.fn();
+  const { session } = sessionFixture({
+    getPage: async () =>
+      ({
+        cleanup,
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 1600 * scale,
+          height: 800 * scale,
+        }),
+        render,
+      }) as never,
+  });
+  expect(session.capabilities.has('page-previews')).toBe(true);
+  const canvas = document.createElement('canvas');
+  const abort = new AbortController();
+  const result = session.renderPagePreview(1, canvas, abort.signal);
+  await Promise.resolve();
+  abort.abort();
+  await result;
+  expect(cleanup).toHaveBeenCalledOnce();
+  expect(canvas.width).toBeLessThanOrEqual(448);
+  expect(canvas.height * 2).toBe(canvas.width);
+  expect(cancel).toHaveBeenCalledOnce();
 });

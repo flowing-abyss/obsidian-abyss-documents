@@ -1,4 +1,4 @@
-import type { DocumentAnnotation, MarkupTool } from './annotations.js';
+import type { ConvertibleAnnotationType, DocumentAnnotation, MarkupTool } from './annotations.js';
 export interface SelectionRect {
   readonly left: number;
   readonly top: number;
@@ -36,6 +36,7 @@ export interface AnnotationFocusLease {
 }
 
 export interface AnnotationUpdate {
+  readonly textStyle?: ConvertibleAnnotationType;
   readonly annotations: readonly DocumentAnnotation[];
   readonly color?: string | undefined;
   readonly comment?: string | undefined;
@@ -67,10 +68,15 @@ export type AnnotationResolver = (
 ) => Promise<DocumentAnnotation | null>;
 
 export type SelectionAction =
-  | { readonly kind: 'highlight'; readonly color: string }
+  | {
+      readonly kind: 'highlight';
+      readonly color: string;
+      readonly textStyle?: ConvertibleAnnotationType;
+    }
   | { readonly kind: 'comment'; readonly color: string; readonly seed: string };
 
 export interface AnnotationInteraction {
+  readonly selectionStyles?: readonly ConvertibleAnnotationType[];
   /** An unfinished gesture or native edit that hasn't reached the mutation ledger. */
   readonly hasUncommittedInteraction?: boolean;
   waitForInteraction?(signal: AbortSignal): Promise<void>;
@@ -87,6 +93,7 @@ export interface AnnotationInteraction {
     action: SelectionAction,
     signal?: AbortSignal,
   ): Promise<DocumentAnnotation | 'dismissed'>;
+  canDeleteWithoutActivation?(stableId: string): boolean;
   deleteAnnotations(annotations: readonly DocumentAnnotation[]): boolean;
   focusAnnotation(
     stableId: string,

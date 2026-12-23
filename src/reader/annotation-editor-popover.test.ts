@@ -40,7 +40,7 @@ function editableAnnotation(overrides: Partial<DocumentAnnotation> = {}): Docume
     capabilities: {
       color: available,
       comment: available,
-      conversions: { highlight: available, underline: available },
+      conversions: { highlight: available, underline: available, strikeout: available },
       deletion: available,
       geometry: available,
       metadata: available,
@@ -104,6 +104,102 @@ function editComment(popover: AnnotationEditorPopover, value: string): void {
 }
 
 describe('AnnotationEditorPopover', () => {
+  it('switches one text mark in place without dropping the pending comment or accepting a failed switch', () => {
+    const popover = new AnnotationEditorPopover(document.body.createDiv());
+    const annotation = editableAnnotation();
+    const request = editorRequest({ kind: 'annotation', annotation });
+    popover.open(request);
+    const buttons = Array.from(
+      popover.element.querySelectorAll<HTMLButtonElement>('[data-text-style]'),
+    );
+    expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
+      'Highlight',
+      'Underline',
+      'Strikethrough',
+    ]);
+    editComment(popover, 'Привет');
+    buttons[1]?.click();
+    expect(request.onUpdate).toHaveBeenLastCalledWith({
+      annotations: [annotation],
+      textStyle: 'underline',
+    });
+    expect(buttons[1]?.getAttribute('aria-pressed')).toBe('true');
+    request.onUpdate.mockReturnValueOnce(false);
+    buttons[2]?.click();
+    expect(buttons[1]?.getAttribute('aria-pressed')).toBe('true');
+    expect(popover.element.querySelector('textarea')?.value).toBe('Привет');
+    popover.open(
+      editorRequest({ kind: 'annotation', annotation: editableAnnotation({ type: 'ink' }) }),
+    );
+    expect(popover.element.querySelector('[data-text-style]')).toBeNull();
+    popover.destroy();
+  });
+  it('resets the style selector after a dismissed creation without losing keyboard focus', async () => {
+    const popover = new AnnotationEditorPopover(document.body.createDiv());
+    const request = editorRequest({
+      kind: 'selection',
+      selection: selection(),
+      styles: ['highlight', 'underline'],
+    });
+    request.onCreate.mockResolvedValue('dismissed');
+    popover.open(request);
+    const underline = popover.element.querySelector<HTMLButtonElement>(
+      '[data-text-style="underline"]',
+    );
+    underline?.focus();
+    underline?.click();
+    await vi.waitFor(() => {
+      expect(
+        popover.element
+          .querySelector('[data-text-style="highlight"]')
+          ?.getAttribute('aria-pressed'),
+      ).toBe('true');
+    });
+    expect(document.activeElement).toBe(
+      popover.element.querySelector('[data-text-style="underline"]'),
+    );
+    popover.destroy();
+  });
+  it('offers all supported styles before creation and creates directly in the chosen style', async () => {
+    const popover = new AnnotationEditorPopover(document.body.createDiv());
+    const selected = selection();
+    const request = editorRequest({
+      kind: 'selection',
+      selection: selected,
+      styles: ['highlight', 'underline', 'strikeout'],
+    });
+    request.onCreate.mockResolvedValue(editableAnnotation({ type: 'strikeout', comment: '' }));
+    popover.open(request);
+    const controls = Array.from(
+      popover.element.querySelectorAll<HTMLButtonElement>('[data-text-style]'),
+    );
+    expect(controls.map((c) => c.dataset['textStyle'])).toEqual([
+      'highlight',
+      'underline',
+      'strikeout',
+    ]);
+    expect(request.onCreate).not.toHaveBeenCalled();
+    controls[2]?.focus();
+    controls[2]?.click();
+    expect(request.onCreate).toHaveBeenCalledWith({
+      color: '#ffd400',
+      comment: '',
+      selection: selected,
+      textStyle: 'strikeout',
+    });
+    await vi.waitFor(() => {
+      expect(popover.element.querySelector('[data-action="delete-annotation"]')).not.toBeNull();
+    });
+    expect(
+      popover.element.querySelector('[data-text-style="strikeout"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(document.activeElement).toBe(
+      popover.element.querySelector('[data-text-style="strikeout"]'),
+    );
+    expect(request.onUpdate).not.toHaveBeenCalled();
+    popover.destroy();
+  });
+
   it('places the caret after the saved comment only on an explicit focus request', () => {
     const host = document.body.createDiv();
     const invoker = host.createEl('button');

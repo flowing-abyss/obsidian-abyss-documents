@@ -84,8 +84,26 @@ describe('PDF.js annotation paint during a mode change', () => {
     expect(wrapper.querySelectorAll('svg')).toHaveLength(2);
     expect(svg.parentElement).toBe(wrapper);
     paint.rendered(2);
+    expect(svg.isConnected).toBe(true);
+    wrapper.querySelector('canvas')?.replaceWith(document.createElement('canvas'));
+    paint.rendered(2);
     expect(Array.from(wrapper.querySelectorAll('svg'))).toEqual([ink]);
     expect(wrapper).not.toHaveProperty('abyssRetainDrawing');
+  });
+
+  it('does not retain an undo or delete after leaving edit mode on an unchanged page', () => {
+    const { root, wrapper, paint } = fixture();
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('highlight');
+    const original = svg.cloneNode(false) as SVGSVGElement;
+    wrapper.append(original, svg);
+    paint.begin(root, false);
+    releaseDrawing(original);
+    paint.editorsReady();
+    releaseDrawing(svg);
+    expect(svg.isConnected).toBe(false);
+    expect(original.isConnected).toBe(true);
+    paint.clear();
   });
 
   it('preserves paint order with zero DOM mutations while PDF.js releases a batch', () => {
@@ -104,6 +122,7 @@ describe('PDF.js annotation paint during a mode change', () => {
     observer.disconnect();
     expect(mutations).toHaveLength(0);
     expect(Array.from(wrapper.querySelectorAll('svg'))).toEqual(drawings);
+    wrapper.querySelector('canvas')?.replaceWith(document.createElement('canvas'));
     paint.rendered(2);
     expect(wrapper.querySelector('svg')).toBeNull();
   });
@@ -122,6 +141,20 @@ describe('PDF.js annotation paint during a mode change', () => {
     expect(first.wrapper).not.toHaveProperty('abyssRetainDrawing');
   });
 
+  it('frees an abandoned surface on the fallback timer', () => {
+    vi.useFakeTimers();
+    const { root, wrapper, paint } = fixture();
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('draw');
+    wrapper.append(svg);
+    paint.begin(root, false);
+    releaseDrawing(svg);
+    root.remove();
+    vi.advanceTimersByTime(1500);
+    expect(wrapper).not.toHaveProperty('abyssRetainDrawing');
+    expect(wrapper.querySelector('svg')).toBeNull();
+  });
+
   it('keeps released highlights visible across rapid exit and re-entry', () => {
     const { root, wrapper, paint } = fixture();
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -135,7 +168,21 @@ describe('PDF.js annotation paint during a mode change', () => {
     expect(svg.isConnected).toBe(false);
   });
 
-  it('releases drawings and the page hook even if rendering stalls', () => {
+  it('keeps the original drawings through a repeated exit while sections are being rebuilt', () => {
+    const { root, wrapper, paint } = fixture();
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.classList.add('highlight');
+    wrapper.append(svg);
+    root.querySelector('.annotationLayer')?.remove();
+    paint.begin(root, false);
+    releaseDrawing(svg);
+    paint.begin(root, false);
+    expect(svg.isConnected).toBe(true);
+    paint.clear();
+    expect(svg.isConnected).toBe(false);
+  });
+
+  it('never drops released drawings from a slow page until its replacement arrives', () => {
     vi.useFakeTimers();
     const { root, wrapper, paint } = fixture();
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -145,6 +192,9 @@ describe('PDF.js annotation paint during a mode change', () => {
     releaseDrawing(svg);
     expect(svg.isConnected).toBe(true);
     vi.advanceTimersByTime(1500);
+    expect(svg.isConnected).toBe(true);
+    wrapper.querySelector('canvas')?.replaceWith(document.createElement('canvas'));
+    paint.rendered(2);
     expect(svg.isConnected).toBe(false);
     expect(wrapper).not.toHaveProperty('abyssRetainDrawing');
     paint.clear();

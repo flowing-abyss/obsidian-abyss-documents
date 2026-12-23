@@ -112,7 +112,7 @@ function openAnnotationContext(target: Element): void {
   );
 }
 
-function captureMenuChoices() {
+function captureMenuChoices(actions?: Map<string, () => void>) {
   const choices: Array<{ checked: boolean | null; title: string }> = [];
   vi.spyOn(Menu.prototype, 'addItem').mockImplementation(function (
     this: Menu,
@@ -120,7 +120,8 @@ function captureMenuChoices() {
   ) {
     const choice = { checked: null as boolean | null, title: '' };
     const item = {
-      onClick() {
+      onClick(action: () => void) {
+        actions?.set(choice.title, action);
         return item;
       },
       setChecked(checked: boolean | null) {
@@ -540,6 +541,125 @@ describe('ReaderController', () => {
 
     expect(options).toEqual([{ sourcePath: 'Books/Current.pdf' }]);
     await controller.close();
+  });
+
+  it('queues sidebar deletes across a pending save, hides cards immediately and restores only failed deletes', async () => {
+    const [pdf] = files('Books/Deleting.pdf');
+    if (pdf === undefined) throw new Error('Expected a PDF fixture.');
+    const vp = interactiveViewport();
+    const created = session(pdf.path, vp);
+    const extraction = deferred<void>();
+    Object.assign(created.value, { listAnnotations: async () => extraction.promise });
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, created).value]),
+      shell.createShell,
+    );
+    await controller.open(pdf, createDiv());
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    const upsert = (nativeId: string) => {
+      vp.emit({
+        type: 'annotation-change',
+        change: {
+          operation: 'upsert',
+          annotation: {
+            nativeId,
+            pageIndex: nativeId === 'second' ? 1 : 0,
+            type: 'highlight',
+            rects: [{ x: 10, y: 20, width: 100, height: 12 }],
+            selectedText: nativeId,
+            color: '#ffd400',
+            comment: '',
+            tags: [],
+            links: [],
+            writable: true,
+          },
+        },
+      });
+    };
+    upsert('first');
+    upsert('second');
+    await waitForAnimationFrame();
+    const gate = deferred<void>();
+    const wait = vi.fn(async () => gate.promise);
+    Object.assign(vp.interaction, { hasUncommittedInteraction: true, waitForInteraction: wait });
+    const lease = { release: vi.fn() };
+    vp.focusAnnotation.mockImplementation(async (id, source) => {
+      vp.emitAnnotationFocus({
+        activation: { kind: 'sidebar', rowId: source.rowId ?? '' },
+        lease,
+        annotations: [annotationRecord(id, 0, { kind: 'point', point: { x: 10, y: 20 } })],
+        editable: true,
+        position: { x: 20, y: 32 },
+      });
+      return 'editable';
+    });
+    vp.deleteAnnotations.mockReturnValueOnce(true).mockReturnValueOnce(false);
+    const open = vi.spyOn(shell.created, 'openAnnotationEditor');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const choices = new Map<string, () => void>();
+    captureMenuChoices(choices);
+    const card = (id: string) => shell.created.root.querySelector(`[data-annotation-id="${id}"]`);
+    const deleteCard = (id: string) => {
+      choices.clear();
+      expect(card(id)).not.toBeNull();
+      card(id)
+        ?.closest('.abyss-annotation-card-row')
+        ?.querySelector<HTMLButtonElement>('.abyss-annotation-card-edit')
+        ?.click();
+      expect(choices.has('Delete annotation')).toBe(true);
+      choices.get('Delete annotation')?.();
+      expect(card(id)).toBeNull();
+    };
+    deleteCard('first');
+    deleteCard('second');
+    upsert('third');
+    await waitForAnimationFrame();
+    expect(wait).toHaveBeenCalledOnce();
+    expect(card('first')).toBeNull();
+    expect(card('second')).toBeNull();
+    expect(card('third')).not.toBeNull();
+    expect(vp.focusAnnotation).not.toHaveBeenCalled();
+    Object.assign(vp.interaction, { hasUncommittedInteraction: false });
+    gate.resolve();
+    await vi.waitFor(() => {
+      expect(card('second')).not.toBeNull();
+    });
+    expect(card('first')).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    expect(vp.goTo).toHaveBeenCalledOnce();
+    expect(vp.goTo).toHaveBeenCalledWith(expect.objectContaining({ pageIndex: 1 }));
+    expect(lease.release).toHaveBeenCalledTimes(2);
+    expect(
+      vp.deleteAnnotations.mock.calls.map(([items]) => items.map((a) => a.selectedText)),
+    ).toEqual([['first'], ['second']]);
+    expect(error).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({ action: 'delete PDF annotation' }),
+    );
+
+    const last = deferred<void>();
+    vp.focusAnnotation.mockImplementationOnce(async () => {
+      await last.promise;
+      return 'editable';
+    });
+    const third = card('third');
+    if (third === null) throw new Error('Expected the remaining annotation card.');
+    vi.spyOn(third, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 50, 180, 60));
+    deleteCard('third');
+    shell.send({ type: 'undo-annotation' });
+    const closing = controller.close();
+    await vi.waitFor(() => {
+      expect(vp.focusAnnotation).toHaveBeenCalledTimes(3);
+    });
+    expect(vp.focusAnnotation.mock.lastCall?.[1].clientPosition).toEqual({ x: 30, y: 110 });
+    expect(vp.suspendInteractions).not.toHaveBeenCalled();
+    expect(vp.undo).not.toHaveBeenCalled();
+    last.resolve();
+    await closing;
+    expect(vp.undo).toHaveBeenCalledOnce();
+    expect(vp.deleteAnnotations).toHaveBeenCalledTimes(3);
+    expect(vp.suspendInteractions).toHaveBeenCalledOnce();
   });
 
   it('activates the exact overlapping annotation through navigation and the unified editor', async () => {
@@ -2567,6 +2687,11 @@ describe('ReaderController', () => {
     const editor = shell.created.root.querySelector<HTMLElement>(
       '[data-annotation-editor-popover]',
     );
+    expect(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector(
+        '[data-annotation-id="created-native"][aria-current="true"]',
+      ),
+    ).not.toBeNull();
     const remove = editor?.querySelector<HTMLButtonElement>('[data-action="delete-annotation"]');
     if (remove === null || remove === undefined)
       throw new Error('Expected materialized delete action.');

@@ -4,9 +4,14 @@ import type {
   AnnotationFocusLease as PdfAnnotationFocusLease,
   AnnotationUpdate as PdfAnnotationUpdate,
 } from '../../document-core/annotation-interaction.js';
-import { asAnnotationId, type DocumentAnnotation } from '../../document-core/annotations.js';
+import {
+  asAnnotationId,
+  type ConvertibleAnnotationType,
+  type DocumentAnnotation,
+} from '../../document-core/annotations.js';
 import { ownerWindow } from '../../reader/owner-dom.js';
 import { NO_FREE_TEXT_COMMENT } from './pdf-annotations.js';
+import { frameAnnotation } from './pdf-frame.js';
 import { PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE } from './pdf-runtime.js';
 export type {
   AnnotationFocus as PdfAnnotationFocus,
@@ -36,6 +41,8 @@ export interface PdfCommentEditor {
   readonly annotationElementId?: string | null | undefined;
   readonly color?: string | undefined;
   comment: unknown;
+  readonly abyssTextStyle?: ConvertibleAnnotationType | null;
+  setAbyssTextStyle?(style: ConvertibleAnnotationType, initial?: boolean): void;
   readonly annotationEditorType?: number | undefined;
   readonly editorType?: string | undefined;
   readonly elementBeforePopup?: Element | null | undefined;
@@ -82,7 +89,8 @@ interface ReadyNativeEditor extends NativeAnnotationBinding {
 }
 
 export interface PdfCommentMutationFailure {
-  readonly action: 'change-color' | 'delete-annotation' | 'delete-comment' | 'save-comment';
+  readonly action:
+    'change-style' | 'change-color' | 'delete-annotation' | 'delete-comment' | 'save-comment';
   readonly cause: unknown;
 }
 
@@ -425,10 +433,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
       ).find((candidate) => candidate.dataset['annotationId'] === id) ??
       null;
     if (node?.isConnected !== true) return false;
-    this.host
-      .querySelectorAll<HTMLElement>('[data-abyss-annotation-selected]')
-      .forEach((candidate) => delete candidate.dataset['abyssAnnotationSelected']);
-    node.dataset['abyssAnnotationSelected'] = 'true';
+    frameAnnotation(this.host, node);
     return true;
   }
 
@@ -803,6 +808,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
   normalizeSelectionHighlight(
     uiManager: unknown,
     existingIds: ReadonlySet<string> = new Set(),
+    style?: ConvertibleAnnotationType,
   ): DocumentAnnotation | null {
     const manager = isPdfCommentUiManager(uiManager) ? uiManager : this.sidebarUiManager;
     if (manager === null) return null;
@@ -811,6 +817,10 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
     const color = selectionHighlightColor(editor);
     const id = editorPublicId(editor);
     if (color === null || id === undefined) return null;
+    if (style !== undefined && style !== 'highlight') {
+      if (editor.setAbyssTextStyle === undefined) throw new Error('Text markup style unavailable.');
+      editor.setAbyssTextStyle(style, true);
+    }
     manager.setSelected(editor);
     const annotation = this.annotationFromEditor(editor, editorPublicComment(editor), {
       manager,
@@ -868,12 +878,21 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
     if (bindings?.length !== 1) return false;
     const binding = bindings[0];
     if (binding === undefined) return false;
+    const style = update.textStyle;
+    if (style !== undefined) return this.updateStyle(binding.editor, style);
     if (update.comment === undefined)
       return update.color === undefined || this.updateColors(bindings, update.color);
     if (binding.editor.editorType === 'freetext' || binding.editor.mode === 3) return false;
     return update.color === undefined
       ? this.updateComments(bindings, update.comment)
       : this.updateAnnotationAtomically(binding, update.color, update.comment);
+  }
+
+  private updateStyle(editor: PdfCommentEditor, style: ConvertibleAnnotationType): boolean {
+    if (editor.abyssTextStyle == null || editor.setAbyssTextStyle === undefined) return false;
+    return this.mutate('change-style', () => {
+      editor.setAbyssTextStyle?.(style);
+    });
   }
 
   private updateAnnotationAtomically(
@@ -1384,7 +1403,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
       capabilities: {
         color: capability,
         comment: commentCapability,
-        conversions: { highlight: capability, underline: capability },
+        conversions: nativeConversions(editor, capability),
         deletion: capability,
         geometry: capability,
         metadata: commentCapability,
@@ -1759,7 +1778,21 @@ function annotationPageIndex(editor: PdfCommentEditor): number {
   return Number.isInteger(value) && value > 0 ? value - 1 : 0;
 }
 
+function nativeConversions(
+  editor: PdfCommentEditor,
+  capability: DocumentAnnotation['capabilities']['color'],
+): DocumentAnnotation['capabilities']['conversions'] {
+  if (editor.abyssTextStyle != null)
+    return { highlight: capability, underline: capability, strikeout: capability };
+  const unavailable = {
+    available: false,
+    reason: { code: 'lossy-conversion', message: 'Only text markup can change style.' },
+  } as const;
+  return { highlight: unavailable, underline: unavailable };
+}
+
 function annotationType(editor: PdfCommentEditor): DocumentAnnotation['type'] {
+  if (editor.abyssTextStyle != null) return editor.abyssTextStyle;
   const subtype = annotationDomSubtype(editor);
   if (subtype === 'underlineAnnotation') return 'underline';
   if (subtype === 'textAnnotation') return 'text-note';

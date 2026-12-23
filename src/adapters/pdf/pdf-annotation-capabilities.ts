@@ -86,7 +86,7 @@ export async function loadPdfAnnotationCapabilities(
     }),
     readOnlyReason,
     types: Object.freeze({
-      highlight: nativeCapabilities(native),
+      highlight: nativeCapabilities(native, native),
       ink: nativeCapabilities(native),
       'free-text': nativeCapabilities(native),
       area: nativeCapabilities(native),
@@ -94,8 +94,8 @@ export async function loadPdfAnnotationCapabilities(
       ellipse: nativeCapabilities(native),
       arrow: nativeCapabilities(native),
       'text-note': nativeCapabilities(native),
-      underline: nativeCapabilities(native),
-      strikeout: nativeCapabilities(native),
+      underline: nativeCapabilities(native, native),
+      strikeout: nativeCapabilities(native, native),
     }),
   });
 }
@@ -127,13 +127,16 @@ function documentReadOnlyReason(
   return null;
 }
 
-function nativeCapabilities(write: PdfAnnotationCapability): PdfAnnotationTypeCapabilities {
+function nativeCapabilities(
+  write: PdfAnnotationCapability,
+  convert = ENGINE_UNSUPPORTED,
+): PdfAnnotationTypeCapabilities {
   return Object.freeze({
     visible: true,
     indexable: true,
     create: write,
     edit: write,
-    convert: ENGINE_UNSUPPORTED,
+    convert,
   });
 }
 

@@ -1,4 +1,4 @@
-import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/build/pdf.mjs';
 import annotationImageData from 'pdfjs-dist/web/images/annotation-assets?data-url-map';
 import type {
   AnnotationTargets,
@@ -36,6 +36,7 @@ import { PdfAnnotationPaint } from './pdf-annotation-paint.js';
 import { inkGeometry } from './pdf-annotations.js';
 import { PdfCommentBridge, type PdfJsCommentManagerRuntime } from './pdf-comment-bridge.js';
 import { PdfCommentIndicators, type AnnotationPageBox } from './pdf-comment-indicators.js';
+import { clearFrame, frameAnnotation } from './pdf-frame.js';
 import type { MarkupView } from './pdf-markup-geometry.js';
 import { PdfMarkup } from './pdf-markup.js';
 import {
@@ -224,8 +225,12 @@ function commentCapability(
 
 function annotationTypeForNode(
   node: Element,
-  kind: PdfEditableAnnotationKind | null,
+  binding: ReturnType<PdfAnnotationEditor['resolveNativeEditor']>,
 ): ViewportAnnotationSnapshot['type'] {
+  if (binding?.textStyle !== undefined) return binding.textStyle;
+  const kind = binding?.kind ?? null;
+  const style = node.getAttribute('data-text-style');
+  if (style === 'underline' || style === 'strikeout') return style;
   const editableType = annotationTypeForEditableKind(kind);
   if (editableType !== null) return editableType;
   return (
@@ -311,6 +316,7 @@ function sameViewportAnnotation(
 
 export class PdfDocumentViewport implements DocumentViewport {
   readonly annotationTargets: AnnotationTargets = {
+    isDrawing: () => this.annotationEditorInstance?.hasUncommittedInteraction === true,
     isInteractiveMark: (element, clientX, clientY) =>
       element.closest(
         '.annotationLayer section, .annotationEditorLayer .annotationEditor, .highlightEditor, .freeTextEditor, .inkEditor',
@@ -540,6 +546,12 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.refitPageHeight(viewer);
   }
 
+  previewRendered(pageNumber: number, pdfPage: PDFPageProxy): void {
+    // PDFViewer only cleans the thumbnail's operator list when the page is outside its buffer.
+    // https://github.com/mozilla/pdf.js/blob/v6.5.438/web/pdf_viewer.js
+    this.eventBus?.dispatch('thumbnailrendered', { source: this, pageNumber, pdfPage });
+  }
+
   setScale(scale: ScaleRequest): void {
     const viewer = this.requireMounted(this.viewer);
     this.selectionObserverInstance?.invalidate();
@@ -721,6 +733,16 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   get annotationEditor(): PdfAnnotationEditor | null {
     return this.annotationEditorInstance;
+  }
+
+  indicateAnnotation(id: string): boolean {
+    if (this.markup?.select(id) === true) return true;
+    const node = this.root?.querySelector<HTMLElement>(
+      `.annotationLayer [data-annotation-id="${CSS.escape(id)}"]`,
+    );
+    if (node == null) return false;
+    this.markRootAnnotationSelected(node);
+    return true;
   }
 
   get annotationInteraction(): PdfAnnotationInteraction | null {
@@ -1017,8 +1039,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       this.events.emit({ type: 'annotation-layer-rendered', pageIndex: pageNumber - 1 });
     });
     this.bind('annotationeditormodechanged', (event) => {
-      if (record(event)?.['mode'] !== PDFJS_ANNOTATION_EDITOR_TYPE.NONE)
-        this.annotationPaint.editorsReady();
+      this.annotationPaint.editorsReady();
       this.beginAnnotationModeExitSnapshot(event);
     });
   }
@@ -1251,7 +1272,16 @@ export class PdfDocumentViewport implements DocumentViewport {
       if (snapshot !== null) snapshots.set(snapshot.nativeId, snapshot);
     }
     this.commentIndicators.flush();
-    return [...snapshots.values()];
+    // Only the exact native undo command can revive an explicitly deleted row.
+    // Wait until passive and live layers have been merged so the flag isn't lost.
+    return [...snapshots.values()].map((snapshot) =>
+      this.annotationEditorInstance?.takeRestoredAnnotation(
+        snapshot.nativeId,
+        snapshot.runtimeId,
+      ) === true
+        ? { ...snapshot, authoritative: true }
+        : snapshot,
+    );
   }
 
   private snapshotForMountedAnnotation(
@@ -1309,7 +1339,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     const selectedText = annotationNodeSelectedText(node, selected);
     const color = binding === null ? annotationNodeColor(node) : (binding.color ?? undefined);
     const comment = node.dataset['comment'];
-    const type = annotationTypeForNode(node, binding?.kind ?? null);
+    const type = annotationTypeForNode(node, binding);
     return {
       nativeId,
       ...(selected === null ? {} : { provisionalId: selected.token }),
@@ -1914,9 +1944,10 @@ export class PdfDocumentViewport implements DocumentViewport {
       null
     )
       return false;
-    const selected = this.root?.querySelector<HTMLElement>(
-      '[data-abyss-annotation-selected],.annotationEditorLayer .selectedEditor',
-    );
+    const selected =
+      this.root?.querySelector<HTMLElement>(
+        '[data-abyss-annotation-selected],.annotationEditorLayer .selectedEditor',
+      ) ?? this.root?.querySelector<HTMLElement>('[data-framed]');
     if (selected === null || selected === undefined) return false;
     if (this.hitsRebuildingFreeText(selected, target, event)) return false;
     return this.annotationActivationTarget(target, event.clientX, event.clientY) === null;
@@ -1958,18 +1989,18 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   private selectRootAnnotation(id: string, target: Element): void {
     this.annotationInteraction?.selectAnnotation?.(id);
-    this.markRootAnnotationSelected(target);
+    if (!this.rootAnnotationIsSelected(target)) this.markRootAnnotationSelected(target);
     this.events.emit({ type: 'annotation-select', nativeId: id });
   }
 
   private markRootAnnotationSelected(target: Element): void {
-    this.root
-      ?.querySelectorAll<HTMLElement>('[data-abyss-annotation-selected]')
-      .forEach((node) => delete node.dataset['abyssAnnotationSelected']);
     const node = target.closest<HTMLElement>(
       '[data-abyss-markup], .annotationLayer [data-annotation-id], .annotationEditorLayer [id]',
     );
-    if (node !== null) node.dataset['abyssAnnotationSelected'] = 'true';
+    if (node === null) return;
+    if (node.hasAttribute('data-abyss-markup'))
+      this.markup?.select(node.dataset['annotationId'] ?? null);
+    else frameAnnotation(this.requireMounted(this.root), node);
   }
 
   private rootAnnotationIsSelected(target: Element): boolean {
@@ -1989,8 +2020,8 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private publishRootAnnotationSelectionCleared(): void {
-    const selected = this.root?.querySelectorAll<HTMLElement>('[data-abyss-annotation-selected]');
-    selected?.forEach((node) => delete node.dataset['abyssAnnotationSelected']);
+    if (this.markup !== undefined) this.markup.select(null);
+    else if (this.root !== null) clearFrame(this.root);
     this.events.emit({ type: 'annotation-select', nativeId: null });
   }
 

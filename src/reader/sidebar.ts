@@ -9,6 +9,7 @@ import {
 } from './annotations-panel.js';
 import { OutlinePanel } from './outline-panel.js';
 import { ownerWindow } from './owner-dom.js';
+import { PagePreviews, type PagePreviewOptions } from './page-previews.js';
 import { RovingButtons } from './roving-buttons.js';
 import {
   SearchPanel,
@@ -22,6 +23,7 @@ export type { ReaderSidebarTab } from './reader-features.js';
 const SIDEBAR_INSTANCE_COUNTS = new WeakMap<Document, number>();
 
 export interface ReaderSidebarCallbacks {
+  readonly previews?: PagePreviewOptions | undefined;
   readonly canCopyText?: boolean;
   readonly annotationReadOnly?: boolean;
   readonly annotationColorMeanings?: Readonly<Record<string, string>>;
@@ -51,6 +53,7 @@ interface ReaderSidebarOptions {
 
 export class ReaderSidebar {
   readonly root: HTMLElement;
+  readonly previews: PagePreviews | undefined;
   readonly outlinePanel: OutlinePanel | undefined;
   readonly searchPanel: SearchPanel | undefined;
   readonly annotationsPanel: AnnotationsPanel | undefined;
@@ -80,7 +83,11 @@ export class ReaderSidebar {
     this.root.hidden = true;
     this.root.setAttribute('aria-hidden', 'true');
 
-    this.tabs = SIDEBAR_TABS.filter(({ id }) => options.tabs?.includes(id) ?? true);
+    this.tabs = SIDEBAR_TABS.filter(
+      ({ id }) =>
+        (id !== 'previews' || callbacks.previews !== undefined) &&
+        (options.tabs?.includes(id) ?? true),
+    );
     this.tabList = owner.createDiv();
     const header = this.createHeader();
     this.panelHost = owner.createDiv();
@@ -88,6 +95,7 @@ export class ReaderSidebar {
     this.root.append(header, this.panelHost);
     host.append(this.root);
 
+    this.previews = this.createPreviews(callbacks.previews);
     if (this.tabButtons.has('outline'))
       this.outlinePanel = new OutlinePanel(this.panelHost, (location, label) => {
         callbacks.onOutlineNavigate(location, label);
@@ -130,6 +138,17 @@ export class ReaderSidebar {
       this.close();
     });
     this.activateTab(this.tabs[0]?.id ?? 'outline');
+  }
+
+  private createPreviews(previews: PagePreviewOptions | undefined): PagePreviews | undefined {
+    if (!this.tabButtons.has('previews') || previews === undefined) return undefined;
+    return new PagePreviews(this.panelHost, {
+      ...previews,
+      navigate: (index) => {
+        previews.navigate(index);
+        this.dismissOverlay();
+      },
+    });
   }
 
   private bindTabs(): void {
@@ -186,12 +205,14 @@ export class ReaderSidebar {
     this.isOpen = false;
     this.root.hidden = true;
     this.root.setAttribute('aria-hidden', 'true');
+    this.previews?.setVisible(false);
     this.callbacks.onClose();
   }
 
   destroy(): void {
     this.isOpen = false;
     this.focus.unload();
+    this.previews?.unload();
     this.outlinePanel?.destroy();
     this.searchPanel?.destroy();
     this.annotationsPanel?.destroy();
@@ -241,11 +262,13 @@ export class ReaderSidebar {
       if (panel !== undefined) panel.hidden = !active;
     }
     if (!this.isOpen) return;
+    this.previews?.setVisible(tab === 'previews');
     if (tab === 'annotations') this.annotationsPanel?.refreshViewport();
     if (tab === 'search') this.searchPanel?.refreshViewport();
   }
 
   private panel(tab: ReaderSidebarTab): HTMLElement | undefined {
+    if (tab === 'previews') return this.previews?.root;
     if (tab === 'annotations') return this.annotationsPanel?.root;
     if (tab === 'outline') return this.outlinePanel?.root;
     return this.searchPanel?.root;

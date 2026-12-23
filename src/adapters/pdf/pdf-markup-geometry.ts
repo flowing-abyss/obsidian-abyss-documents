@@ -7,7 +7,8 @@ import type {
 import { isMarkupTool } from '../../document-core/annotations.js';
 import { mapPdfAnnotation, markupIdentity } from './pdf-annotations.js';
 
-const TYPES = {
+export const TYPES = {
+  highlight: 9,
   area: 5,
   rectangle: 5,
   ellipse: 6,
@@ -38,7 +39,7 @@ export interface Mark {
   readonly id?: string;
   readonly key: string;
   readonly abyssId: string;
-  readonly abyssKind: MarkupTool;
+  readonly abyssKind: MarkupTool | 'highlight';
   readonly rect: number[];
   readonly quadPoints?: number[];
   readonly lineCoordinates?: number[];
@@ -67,7 +68,7 @@ export function importedMark(raw: unknown, pageIndex: number): Mark | null {
   const data = raw as Partial<Mark> & { contentsObj?: { str?: string } };
   const { abyssKind, abyssId, id } = data;
   if (
-    !isMarkupTool(abyssKind) ||
+    (!isMarkupTool(abyssKind) && abyssKind !== 'highlight') ||
     typeof id !== 'string' ||
     typeof abyssId !== 'string' ||
     abyssId.length === 0
@@ -218,6 +219,10 @@ function lines(mark: Mark): string {
       number,
       number,
     ];
+    if (mark.abyssKind === 'highlight') {
+      path += `M${x0} ${y0}L${x1} ${y1}L${x3} ${y3}L${x2} ${y2}Z`;
+      continue;
+    }
     const fraction =
       mark.abyssKind === 'strikeout' ? 0.5 : Math.min(0.5, 1 / Math.hypot(x0 - x2, y0 - y2));
     path += `M${x2 + (x0 - x2) * fraction} ${y2 + (y0 - y2) * fraction}L${x3 + (x1 - x3) * fraction} ${y3 + (y1 - y3) * fraction}`;
@@ -235,6 +240,7 @@ function outline(mark: Mark): string {
       return `M${l} ${b + height / 2}a${width / 2} ${height / 2} 0 1 0 ${width} 0a${width / 2} ${height / 2} 0 1 0 ${-width} 0`;
     case 'text-note':
       return `M${l + 1} ${t - 1}h16v-12h-9l-5 -4v4h-2Z`;
+    case 'highlight':
     case 'underline':
     case 'strikeout':
       return lines(mark);
@@ -257,6 +263,11 @@ export function paintMark(view: MarkupView, mark: Mark, preview = false): SVGSVG
   path.setAttribute('stroke-width', '1.4');
   path.setAttribute('stroke-linejoin', 'round');
   path.setAttribute('fill', 'none');
+  if (mark.abyssKind === 'highlight') {
+    path.setAttribute('stroke', 'none');
+    path.setAttribute('fill', `rgb(${mark.color.join(',')})`);
+    path.setAttribute('fill-opacity', '0.4');
+  }
   if (mark.abyssKind === 'area' || mark.abyssKind === 'text-note') {
     path.setAttribute('fill', `rgb(${mark.color.join(',')})`);
     if (mark.abyssKind === 'area') {

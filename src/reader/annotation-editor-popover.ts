@@ -1,7 +1,11 @@
 import { bindViewport, isComposing } from '@ui-sdk/core';
 import { setTooltip } from 'obsidian';
-import type { TextSelection } from '../document-core/annotation-interaction.js';
-import type { DocumentAnnotation } from '../document-core/annotations.js';
+import type { AnnotationUpdate, TextSelection } from '../document-core/annotation-interaction.js';
+import {
+  isConvertibleAnnotationType,
+  type ConvertibleAnnotationType,
+  type DocumentAnnotation,
+} from '../document-core/annotations.js';
 import type { AnnotationTargets } from '../document-core/document.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
 import { createIconButton } from './icon-button.js';
@@ -21,22 +25,23 @@ import {
 } from './text-editing-guard.js';
 
 export type AnnotationEditorTarget =
-  | { readonly kind: 'selection'; readonly selection: TextSelection }
+  | {
+      readonly kind: 'selection';
+      readonly selection: TextSelection;
+      readonly styles?: readonly ConvertibleAnnotationType[] | undefined;
+    }
   | { readonly kind: 'annotation'; readonly annotation: DocumentAnnotation }
   | { readonly kind: 'multiple'; readonly annotations: readonly DocumentAnnotation[] }
   | { readonly kind: 'readonly'; readonly annotation: DocumentAnnotation };
 
 export interface AnnotationEditorCreation {
+  readonly textStyle?: ConvertibleAnnotationType;
   readonly color: string;
   readonly comment: string;
   readonly selection: TextSelection;
 }
 
-export interface AnnotationEditorUpdate {
-  readonly annotations: readonly DocumentAnnotation[];
-  readonly color?: string | undefined;
-  readonly comment?: string | undefined;
-}
+export type AnnotationEditorUpdate = AnnotationUpdate;
 
 export type AnnotationEditorCloseReason =
   'escape' | 'click-away' | 'focus-away' | 'external' | 'native-edit';
@@ -91,6 +96,7 @@ interface AnnotationEditorElements {
   readonly comment: HTMLTextAreaElement;
   readonly element: HTMLDivElement;
   readonly metadata: HTMLDivElement;
+  readonly styles: HTMLDivElement;
   readonly palette: HTMLDivElement;
   readonly readOnly: HTMLDivElement;
   readonly status: HTMLDivElement;
@@ -139,6 +145,8 @@ export class AnnotationEditorPopover {
   readonly element: HTMLDivElement;
 
   private targets: AnnotationTargets | undefined;
+  private readonly styles: HTMLDivElement;
+  private styleFocus: RovingButtons<ConvertibleAnnotationType> | undefined;
   private readonly paletteElement: HTMLDivElement;
   private readonly metadataElement: HTMLDivElement;
   private readonly commentInput: HTMLTextAreaElement;
@@ -176,6 +184,7 @@ export class AnnotationEditorPopover {
   ) {
     const elements = createEditorElements(host);
     this.element = elements.element;
+    this.styles = elements.styles;
     this.paletteElement = elements.palette;
     this.metadataElement = elements.metadata;
     this.commentInput = elements.comment;
@@ -548,6 +557,7 @@ export class AnnotationEditorPopover {
     if (this.destroyed) return true;
     if (!this.flushPendingMetadata()) return false;
     this.destroyed = true;
+    this.styleFocus?.unload();
     this.colorFocus?.unload();
     this.openGeneration += 1;
     this.cancelMetadataTimer();
@@ -567,6 +577,7 @@ export class AnnotationEditorPopover {
     const color = targetColor(request, annotation);
     this.activeColor = color;
     this.renderPalette(request.palette, color, request.target.kind === 'multiple');
+    this.renderStyles(request.target);
     this.renderTargetState(request.target);
     this.hideSuggestions();
     this.renderActions(request.target);
@@ -585,6 +596,67 @@ export class AnnotationEditorPopover {
       '--abyss-annotation-comment-height': next,
     });
     return previous !== next;
+  }
+
+  private focusedStyle(): string | null {
+    const focused = this.styles.doc.activeElement;
+    return focused !== null && this.styles.contains(focused)
+      ? focused.getAttribute('data-text-style')
+      : null;
+  }
+
+  private restoreStyleFocus(
+    controls: Map<ConvertibleAnnotationType, HTMLButtonElement>,
+    restore: string | null,
+  ): void {
+    for (const [style, button] of controls)
+      if (restore === style) button.focus({ preventScroll: true });
+  }
+
+  private renderStyles(target: AnnotationEditorTarget): void {
+    const restore = this.focusedStyle();
+    this.styleFocus?.unload();
+    this.styles.replaceChildren();
+    if (target.kind !== 'annotation' && target.kind !== 'selection') return;
+    const type = target.kind === 'annotation' ? target.annotation.type : 'highlight';
+    if (!isConvertibleAnnotationType(type)) return;
+    const controls = new Map<ConvertibleAnnotationType, HTMLButtonElement>();
+    for (const [style, icon, label] of [
+      ['highlight', 'highlighter', 'Highlight'],
+      ['underline', 'underline', 'Underline'],
+      ['strikeout', 'strikethrough', 'Strikethrough'],
+    ] as const) {
+      if (!canChooseStyle(target, style)) continue;
+      const button = createIconButton(this.styles, { icon, label });
+      button.dataset['textStyle'] = style;
+      controls.set(style, button);
+    }
+    if (controls.size < 2) {
+      this.styles.replaceChildren();
+      return;
+    }
+    const group = (this.styleFocus = new RovingButtons(this.styles, controls, 'filters'));
+    const select = (style: ConvertibleAnnotationType): void => {
+      group.select(style);
+      for (const [key, button] of controls)
+        button.setAttribute('aria-pressed', String(key === style));
+    };
+    select(type);
+    this.restoreStyleFocus(controls, restore);
+    for (const [style, button] of controls)
+      group.registerDomEvent(button, 'click', () => {
+        if (this.active === null) return;
+        if (target.kind === 'selection') {
+          if (this.selectionCreationState !== 'draft') return;
+          select(style);
+          this.createSelection(this.metadataComment(), style);
+          return;
+        }
+        if (button.getAttribute('aria-pressed') === 'true') return;
+        if (!this.flushPendingMetadata()) return;
+        if (this.persistUpdate(this.active, { annotations: [target.annotation], textStyle: style }))
+          select(style);
+      });
   }
 
   private renderTargetState(target: AnnotationEditorTarget): void {
@@ -647,7 +719,7 @@ export class AnnotationEditorPopover {
       });
   }
 
-  private createSelection(comment: string): void {
+  private createSelection(comment: string, textStyle?: ConvertibleAnnotationType): void {
     const request = this.active;
     if (request?.target.kind !== 'selection') return;
     if (this.selectionCreationState !== 'draft') {
@@ -659,8 +731,11 @@ export class AnnotationEditorPopover {
     const job = this.makeCreationJob(request, comment, generation);
     this.selectionCreation = job;
     this.selectionCreationState = 'pending';
+    for (const button of Array.from(this.styles.children))
+      button.setAttribute('aria-disabled', 'true');
     try {
       const result = request.onCreate({
+        ...(textStyle === undefined ? {} : { textStyle }),
         color: this.activeColor,
         comment,
         selection: request.target.selection,
@@ -671,6 +746,7 @@ export class AnnotationEditorPopover {
           if (annotation === 'dismissed') {
             if (generation === this.openGeneration && this.active === request) {
               this.selectionCreationState = 'draft';
+              this.renderStyles(request.target);
             }
             return false;
           }
@@ -683,6 +759,7 @@ export class AnnotationEditorPopover {
         .catch((cause: unknown) => {
           if (!job.cancelled && generation === this.openGeneration && this.active === request) {
             this.selectionCreationState = 'draft';
+            this.renderStyles(request.target);
             console.error('[abyss-documents] Could not create selection annotation', { cause });
           }
           return false;
@@ -692,6 +769,7 @@ export class AnnotationEditorPopover {
         });
     } catch (cause) {
       this.selectionCreationState = 'draft';
+      this.renderStyles(request.target);
       this.selectionCreation = null;
       throw cause;
     }
@@ -1373,8 +1451,12 @@ function createEditorElements(host: HTMLElement): AnnotationEditorElements {
   status.hidden = true;
   const actions = owner.createDiv();
   actions.className = 'abyss-annotation-editor-actions';
-  element.append(palette, metadata, readOnly, status, actions);
-  return { actions, element, metadata, palette, readOnly, status, ...inputs };
+  const styles = element.createDiv({
+    cls: 'abyss-annotation-styles',
+    attr: { role: 'group', 'aria-label': 'Text markup style' },
+  });
+  element.append(palette, actions, styles, metadata, readOnly, status);
+  return { actions, element, metadata, palette, readOnly, status, styles, ...inputs };
 }
 
 function createMetadataElements(owner: ReturnType<typeof ownerWindow>): AnnotationMetadataElements {
@@ -1394,6 +1476,13 @@ function createMetadataElements(owner: ReturnType<typeof ownerWindow>): Annotati
   comment.setAttribute('aria-expanded', 'false');
   comment.setAttribute('role', 'combobox');
   return { comment, suggestions };
+}
+
+function canChooseStyle(target: AnnotationEditorTarget, style: ConvertibleAnnotationType): boolean {
+  if (target.kind === 'selection') return target.styles?.includes(style) === true;
+  if (target.kind !== 'annotation') return false;
+  const { capabilities } = target.annotation;
+  return 'conversions' in capabilities && capabilities.conversions[style]?.available === true;
 }
 
 function singleAnnotation(target: AnnotationEditorTarget): DocumentAnnotation | null {

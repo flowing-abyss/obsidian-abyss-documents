@@ -1151,6 +1151,46 @@ describe('PDF reader foundation', () => {
     expect(maximum).toBeLessThanOrEqual(10);
   });
 
+  it('windows previews in two columns and reveals the current page on reopening the tab', async () => {
+    await openPdf('Documents/text-700-pages.pdf');
+    await waitForFirstPage();
+    await $('[data-control="sidebar"]').click();
+    const tab = $('[data-tab="previews"]');
+    await tab.click();
+    const panel = '[data-sidebar-panel="previews"]';
+    const preview = (index: number) => $(`${panel} [data-page-index="${index}"][data-ready]`);
+    await preview(0).waitForDisplayed();
+    await preview(1).waitForDisplayed();
+    const centers = await browser.execute(() => {
+      const center = (selector: string) => {
+        const node = document.querySelector(selector);
+        if (node === null) throw new Error('Missing reader control');
+        const rect = node.getBoundingClientRect();
+        return [rect.left + rect.width / 2, rect.top + rect.height / 2];
+      };
+      return {
+        toggle: center('[data-control="sidebar"]'),
+        tab: center('[data-tab="previews"]'),
+        first: center('.abyss-page-previews [data-page-index="0"]'),
+        second: center('.abyss-page-previews [data-page-index="1"]'),
+      };
+    });
+    expect(centers.tab[0]).toBeCloseTo(centers.toggle[0] ?? 0, 0);
+    expect(centers.first[1]).toEqual(centers.second[1]);
+    expect(centers.first[0]).toBeLessThan(centers.second[0] ?? 0);
+    await preview(0).click();
+    await browser.keys(Key.End);
+    await preview(699).waitForDisplayed({ timeout: 15000 });
+    await preview(699).click();
+    await waitForTargetPageCanvas('700');
+    await $('[data-tab="outline"]').click();
+    await expect($(`${panel} canvas`)).not.toExist();
+    await tab.click();
+    await preview(699).waitForDisplayed({ timeout: 15000 });
+    await expect(preview(699)).toHaveAttribute('aria-current', 'page');
+    await expect($$(`${panel} canvas`)).toBeElementsArrayOfSize({ lte: 40 });
+  });
+
   it('keeps the lazy left sidebar ordered and a ten-thousand-annotation list bounded', async () => {
     await openPdf('Documents/annotations-10000.pdf');
     await waitForFirstPage();
@@ -1168,7 +1208,7 @@ describe('PDF reader foundation', () => {
       }
       return label;
     });
-    expect(tabLabels).toEqual(['Outline', 'Annotations', 'Search']);
+    expect(tabLabels).toEqual(['Pages', 'Outline', 'Annotations', 'Search']);
     await $('[data-tab="annotations"]').click();
     await browser.waitUntil(
       async () =>
@@ -1414,7 +1454,7 @@ describe('PDF reader foundation', () => {
     const beforeErase = await captureAnnotationSaveBaseline();
     await $(pen).click({ button: 'right' });
     await $('//*[contains(@class,"menu-item-title") and normalize-space(.)="Eraser"]').click();
-    await expect($(pen)).toHaveAttribute('aria-label', 'Eraser');
+    await expect($(pen)).toHaveAttribute('aria-label', 'Eraser (3)');
     await browser.waitUntil(
       async () =>
         browser.execute(
@@ -1599,18 +1639,8 @@ describe('PDF reader foundation', () => {
     await resetWorkingPdf('Documents/annotation-qualification.pdf', workingPath);
     await openPdf(workingPath);
     await waitForFirstPage();
-    await expect($('.underlineAnnotation')).toExist();
+    await expect($('.annotationLayer [data-text-style="underline"]')).toExist();
     await expect($('.textAnnotation')).toExist();
-    expect(
-      await inspectPassiveImportedAnnotation('.underlineAnnotation', 'Existing underline'),
-    ).toEqual({
-      commentFields: 0,
-      editableControls: 0,
-      nativeEditors: 0,
-      popoverHeight: expect.any(Number),
-      readOnlyMetadata: true,
-      selectedEditors: 0,
-    });
     expect(await inspectPassiveImportedAnnotation('.textAnnotation', 'Existing text note')).toEqual(
       {
         commentFields: 0,
@@ -1628,7 +1658,7 @@ describe('PDF reader foundation', () => {
     await dragFixtureText();
     await $('.highlightEditor').waitForExist({
       timeout: 5_000,
-      timeoutMsg: 'Supported Highlight was not created beside imported read-only annotations.',
+      timeoutMsg: 'Supported Highlight was not created beside imported annotations.',
     });
     await expect($(nativeEditorSelector)).toBeDisplayed();
     await browser.keys(Key.Escape);
@@ -1637,7 +1667,7 @@ describe('PDF reader foundation', () => {
     await openPdf(workingPath);
     await waitForFirstPage();
 
-    await expect($('.underlineAnnotation')).toExist();
+    await expect($('.annotationLayer [data-text-style="underline"]')).toExist();
     await expect($('.textAnnotation')).toExist();
     await $('[data-control="sidebar"]').click();
     await $('[data-tab="annotations"]').click();
@@ -1647,8 +1677,26 @@ describe('PDF reader foundation', () => {
     await expect($('[data-sidebar-panel="annotations"]')).toHaveText(
       expect.stringContaining('Existing text note'),
     );
-    await assertCompactReadOnlyCard('Existing underline');
     await assertCompactReadOnlyCard('Existing text note');
+    await browser.keys(Key.Escape);
+    await $('.annotationLayer [data-text-style="underline"]').click();
+    await expect($('.page[data-framed]')).toExist();
+    await expect($(`${nativeEditorSelector} [aria-label="Comment"]`)).toHaveValue(
+      'Existing underline',
+    );
+    await expect($(`${nativeEditorSelector} [data-text-style="underline"]`)).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    const styleBaseline = await captureAnnotationSaveBaseline();
+    await $(`${nativeEditorSelector} [data-text-style="strikeout"]`).click();
+    await browser.keys(Key.Escape);
+    await waitForAnnotationSave(styleBaseline);
+    await closeReaderLeaves();
+    await openPdf(workingPath);
+    await waitForFirstPage();
+    await expect($('.annotationLayer [data-text-style="strikeout"]')).toExist();
+    await expect($('.annotationLayer [data-text-style="underline"]')).not.toExist();
   });
 
   for (const qualification of [

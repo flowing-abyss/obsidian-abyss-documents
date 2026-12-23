@@ -126,6 +126,44 @@ describe('PDF markup tools', () => {
       s.layer.destroy();
     },
   );
+  it('changes the style of a selected text mark with one undo step and one page frame', () => {
+    const name = '91445e11-18ac-4acf-a433-d570914eb551';
+    const id = `${name}@0`;
+    const s = setup([
+      {
+        abyssId: name,
+        abyssKind: 'underline',
+        id: '8R',
+        rect: [20, 40, 90, 70],
+        quadPoints: [20, 70, 90, 70, 20, 40, 90, 40],
+        color: [80, 100, 200],
+        abyssQuote: 'Пример',
+        contentsObj: { str: 'note' },
+      },
+    ]);
+    s.layer.render(0);
+    s.layer.select(id);
+    expect(s.div.querySelectorAll('.abyss-annotation-frame')).toHaveLength(1);
+    expect(s.layer.update(id, { textStyle: 'highlight' })).toBe(true);
+    expect(s.div.querySelector('[data-abyss-markup=highlight]')?.getAttribute('fill-opacity')).toBe(
+      '0.4',
+    );
+    expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({
+      abyssKind: 'highlight',
+      annotationType: 9,
+      id: '8R',
+      abyssQuote: 'Пример',
+      comment: 'note',
+      color: [80, 100, 200],
+    });
+    s.commands[0]?.undo();
+    expect(s.div.querySelector('[data-abyss-markup=underline]')).not.toBeNull();
+    s.commands[0]?.cmd();
+    expect(s.div.querySelectorAll('.abyss-annotation-frame')).toHaveLength(1);
+    s.layer.select(null);
+    expect(s.div.querySelector('.abyss-annotation-frame')).toBeNull();
+    s.layer.destroy();
+  });
   it('keeps the original object ref for editing an imported mark and undoing its deletion', () => {
     const name = '91445e11-18ac-4acf-a433-d570914eb551';
     const id = `${name}@0`;
@@ -239,6 +277,9 @@ it('keeps duplicate names separate across pages and blocks ambiguous edits on a 
   expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({ id: '8R' });
   s.layer.load([{ ...mark, id: '10R' }], 1);
   expect(() => s.layer.activate('name@1', { kind: 'sidebar' })).toThrow(/duplicate/iu);
+  expect(() => s.layer.update('name@1', { comment: 'wrong' })).toThrow(/duplicate/iu);
+  expect(() => s.layer.remove('name@1')).toThrow(/duplicate/iu);
+  expect(s.storage.setValue).toHaveBeenCalledOnce();
   expect(s.layer.activate('missing', { kind: 'root-click' })).toBe(false);
   expect(s.layer.update('missing', {})).toBe(false);
   expect(s.layer.remove('missing')).toBe(false);

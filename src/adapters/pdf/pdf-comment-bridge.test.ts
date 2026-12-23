@@ -160,6 +160,69 @@ async function focusFromSidebar(
 }
 
 describe('PdfCommentBridge exact PDF.js comment-manager seam', () => {
+  it('frames a new highlight during the hidden layer of a mode change', () => {
+    const host = document.body.createDiv();
+    const page = host.createDiv({ cls: 'page', attr: { 'data-page-number': '1' } });
+    const layer = page.createDiv({ cls: 'annotationEditorLayer' });
+    layer.hidden = true;
+    const node = layer.createDiv({ cls: 'highlightEditor' });
+    node.id = 'pdfjs_internal_editor_6';
+    node.setCssProps({ left: '15%', top: '16%', width: '53%', height: '12%' });
+    const native = editor('', { uid: node.id });
+    const manager = uiManager(native);
+    manager.getEditor.mockReturnValue(native);
+    const bridge = new PdfCommentBridge(host);
+    bridge.setSidebarUiManager(manager);
+    expect(bridge.synchronizeAnnotationSelection(node.id)).toBe(true);
+    expect(page.hasAttribute('data-framed')).toBe(true);
+    expect(page.style.getPropertyValue('--abyss-frame-width')).toBe('53%');
+    layer.dataset['mainRotation'] = '90';
+    bridge.synchronizeAnnotationSelection(node.id);
+    expect(page.style.getPropertyValue('--abyss-frame-left')).toBe('72%');
+    expect(page.style.getPropertyValue('--abyss-frame-width')).toBe('12%');
+    layer.dataset['mainRotation'] = '180';
+    bridge.synchronizeAnnotationSelection(node.id);
+    expect(page.style.getPropertyValue('--abyss-frame-left')).toBe('32%');
+    layer.dataset['mainRotation'] = '270';
+    bridge.synchronizeAnnotationSelection(node.id);
+    expect(page.style.getPropertyValue('--abyss-frame-top')).toBe('32%');
+    bridge.dispose();
+    host.remove();
+  });
+
+  it('applies the initial style on the transaction-owned native editor', () => {
+    const host = document.body.createDiv();
+    const bridge = new PdfCommentBridge(host);
+    const setAbyssTextStyle = vi.fn();
+    const native = Object.assign(editor(), {
+      abyssTextStyle: 'highlight' as const,
+      setAbyssTextStyle,
+    });
+    const manager = uiManager(native);
+    bridge.normalizeSelectionHighlight(manager, new Set(), 'underline');
+    expect(setAbyssTextStyle).toHaveBeenCalledWith('underline', true);
+    bridge.dispose();
+    host.remove();
+  });
+
+  it('sends a single text style change through the bound PDF editor', async () => {
+    const fixture = focusLifecycleFixture(['8R']);
+    let style = 'underline';
+    const native = fixture.editors[0];
+    if (native === undefined) throw new Error('Missing editor');
+    Object.assign(native, {
+      abyssTextStyle: style,
+      setAbyssTextStyle: (next: string) => {
+        style = next;
+      },
+    });
+    await focusFromSidebar(fixture, 0, 'row');
+    const annotations = fixture.focused[0]?.annotations ?? [];
+    expect(annotations[0]?.type).toBe('underline');
+    expect(fixture.bridge.updateAnnotations({ annotations, textStyle: 'strikeout' })).toBe(true);
+    expect(style).toBe('strikeout');
+    fixture.bridge.dispose();
+  });
   it('uses the native annotation color instead of popup color in forced colors mode', () => {
     const host = document.body.createDiv();
     const layer = host.createDiv({ cls: 'annotationEditorLayer' });

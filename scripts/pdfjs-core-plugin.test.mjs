@@ -15,6 +15,26 @@ function loadPinnedFixture(source, context = {}) {
 }
 
 describe('PDF.js rendering with the main window hidden', () => {
+  it('restores focus without scrolling the document when the drawing layer resumes', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf('  pause(on) {', source.indexOf('class AnnotationEditorLayer {'));
+    const end = source.indexOf('  endDrawingSession(', start);
+    const focus = vi.fn();
+    const ownerDocument = { activeElement: { focus } };
+    const Layer = loadPinnedFixture(
+      `(class {
+      #focusedElement;
+      div = { ownerDocument: document, contains: () => true };
+      ${source.slice(start, end)}
+    })`,
+      { document: ownerDocument, setTimeout: (callback) => callback() },
+    );
+    const layer = new Layer();
+    layer.pause(true);
+    layer.pause(false);
+    expect(focus).toHaveBeenCalledExactlyOnceWith({ preventScroll: true });
+  });
+
   it('lets the page keep a drawing through repaint while releasing the PDF.js mapping', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     const start = source.indexOf('  remove(id) {', source.indexOf('class DrawLayer {'));
@@ -45,6 +65,52 @@ describe('PDF.js rendering with the main window hidden', () => {
     expect(held.remove).toHaveBeenCalledOnce();
     const removal = 'this.#mapping.get(id).remove();';
     expect(() => adaptPdfjsCoreSource(coreSource.replace(removal, ''))).toThrow(/drawing/iu);
+  });
+
+  it('keeps multiline hit geometry intact and adds just one native undo step per style change', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf('class HighlightOutline extends Outline');
+    const end = source.indexOf('class FreeHighlightOutliner', start);
+    const editor = source.indexOf('  get abyssTextStyle()');
+    expect(editor).toBeGreaterThan(0);
+    const Outline = loadPinnedFixture(source.slice(start, end) + '; HighlightOutline', {
+      Outline: class {},
+      HighlightOutliner: class {
+        getOutlines() {
+          return new Outline([], [0, 0, 1, 1]);
+        }
+      },
+    });
+    const Editor = loadPinnedFixture(
+      '(class {' + source.slice(editor, source.indexOf('  get colorType()', editor)) + '})',
+    );
+    const mark = new Editor();
+    mark._drawOutlines = Outline.build(
+      [
+        { x: 0.1, y: 0.2, width: 0.7, height: 0.1 },
+        { x: 0.1, y: 0.4, width: 0.2, height: 0.1 },
+      ],
+      true,
+    );
+    mark.addToAnnotationStorage = vi.fn();
+    const history = [];
+    mark.addCommands = (cmd) => {
+      history.push(cmd);
+      cmd.cmd();
+    };
+    mark.setAbyssTextStyle('underline');
+    expect(mark.abyssTextStyle).toBe('underline');
+    expect(mark._drawOutlines.abyssLine().match(/M/gu)).toHaveLength(2);
+    mark.setAbyssTextStyle('strikeout');
+    const strike = mark._drawOutlines.abyssLine();
+    history[1].undo();
+    expect(mark._drawOutlines.abyssLine()).not.toBe(strike);
+    history[0].undo();
+    expect(mark.abyssTextStyle).toBe('highlight');
+    expect(mark._drawOutlines.abyssLine()).toBe('');
+    mark.setAbyssTextStyle('strikeout', true);
+    expect(mark.abyssTextStyle).toBe('strikeout');
+    expect(history).toHaveLength(2);
   });
 
   it('uses a translucent marker and caps only the SVG presentation of imported colors', () => {

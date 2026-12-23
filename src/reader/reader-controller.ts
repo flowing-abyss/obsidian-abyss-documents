@@ -395,6 +395,9 @@ export class ReaderController {
   private lastAnnotationExportPreparationFailureKey: string | null = null;
   private annotationToolRequestRevision = 0;
   private annotationInteractionController: AnnotationInteractionController | null = null;
+  private readonly deletingRows = new Set<string>();
+  private deletionQueue: Promise<void> = Promise.resolve();
+  private lastDeleteFailed = false;
   private annotationActivationAbort: AbortController | null = null;
   private pendingAnnotationSelectionRetry: PendingAnnotationSelectionRetry | null = null;
   private selectedAnnotationNativeId: string | null = null;
@@ -512,6 +515,7 @@ export class ReaderController {
 
   async saveDocument(): Promise<void> {
     if (!this.canSaveDocument()) return;
+    if (this.deletingRows.size > 0) await this.deletionQueue;
     this.manualSaveOverrideDepth += 1;
     this.wakeDeferredAutomaticSave();
     try {
@@ -947,10 +951,9 @@ export class ReaderController {
     annotation: DocumentAnnotation,
   ): void {
     if (this.viewport !== viewport || this.shell !== shell) return;
-    this.invalidateQueuedAnnotationObservations([
-      creation.selection.token,
-      annotationIdentity(annotation),
-    ]);
+    const id = annotationIdentity(annotation);
+    this.selectedAnnotationNativeId = id;
+    this.invalidateQueuedAnnotationObservations([creation.selection.token, id]);
     if (
       !this.annotationProjection.bindCommittedSelection(
         creation.selection.token,
@@ -1021,7 +1024,7 @@ export class ReaderController {
           nativeId: selection.token,
           provisionalId: selection.token,
           pageIndex: selection.pageIndex,
-          type: 'highlight',
+          type: creation.textStyle ?? 'highlight',
           rects: projector.projectSelectionRects(selection),
           selectedText: selection.text,
           color: creation.color,
@@ -1098,7 +1101,11 @@ export class ReaderController {
   }
 
   private automaticSaveBlocked(): boolean {
-    return this.shell?.annotationEditorOpen === true || this.annotationActivationAbort !== null;
+    return (
+      this.deletingRows.size > 0 ||
+      this.shell?.annotationEditorOpen === true ||
+      this.annotationActivationAbort !== null
+    );
   }
 
   private async awaitAutomaticSaveWindow(signal: AbortSignal): Promise<void> {
@@ -1503,6 +1510,7 @@ export class ReaderController {
 
   private hasLocalWork(): boolean {
     return (
+      this.deletingRows.size > 0 ||
       this.nativeSaveSession?.isDirty === true ||
       this.autosave?.lifecycleSnapshot().inFlight === true ||
       this.shell?.annotationEditorPendingChanges === true ||
@@ -1844,6 +1852,7 @@ export class ReaderController {
         'The annotation editor still has changes that could not be persisted.',
         'InvalidStateError',
       );
+    if (this.deletingRows.size > 0) await this.deletionQueue;
     this.closeAnnotationEditorForRelease(shell);
     if (host !== null) host.inert = true;
     await interaction?.suspendInteractions?.();
@@ -2336,7 +2345,18 @@ export class ReaderController {
     return this.viewport === viewport && this.annotationToolRequestRevision === revision;
   }
 
-  private async runAnnotationHistory(action: 'redo' | 'undo'): Promise<void> {
+  private runAnnotationHistory(action: 'redo' | 'undo'): Promise<void> {
+    if (this.deletingRows.size === 0) return this.applyAnnotationHistory(action);
+    const viewport = this.viewport;
+    this.deletionQueue = this.deletionQueue.then(async () => {
+      if (this.viewport === viewport && !this.lastDeleteFailed)
+        await this.applyAnnotationHistory(action);
+    });
+    return this.deletionQueue;
+  }
+
+  private async applyAnnotationHistory(action: 'redo' | 'undo'): Promise<void> {
+    if (this.shell?.annotationEditorOpen === true && !this.shell.closeAnnotationEditor()) return;
     const editor = annotationEditorOf(this.viewport);
     if (editor === null) return;
     try {
@@ -2465,6 +2485,26 @@ export class ReaderController {
     };
   }
 
+  private previewOptions(
+    session: DocumentSession,
+    shell: ReaderShell,
+  ): ReaderSidebarCallbacks['previews'] {
+    if (!shell.features.tabs.includes('previews') || session.renderPagePreview === undefined)
+      return undefined;
+    return {
+      count: session.descriptor.pageCount,
+      render: session.renderPagePreview.bind(session),
+      navigate: (pageIndex) => {
+        if (
+          this.session === session &&
+          this.shell === shell &&
+          shell.features.tabs.includes('previews')
+        )
+          this.navigateToLocation({ pageIndex });
+      },
+    };
+  }
+
   private openSidebar(tab: ReaderSidebarTab, focus = true): void {
     const shell = this.shell;
     const session = this.session;
@@ -2472,6 +2512,7 @@ export class ReaderController {
     if (shell === null || session === null || viewport === null) return;
     if (!shell.features.tabs.includes(tab)) return;
     const callbacks: ReaderSidebarCallbacks = {
+      previews: this.previewOptions(session, shell),
       annotationReadOnly: this.annotationInteractionController === null,
       ...annotationColorLabels(this.annotationPalette()),
       onClose: () => {
@@ -2487,13 +2528,20 @@ export class ReaderController {
       onAnnotationSelect: (activation) => {
         this.selectedAnnotationNativeId = activation.nativeId;
         const interactionController = this.annotationInteractionController;
-        const selected = interactionController?.selectAnnotation(activation.nativeId) ?? false;
+        const selected =
+          interactionController?.selectAnnotation(activation.nativeId) ??
+          viewport.indicateAnnotation?.(activation.nativeId) ??
+          false;
         this.navigateToLocation(
           activation.location,
           selected ? {} : { annotationSelectionRetry: { nativeId: activation.nativeId } },
         );
       },
       onAnnotationActivate: (activation) => {
+        if (activation.action === 'delete') {
+          this.queueAnnotationDeletion(viewport, shell, activation);
+          return;
+        }
         this.selectedAnnotationNativeId = activation.nativeId;
         this.activateAnnotation(viewport, activation);
       },
@@ -2523,6 +2571,7 @@ export class ReaderController {
       },
     };
     shell.openSidebar(tab, callbacks, focus);
+    shell.sidebar?.previews?.setCurrentPage(this.currentPageIndex);
     this.syncSidebar(shell, session, tab);
   }
 
@@ -2543,7 +2592,7 @@ export class ReaderController {
   private loadAnnotations(session: DocumentSession, shell: ReaderShell): void {
     const panel = shell.sidebar?.annotationsPanel;
     if (!hasAnnotationListing(session)) {
-      panel?.setProjectedAnnotations(this.annotationProjection.snapshot());
+      panel?.setProjectedAnnotations(this.visibleAnnotationRows());
       return;
     }
     this.annotationIntentFor = session;
@@ -2641,7 +2690,7 @@ export class ReaderController {
 
   private hydrateLoadedAnnotations(session: DocumentSession, shell: ReaderShell): boolean {
     if (!Object.is(this.annotationsLoadedFor, session)) return false;
-    shell.sidebar?.annotationsPanel?.setProjectedAnnotations(this.annotationProjection.snapshot());
+    shell.sidebar?.annotationsPanel?.setProjectedAnnotations(this.visibleAnnotationRows());
     shell.sidebar?.annotationsPanel?.setCurrentPage(this.currentPageIndex);
     this.applyAnnotationSelection(shell);
     return true;
@@ -2818,6 +2867,86 @@ export class ReaderController {
     if (target !== null) this.navigateTo(target);
   }
 
+  private visibleAnnotationRows(): readonly AnnotationProjectionRow[] {
+    const rows = this.annotationProjection.snapshot();
+    return this.deletingRows.size === 0
+      ? rows
+      : rows.filter((row) => !this.deletingRows.has(row.key));
+  }
+
+  private queueAnnotationDeletion(
+    viewport: DocumentViewport,
+    shell: ReaderShell,
+    activation: AnnotationPanelActivation,
+  ): void {
+    const { rowId } = activation;
+    if (this.viewport !== viewport || this.deletingRows.has(rowId)) return;
+    // Keep the full projection available to the adapter while hiding pending rows from the list.
+    this.deletingRows.add(rowId);
+    shell.sidebar?.annotationsPanel?.setProjectedAnnotations(this.visibleAnnotationRows());
+    this.deletionQueue = this.deletionQueue
+      .then(() => {
+        this.lastDeleteFailed = false;
+        return this.performAnnotationDeletion(viewport, activation);
+      })
+      .catch((cause: unknown) => {
+        this.lastDeleteFailed = true;
+        if (this.viewport === viewport)
+          this.reportAnnotationFailure('delete PDF annotation', cause, {
+            annotation: activation.nativeId,
+          });
+      })
+      .finally(() => {
+        this.deletingRows.delete(rowId);
+        if (this.viewport !== viewport) return;
+        shell.sidebar?.annotationsPanel?.setProjectedAnnotations(this.visibleAnnotationRows());
+        this.resumeAutomaticSaveAfterInteraction();
+      });
+  }
+
+  private deletableRow(rowId: string): AnnotationProjectionRow {
+    const row = this.annotationProjection.snapshot().find((candidate) => candidate.key === rowId);
+    if (row === undefined || !row.writable || !row.annotation.capabilities.deletion.available)
+      throw new Error('The annotation is no longer editable.');
+    return row;
+  }
+
+  private async performAnnotationDeletion(
+    viewport: DocumentViewport,
+    activation: AnnotationPanelActivation,
+  ): Promise<void> {
+    const controller = this.annotationInteractionController;
+    const interaction = annotationInteractionOf(viewport);
+    if (controller === null || interaction === null || this.viewport !== viewport) return;
+    if (interaction.hasUncommittedInteraction === true)
+      await interaction.waitForInteraction?.(new AbortController().signal);
+    // Saving can replace a temporary editor ID with a PDF object reference. The row key survives.
+    const row = this.deletableRow(activation.rowId);
+    // During a mode switch an editor on the current page can temporarily have no visible bounds.
+    if (
+      activation.location.pageIndex !== this.currentPageIndex &&
+      interaction.resolveAnnotationAnchor?.(row.nativeId) == null
+    )
+      await new Promise<void>((resolve, reject) => {
+        this.navigateToLocation(activation.location, {
+          onArrive: resolve,
+          onFailure: () => {
+            reject(new Error('Could not reach the annotation page.'));
+          },
+          retainAnnotationActivation: true,
+        });
+      });
+    // A closing tab has no layout. Keep the original card position as the native focus fallback.
+    const source = {
+      kind: 'sidebar',
+      rowId: row.key,
+      clientPosition: activation.clientPosition,
+    } as const;
+    if (!(await controller.deleteFromSidebar(row.nativeId, source, row.annotation)))
+      throw new Error('The annotation could not be removed. Try again.');
+    this.lastAnnotationFailureKey = null;
+  }
+
   private activateAnnotation(
     viewport: DocumentViewport,
     activation: AnnotationPanelActivation,
@@ -2838,9 +2967,11 @@ export class ReaderController {
           return;
         }
         if (interactionController === null) {
+          viewport.indicateAnnotation?.(activation.nativeId);
           this.openReadOnlyAnnotationActivation(shell, activation, abort);
           return;
         }
+        interactionController.selectAnnotation(activation.nativeId);
         const resolved = shell.resolveAnnotationActivation(activation.rowId);
         void interactionController
           .activateAnnotation(activation.nativeId, {
@@ -2987,6 +3118,7 @@ export class ReaderController {
       .then(() => {
         this.finishNavigation(revision);
         if (this.viewport === viewport && revision === this.navigationRequestRevision) onArrive?.();
+        else onFailure?.();
       })
       .catch((cause: unknown) => {
         this.handleNavigationFailure({
@@ -3060,7 +3192,9 @@ export class ReaderController {
     if (!this.isCurrentAnnotationSelectionRetry(pending, viewport, shell, pageIndex)) return;
     pending.attempts += 1;
     const selected =
-      this.annotationInteractionController?.selectAnnotation(pending.nativeId) ?? false;
+      this.annotationInteractionController?.selectAnnotation(pending.nativeId) ??
+      viewport.indicateAnnotation?.(pending.nativeId) ??
+      false;
     if (selected || pending.attempts >= ANNOTATION_SELECTION_RETRY_LIMIT)
       this.cancelPendingAnnotationSelectionRetry();
   }
@@ -3331,6 +3465,7 @@ export class ReaderController {
       this.pendingNavigationPageIndex = null;
     }
     shell.toolbar.setCurrentPage(this.currentPageIndex);
+    shell.sidebar?.previews?.setCurrentPage(this.currentPageIndex);
     if (this.readingPosition.pageIndex !== this.currentPageIndex)
       this.updateReadingPosition(shell, { pageIndex: this.currentPageIndex });
     shell.sidebar?.annotationsPanel?.setCurrentPage(this.currentPageIndex);
@@ -3342,7 +3477,7 @@ export class ReaderController {
     annotationEditorOf(this.viewport)?.setAnnotationProjection(
       this.annotationProjection.snapshot().map((row) => this.activationDescriptorForRow(row)),
     );
-    shell.sidebar?.annotationsPanel?.setProjectedAnnotations(this.annotationProjection.snapshot());
+    shell.sidebar?.annotationsPanel?.setProjectedAnnotations(this.visibleAnnotationRows());
     shell.sidebar?.annotationsPanel?.setCurrentPage(this.currentPageIndex);
     this.applyAnnotationSelection(shell);
   }
@@ -3550,6 +3685,7 @@ function annotationMutationAction(
   if (action === 'open-annotation') return 'open PDF annotation';
   if (action === 'save-comment') return 'save PDF annotation comment';
   if (action === 'delete-comment') return 'delete PDF annotation comment';
+  if (action === 'change-style') return 'change PDF text markup style';
   if (action === 'change-color') return 'change PDF annotation color';
   return 'delete PDF annotation';
 }

@@ -90,7 +90,32 @@ export class AnnotationToolbar {
     this.menus = new ReaderMenus(this.root);
     this.createSelectControl();
     this.addToolControls(readOnlyReason);
+    if (readOnlyReason === null) this.numberTools();
     this.setTool('select');
+  }
+
+  private numberTools(): void {
+    this.toolButtons().forEach((button, index) => {
+      const previous = button.getAttribute('aria-keyshortcuts') ?? '';
+      button.dataset['toolShortcut'] = String(index + 1);
+      button.setAttribute('aria-keyshortcuts', `${index + 1} ${previous}`.trim());
+    });
+    const select = this.root.querySelector<HTMLButtonElement>('[data-annotation-tool=select]');
+    if (select !== null) updateIconButtonLabel(select, 'Select');
+  }
+  private toolButtons(): HTMLButtonElement[] {
+    return Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-annotation-tool]'));
+  }
+
+  chooseShortcut(key: string): boolean {
+    const button = this.toolButtons().find(
+      (candidate) => candidate.dataset['toolShortcut'] === key,
+    );
+    const tool = button?.dataset['annotationTool'] as AnnotationTool | undefined;
+    if (this.destroyed || button?.disabled !== false || tool === undefined || !this.hasTool(tool))
+      return false;
+    this.chooseTool(tool);
+    return true;
   }
 
   private createSelectControl(): void {
@@ -231,9 +256,7 @@ export class AnnotationToolbar {
     this.currentTool = tool;
     this.reflectShape(tool);
     this.root.dataset['annotationMode'] = tool === 'highlight' ? 'sticky-highlight' : tool;
-    for (const button of Array.from(
-      this.root.querySelectorAll<HTMLElement>('[data-annotation-tool]'),
-    )) {
+    for (const button of this.toolButtons()) {
       const key = button.dataset['annotationTool'];
       button.setAttribute('aria-pressed', String(key === tool));
       button.toggleAttribute('data-inactive-tool', key !== 'select' && key !== this.compactTool);

@@ -1,6 +1,7 @@
 import type { DocumentSession, DocumentViewport } from '../document-core/document.js';
 
 export const SIDEBAR_TABS = [
+  { id: 'previews', label: 'Pages', icon: 'layout-grid' },
   { id: 'outline', label: 'Outline', icon: 'list-tree' },
   { id: 'annotations', label: 'Annotations', icon: 'highlighter' },
   { id: 'search', label: 'Search', icon: 'search' },
@@ -53,6 +54,15 @@ export function readerFeatures(
   };
 }
 
+function supportsPreviews(session: DocumentSession): boolean {
+  return (
+    session.capabilities.has('page-navigation') &&
+    session.capabilities.has('page-previews') &&
+    session.renderPagePreview !== undefined &&
+    session.descriptor.pageCount > 0
+  );
+}
+
 function availableTabs(
   session: DocumentSession,
   viewport: DocumentViewport,
@@ -61,6 +71,7 @@ function availableTabs(
   const { capabilities } = session;
   const tabs: ReaderSidebarTab[] = [];
   if (capabilities.has('outline') && session.getOutline !== undefined) tabs.push('outline');
+  if (supportsPreviews(session)) tabs.push('previews');
   if (annotations) tabs.push('annotations');
   if (
     capabilities.has('text-search') &&

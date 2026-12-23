@@ -347,6 +347,39 @@ describe('reader compact toolbar', () => {
   });
   afterEach(closeReaders);
 
+  it('zooms and switches tools with bare keys only while the PDF has focus', async () => {
+    const pageWidth = () =>
+      browser.execute(
+        () => document.querySelector('.pdfViewer .page')?.getBoundingClientRect().width ?? 0,
+      );
+    const initial = await pageWidth();
+    expect(initial).toBeGreaterThan(0);
+    await browser.execute(() =>
+      document
+        .querySelector<HTMLElement>('[data-document-viewport]')
+        ?.focus({ preventScroll: true }),
+    );
+    await browser.keys('=');
+    await browser.waitUntil(async () => (await pageWidth()) > initial);
+    const enlarged = await pageWidth();
+    await browser.keys('-');
+    await browser.waitUntil(async () => (await pageWidth()) < enlarged);
+    await browser.keys('2');
+    const tool = $('[data-region="annotation-toolbar"]');
+    await expect(tool).toHaveAttribute('data-annotation-mode', 'sticky-highlight');
+    await browser.keys('1');
+    await expect(tool).toHaveAttribute('data-annotation-mode', 'select');
+    await $('[data-control="sidebar"]').click();
+    await $('[data-tab="annotations"]').click();
+    const filter = $('[data-annotation-search]');
+    await filter.click();
+    const before = await pageWidth();
+    await browser.keys('2=-');
+    await expect(filter).toHaveValue('2=-');
+    await expect(tool).toHaveAttribute('data-annotation-mode', 'select');
+    expect(await pageWidth()).toBe(before);
+  });
+
   it('keeps one priority row with native tooltips and no permanent destructive controls', async () => {
     await expect($('[data-control="layout"]')).not.toExist();
     await expect($('[data-control="profile"]')).not.toExist();
@@ -571,13 +604,13 @@ describe('reader compact toolbar', () => {
     });
     expect(presentations).toEqual({
       colors: {
-        freetext: { color: '#2ea8e5', hasMarker: true, label: 'Text, Blue' },
+        freetext: { color: '#2ea8e5', hasMarker: true, label: 'Text, Blue (4)' },
         highlight: {
           color: '#ff6666',
           hasMarker: true,
-          label: 'Sticky Highlight, Red',
+          label: 'Sticky Highlight, Red (2)',
         },
-        ink: { color: '#5fb236', hasMarker: true, label: 'Ink, Green' },
+        ink: { color: '#5fb236', hasMarker: true, label: 'Ink, Green (3)' },
       },
       mode: 'select',
     });
@@ -823,6 +856,8 @@ describe('reader compact toolbar', () => {
     await browser.keys(['Escape']);
     await expect($('.menu')).not.toBeDisplayed();
 
+    // Obsidian removes the menu before the trigger's onHide callback has finished.
+    await expect(quickMenu).toHaveAttribute('aria-expanded', 'false');
     await browser.execute(() => {
       document.querySelector<HTMLButtonElement>('[data-annotation-tool="highlight"]')?.focus();
     });

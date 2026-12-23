@@ -1663,6 +1663,24 @@ describe('PdfDocumentViewport', () => {
     }
   });
 
+  it('keeps the selection frame through a PDF.js layer rebuild and clears it on a blank click', async () => {
+    const fixture = await mountedViewport(3);
+    const page = fixture.host.querySelector<HTMLElement>('[data-page-number="1"]');
+    if (page === null) throw new Error('Expected PDF page.');
+    const annotation = page
+      .createDiv({ cls: 'annotationLayer' })
+      .createDiv({ cls: 'highlightAnnotation' });
+    annotation.dataset['annotationId'] = '7R';
+    vi.spyOn(annotation, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 40, 120, 56));
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 700));
+    expect(fixture.viewport.indicateAnnotation('7R')).toBe(true);
+    page.replaceChildren();
+    expect(page.hasAttribute('data-framed')).toBe(true);
+    expect(page.style.getPropertyValue('--abyss-frame-width')).toBe('24%');
+    page.dispatchEvent(new MouseEvent('pointerdown', { button: 0, bubbles: true }));
+    expect(page.hasAttribute('data-framed')).toBe(false);
+    await fixture.viewport.destroy();
+  });
   it('selects a projected static highlight when browser stack hit-testing is unavailable', async () => {
     const fixture = await mountedViewport(3);
     const interaction = fixture.viewport.annotationInteraction;

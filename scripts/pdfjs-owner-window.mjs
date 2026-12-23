@@ -83,6 +83,14 @@ function bindEditorOwner(source) {
 }
 
 export function adaptCoreOwner(source) {
+  // A mode switch temporarily hides the layer. Its deferred focus must not
+  // align an entire page with the viewport when the reader straddles pages.
+  // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/display/editor/annotation_editor_layer.js
+  source = replaceExact(
+    source,
+    'this.#focusedElement?.focus();',
+    'this.#focusedElement?.focus({ preventScroll: true });',
+  );
   source = bindEditorOwner(source);
   source = replaceExact(
     source,

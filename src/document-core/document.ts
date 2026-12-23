@@ -4,6 +4,7 @@ import type { AnnotationGeometry, AnnotationSink, DocumentAnnotation } from './a
 import type { ReaderLayout, ReaderScale, ReadingAppearance } from './reading.js';
 
 export type DocumentCapability =
+  | 'page-previews'
   | 'page-navigation'
   | 'zoom'
   | 'page-layout'
@@ -113,6 +114,7 @@ export type ViewportEvent =
   | {
       readonly type: 'annotation-mutation-error';
       readonly action:
+        | 'change-style'
         | 'change-color'
         | 'delete-annotation'
         | 'delete-comment'
@@ -123,6 +125,7 @@ export type ViewportEvent =
   | { readonly type: 'render-error'; readonly pageIndex: number; readonly cause: unknown };
 
 export interface AnnotationTargets {
+  readonly isDrawing?: () => boolean;
   readonly isInteractiveMark?: (element: Element, clientX: number, clientY: number) => boolean;
   readonly isSelectedEditor: (element: Element) => boolean;
   readonly isInactiveLayer: (element: Element) => boolean;
@@ -134,6 +137,7 @@ export type NavigationTarget = { readonly label: string };
 export interface DocumentViewport {
   /** Exact re-entry point when the reading line includes a tolerance for outline tracking. */
   readonly resumeLocation?: DocumentLocation | null;
+  indicateAnnotation?(id: string): boolean;
   indicateLocation?(location: DocumentLocation, target: NavigationTarget): void;
   readonly annotationTargets?: AnnotationTargets;
   readonly annotationEditor?: AnnotationEditor | null;
@@ -164,6 +168,11 @@ export interface DocumentSession {
   };
   readonly descriptor: DocumentDescriptor;
   readonly capabilities: ReadonlySet<DocumentCapability>;
+  renderPagePreview?(
+    pageIndex: number,
+    canvas: HTMLCanvasElement,
+    signal: AbortSignal,
+  ): Promise<void>;
   renderAreaImage?(
     annotation: DocumentAnnotation,
     doc: Document,

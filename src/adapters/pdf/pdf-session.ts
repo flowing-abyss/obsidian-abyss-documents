@@ -1,5 +1,5 @@
 import type { TFile } from 'obsidian';
-import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
+import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/build/pdf.mjs';
 import type { AnnotationSink, DocumentAnnotation } from '../../document-core/annotations.js';
 import type {
   DocumentCapability,
@@ -21,6 +21,7 @@ import type { PdfRuntime } from './pdf-runtime.js';
 import { PdfTextSearch } from './pdf-text-search.js';
 
 const PDF_READ_CAPABILITIES: readonly DocumentCapability[] = [
+  'page-previews',
   'page-navigation',
   'zoom',
   'page-layout',
@@ -29,6 +30,10 @@ const PDF_READ_CAPABILITIES: readonly DocumentCapability[] = [
   'text-search',
   'existing-annotations',
 ];
+
+interface PdfPreviewViewport extends DocumentViewport {
+  previewRendered?(pageNumber: number, pdfPage: PDFPageProxy): void;
+}
 
 export type PdfViewportFactory = (
   pdf: PDFDocumentProxy,
@@ -58,7 +63,7 @@ export class PdfDocumentSession implements DocumentSession {
   private closePromise: Promise<void> | null = null;
   private search: PdfTextSearch | null = null;
   private editableSession: PdfEditableSession | null = null;
-  private createdViewport: DocumentViewport | null = null;
+  private createdViewport: PdfPreviewViewport | null = null;
 
   constructor(
     private readonly file: TFile,
@@ -78,7 +83,7 @@ export class PdfDocumentSession implements DocumentSession {
       annotationAccess.openedBaseToken?.sha256 ??
       pdf.fingerprints[1] ??
       this.descriptor.fingerprint;
-    this.annotationCacheKey = `pdf-markup-2:${revision}`;
+    this.annotationCacheKey = `pdf-markup-3:${revision}`;
     this.capabilities = new Set([
       ...PDF_READ_CAPABILITIES,
       ...(annotationAccess.annotationCapabilities.readOnlyReason === null
@@ -111,6 +116,35 @@ export class PdfDocumentSession implements DocumentSession {
         'Could not read this PDF outline. Try again.',
         cause,
       );
+    }
+  }
+
+  async renderPagePreview(
+    index: number,
+    canvas: HTMLCanvasElement,
+    signal: AbortSignal,
+  ): Promise<void> {
+    this.assertOpen();
+    const page = await this.pdf.getPage(index + 1);
+    if (signal.aborted) return;
+    const { width, height } = page.getViewport({ scale: 1 });
+    const viewport = page.getViewport({ scale: 448 / Math.max(width, height) });
+    canvas.width = Math.max(1, Math.round(viewport.width));
+    canvas.height = Math.max(1, Math.round(viewport.height));
+    const task = page.render({ canvas, viewport, annotationMode: 0 });
+    const cancel = (): void => {
+      task.cancel();
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      await task.promise;
+    } finally {
+      signal.removeEventListener('abort', cancel);
+      if (this.closePromise === null) {
+        if (this.createdViewport?.previewRendered !== undefined)
+          this.createdViewport.previewRendered(index + 1, page);
+        else page.cleanup();
+      }
     }
   }
 

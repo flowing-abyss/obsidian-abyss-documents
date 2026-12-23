@@ -30,5 +30,7 @@ export function createIconButton(
 
 export function updateIconButtonLabel(button: HTMLButtonElement, label: string): void {
   button.setAttribute('aria-label', label);
-  if (!button.hasAttribute('data-no-tooltip')) setTooltip(button, label, { delay: 250 });
+  const key = button.dataset['toolShortcut'];
+  if (!button.hasAttribute('data-no-tooltip'))
+    setTooltip(button, key === undefined ? label : `${label} (${key})`, { delay: 250 });
 }

@@ -38,6 +38,40 @@ function bindMarkup(source) {
           throw new Error("Cannot change a protected annotation.");
       }`,
   );
+  // The text editor handles all three standard subtypes. Preserve PDF.js's
+  // original display appearance until the user actually changes the style.
+  for (const type of ['Underline', 'StrikeOut']) {
+    const marker = `return new ${type}Annotation(parameters);`;
+    if (source.split(marker).length !== 2) throw new Error('PDF.js text markup binding changed.');
+    source = source.replace(
+      marker,
+      `{
+      const mark = new ${type}Annotation(parameters);
+      if (ref instanceof Ref && mark.data.quadPoints && !mark.data.noHTML && !AbyssMarkup.restricted(mark.flags)) {
+        mark.data.isEditable = true;
+        mark.data.abyssTextStyle = "${type.toLowerCase()}";
+      }
+      return mark;
+    }`,
+    );
+  }
+  insertBefore(
+    'annotation.oldAnnotation = obj.clone();',
+    'if (annotation.abyssTextStyle) AbyssMarkup.restoreTextGeometry(annotation, obj);',
+  );
+  const subtypeMarker = 'highlight.setIfNotExists("Subtype", Name.get("Highlight"));';
+  insertBefore(
+    subtypeMarker,
+    `if(annotation.abyssTextStyle) {
+    const subtype = {highlight:'Highlight',underline:'Underline',strikeout:'StrikeOut'}[annotation.abyssTextStyle];
+    if(!subtype || (oldAnnotation && !['Highlight','Underline','StrikeOut'].includes(oldAnnotation.get('Subtype')?.name))) throw new Error('Unexpected text annotation target.');
+    highlight.set("Subtype",Name.get(subtype));
+  }`,
+  );
+  insertBefore(
+    'const appearanceBuffer = [`${getPdfColor(color, true)}`, "/R0 gs"];\n    const buffer = [];',
+    'if(annotation.abyssTextStyle === "underline" || annotation.abyssTextStyle === "strikeout") return AbyssMarkup.textLineStream(annotation,xref);',
+  );
   const dispatch =
     'switch (annotation.annotationType) {\n        case AnnotationEditorType.FREETEXT:\n          ';
   insertBefore(
@@ -66,6 +100,13 @@ export function adaptPdfjsWorkerSource(source) {
     .replace(form, 'stateManager: xObjStateManager, intersector, includeMarkedContent,');
 }
 
+export function compactPdfjsWorker(source, transformSync) {
+  return transformSync(adaptPdfjsWorkerSource(source), {
+    minifyWhitespace: true,
+    legalComments: 'inline',
+  }).code;
+}
+
 export function createPdfjsWorkerPlugin() {
   return {
     name: 'gzip-base64',
@@ -78,7 +119,10 @@ export function createPdfjsWorkerPlugin() {
         }),
       );
       build.onLoad({ filter: /.*/, namespace: 'gzip-base64' }, ({ path }) => {
-        const workerSource = adaptPdfjsWorkerSource(readFileSync(new URL(path), 'utf8'));
+        const workerSource = compactPdfjsWorker(
+          readFileSync(new URL(path), 'utf8'),
+          build.esbuild.transformSync,
+        );
         const compressedWorker = gzipSync(workerSource, { level: 9 });
         return {
           contents: `export default ${JSON.stringify(compressedWorker.toString('base64'))};`,

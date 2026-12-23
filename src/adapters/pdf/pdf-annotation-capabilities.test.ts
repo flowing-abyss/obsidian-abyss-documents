@@ -50,7 +50,7 @@ describe('loadPdfAnnotationCapabilities', () => {
         indexable: true,
         create: { available: true },
         edit: { available: true },
-        convert: { available: false, reason: { code: 'engine-unsupported' } },
+        convert: { available: ['highlight', 'underline', 'strikeout'].includes(type) },
       });
       expect(capabilities.editing.create).toHaveProperty(type, { available: true });
     }

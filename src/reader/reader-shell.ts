@@ -1,3 +1,4 @@
+import { isComposing } from '@ui-sdk/core';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { AnnotationTargets } from '../document-core/document.js';
 import type { ReaderLayout } from '../document-core/reading.js';
@@ -534,6 +535,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   }
 
   private handleReaderShortcut(event: KeyboardEvent): void {
+    if (this.handleDocumentShortcut(event)) return;
     if (this.handleNavigationShortcut(event)) return;
     if ((!event.ctrlKey && !event.metaKey) || event.altKey) return;
     const key = event.key.toLocaleLowerCase();
@@ -544,6 +546,43 @@ export class ReaderShell implements AnnotationInteractionHost {
       return;
     }
     this.handleHistoryShortcut(key, event);
+  }
+
+  private handleDocumentShortcut(event: KeyboardEvent): boolean {
+    const { key } = event;
+    if (
+      !/^[1-9=-]$/u.test(key) ||
+      this.root.hasAttribute('aria-busy') ||
+      !this.readingKey(event) ||
+      !this.documentFocused(event)
+    )
+      return false;
+    if (key === '=' || key === '-') {
+      if (!this.features.zoom) return false;
+      this.intentHandler({ type: 'zoom-step', direction: key === '=' ? 1 : -1 });
+    } else if (!this.chooseToolShortcut(event)) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+
+  private chooseToolShortcut(event: KeyboardEvent): boolean {
+    return (
+      !event.repeat &&
+      this.features.writable &&
+      this.annotationToolbar?.chooseShortcut(event.key) === true
+    );
+  }
+
+  private documentFocused(event: KeyboardEvent): boolean {
+    const active = this.root.doc.activeElement;
+    if (active === null || active !== event.target || !this.documentHost.contains(active))
+      return false;
+    return (
+      this.targets?.isSelectedEditor(active) !== true &&
+      this.targets?.isDrawing?.() !== true &&
+      this.root.doc.getSelection()?.isCollapsed !== false
+    );
   }
 
   private handleHistoryShortcut(key: string, event: KeyboardEvent): void {
@@ -575,7 +614,7 @@ export class ReaderShell implements AnnotationInteractionHost {
   private handleNavigationShortcut(event: KeyboardEvent): boolean {
     const { key } = event;
     const axis = this.navigationAxis(key);
-    if (axis === null || !this.navigationEnabled(event)) return false;
+    if (axis === null || !this.features.pages || !this.readingKey(event)) return false;
     const viewport =
       this.documentHost.querySelector<HTMLElement>('[data-document-viewport]') ?? this.documentHost;
     event.preventDefault();
@@ -600,11 +639,10 @@ export class ReaderShell implements AnnotationInteractionHost {
     return null;
   }
 
-  private navigationEnabled(event: KeyboardEvent): boolean {
+  private readingKey(event: KeyboardEvent): boolean {
     if (
-      !this.features.pages ||
       event.defaultPrevented ||
-      event.isComposing ||
+      isComposing(event) ||
       event.ctrlKey ||
       event.metaKey ||
       event.altKey ||
@@ -623,7 +661,7 @@ export class ReaderShell implements AnnotationInteractionHost {
     if (owner === null || !(target instanceof owner.Element)) return false;
     return (
       target.closest(
-        '[data-region="sidebar"], [data-region="toolbar"], button, a[href], [role="button"], [role="slider"], [role="textbox"]',
+        '[data-region="sidebar"], [data-region="toolbar"], button, a[href], [role="button"], [role="slider"], [role="textbox"], [role="searchbox"], [role="combobox"], [contenteditable]:not([contenteditable=false])',
       ) === null && !isTextEditingTarget(target, this.root)
     );
   }
@@ -681,6 +719,7 @@ function boundedSidebarWidth(value: number | undefined): number {
 }
 
 function sidebarLabel(tab: ReaderSidebarTab): string {
+  if (tab === 'previews') return 'Pages';
   if (tab === 'outline') return 'Outline';
   if (tab === 'annotations') return 'Annotations';
   return 'Search';

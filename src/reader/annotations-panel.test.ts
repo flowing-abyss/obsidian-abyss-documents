@@ -85,6 +85,80 @@ function cardMenuChoices() {
 }
 
 describe('AnnotationsPanel', () => {
+  it('orders both loaded and live cards by page and position, including reversed ink and multiline text', () => {
+    const panel = new AnnotationsPanel(document.body.createDiv(), { onNavigate: vi.fn() });
+    const base = {
+      kind: 'fixed-page',
+      pageIndex: 0,
+      coordinateSpace: 'page-points-top-left',
+    } as const;
+    const quad = (x: number, y: number) => ({
+      topLeft: { x, y },
+      topRight: { x: x + 10, y },
+      bottomLeft: { x, y: y + 8 },
+      bottomRight: { x: x + 10, y: y + 8 },
+    });
+    const inkY = vi.fn(() => 94);
+    const source = [
+      annotation(4),
+      annotation(3, {
+        anchor: {
+          ...base,
+          geometry: { kind: 'rectangle', rectangle: { x: 5, y: 90, width: 3, height: 9 } },
+        },
+      }),
+      annotation(2, {
+        type: 'ink',
+        anchor: {
+          ...base,
+          geometry: {
+            kind: 'ink',
+            paths: [
+              [
+                {
+                  x: 20,
+                  get y() {
+                    return inkY();
+                  },
+                },
+                { x: 20, y: 30 },
+              ],
+            ],
+          },
+        },
+      }),
+      annotation(1, {
+        anchor: {
+          ...base,
+          geometry: { kind: 'quadrilaterals', quadrilaterals: [quad(2, 70), quad(5, 30)] },
+        },
+      }),
+      annotation(0),
+    ];
+    const expected = [0, 1, 2, 3, 4].map((i) => `annotation-${i}`);
+    panel.setAnnotations(source);
+    expect(panel.visibleIds()).toEqual(expected);
+    const rows = source.map((item, i) => ({
+      annotation: item,
+      key: String(i),
+      nativeId: String(i),
+      writable: true,
+    }));
+    panel.setProjectedAnnotations(rows);
+    expect(panel.visibleIds()).toEqual(expected);
+    expect(inkY).toHaveBeenCalled();
+    inkY.mockClear();
+    panel.setProjectedAnnotations(
+      rows.map((row, i) =>
+        i === 0 ? { ...row, annotation: { ...row.annotation, comment: 'edited' } } : row,
+      ),
+    );
+    expect(inkY).not.toHaveBeenCalled();
+    expect(panel.visibleIds()).toEqual(expected);
+    expect(source[0]?.selectedText).toBe('Concept 4');
+    panel.destroy();
+  });
+
   it('animates only inserted, departing and displaced cards without keeping a second interactive row', () => {
     const host = document.body.createDiv();
     const panel = new AnnotationsPanel(host, { onNavigate: vi.fn() });
@@ -156,7 +230,10 @@ describe('AnnotationsPanel', () => {
       panel.setProjectedAnnotations([]);
       panel.setProjectedAnnotations(base);
       calls.length = 0;
-      panel.setProjectedAnnotations([...rows].reverse());
+      // A genuine reorder plus insertion is a bulk update, even after spatial sorting.
+      panel.setProjectedAnnotations(
+        rows.map((row, index) => ({ ...row, annotation: annotation(2 - index) })),
+      );
       expect(calls).toHaveLength(0);
       panel.setProjectedAnnotations([...base].reverse());
       panel.destroy();
@@ -467,6 +544,23 @@ describe('AnnotationsPanel', () => {
         .querySelector('.abyss-annotation-card[aria-current="true"]')
         ?.getAttribute('data-annotation-row-id'),
     ).toBe('row-second');
+    panel.destroy();
+    root.remove();
+  });
+
+  it('keeps already visible cards still on a new selection from the document', () => {
+    const root = document.body.createDiv();
+    const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
+    panel.setAnnotations([annotation(0), annotation(1), annotation(2)]);
+    const host = annotationScrollHost(root);
+    const second = root.querySelectorAll('.abyss-annotation-card')[1];
+    if (second === undefined) throw new Error('Second card missing');
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 500));
+    vi.spyOn(second, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 90, 320, 90));
+    host.scrollTop = 6;
+    expect(panel.selectAnnotation('annotation-1', false)).toBe(true);
+    expect(host.scrollTop).toBe(6);
+    expect(second.getAttribute('aria-current')).toBe('true');
     panel.destroy();
     root.remove();
   });

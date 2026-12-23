@@ -1,5 +1,9 @@
 import { setIcon, type Menu } from 'obsidian';
-import type { DocumentAnnotation } from '../document-core/annotations.js';
+import type {
+  AnnotationGeometry,
+  AnnotationPoint,
+  DocumentAnnotation,
+} from '../document-core/annotations.js';
 import { isMarkupTool } from '../document-core/annotations.js';
 import type { DocumentLocation } from '../document-core/document.js';
 import { maximizeReaderCounter, recordReaderPerformanceSample } from '../reader-performance.js';
@@ -115,6 +119,7 @@ export class AnnotationsPanel {
   private displayColors: readonly AnnotationColorFacet[] = [];
   private renderedColors: readonly AnnotationColorFacetPresentation[] = [];
   private annotations: readonly DocumentAnnotation[] = [];
+  private incomingRows: readonly AnnotationProjectionRow[] | null = null;
   private projectionRows: readonly AnnotationProjectionRow[] | null = null;
   private readonly provisionalRowIds = new Set<string>();
   private filtered: readonly DocumentAnnotation[] = [];
@@ -295,12 +300,13 @@ export class AnnotationsPanel {
     this.clearLoadingTimer();
     this.loadingVisible = false;
     this.resetFocusTracking();
+    this.incomingRows = null;
     this.projectionRows = null;
     this.markInlineEditor(null);
     this.provisionalRowIds.clear();
     this.writableRows.clear();
     this.selectedRowId = null;
-    this.annotations = [...annotations];
+    this.annotations = readingOrder(annotations, (item) => item);
     this.rowIds = new WeakMap();
     this.nativeIds = new WeakMap();
     this.nextRowId = 0;
@@ -312,8 +318,28 @@ export class AnnotationsPanel {
     this.applyFilter(true);
   }
 
-  setProjectedAnnotations(rows: readonly AnnotationProjectionRow[]): void {
-    if (this.state === this.dataState() && sameProjectionRows(this.projectionRows, rows)) return;
+  private orderedRows(
+    incoming: readonly AnnotationProjectionRow[],
+  ): readonly AnnotationProjectionRow[] {
+    const previous = this.incomingRows;
+    if (previous === null || this.projectionRows === null || previous.length !== incoming.length)
+      return readingOrder(incoming, (row) => row.annotation);
+    // Edits to metadata leave geometry intact. Do not rescan every ink path on each keystroke.
+    const changed = new Map<string, AnnotationProjectionRow>();
+    for (const [index, row] of incoming.entries()) {
+      const prior = previous[index];
+      if (row === prior) continue;
+      if (prior?.key !== row.key || prior.annotation.anchor !== row.annotation.anchor)
+        return readingOrder(incoming, (item) => item.annotation);
+      changed.set(row.key, row);
+    }
+    return this.projectionRows.map((row) => changed.get(row.key) ?? row);
+  }
+
+  setProjectedAnnotations(incoming: readonly AnnotationProjectionRow[]): void {
+    if (this.state === this.dataState() && sameProjectionRows(this.incomingRows, incoming)) return;
+    const rows = this.orderedRows(incoming);
+    this.incomingRows = incoming;
     this.clearResolutionFeedback();
     this.clearLoadingTimer();
     this.loadingVisible = false;
@@ -402,6 +428,11 @@ export class AnnotationsPanel {
     const rowId = this.rowId(annotation);
     if (!focus && this.selectedRowId === rowId) {
       this.clearResolutionFeedback();
+      return true;
+    }
+    if (!focus && this.cardVisible(rowId)) {
+      this.selectAnnotationState(annotation);
+      this.setRovingRow(rowId);
       return true;
     }
     return this.selectRow(rowId, focus);
@@ -1309,7 +1340,7 @@ export class AnnotationsPanel {
     action?: AnnotationCardAction,
   ): void {
     if (this.options.beforeSelect?.() === false) return;
-    this.selectAnnotationState(annotation);
+    if (action !== 'delete') this.selectAnnotationState(annotation);
     const target = this.activationFor(annotation, clientPosition);
     if (target === null) return;
     if (this.options.onActivate !== undefined)
@@ -1576,6 +1607,54 @@ function sameColorFacetPresentation(
       );
     })
   );
+}
+
+// The PDF object array reflects insertion order. Derive visual order only for
+// the list, retaining the original projection keys for editing and motion.
+function readingOrder<T>(items: readonly T[], get: (item: T) => DocumentAnnotation): T[] {
+  return items
+    .map((item) => ({ item, ...cardPositionOnPage(get(item)) }))
+    .sort((a, b) => {
+      if (a.page !== b.page) return a.page - b.page;
+      if (a.y !== b.y) return a.y - b.y;
+      return a.x - b.x;
+    })
+    .map((entry) => entry.item);
+}
+
+function cardPositionOnPage({ anchor }: DocumentAnnotation): {
+  page: number;
+  x: number;
+  y: number;
+} {
+  if (anchor.kind !== 'fixed-page') return { page: 0, x: 0, y: 0 };
+  const { geometry, pageIndex: page } = anchor;
+  if (geometry.kind === 'point') return { page, ...geometry.point };
+  if (geometry.kind === 'rectangle')
+    return { page, x: geometry.rectangle.x, y: geometry.rectangle.y };
+  if (geometry.kind === 'quadrilaterals') return { page, ...firstTextLine(geometry) };
+  let x = Infinity;
+  let y = Infinity;
+  for (const path of geometry.paths)
+    for (const point of path) {
+      x = Math.min(x, point.x);
+      y = Math.min(y, point.y);
+    }
+  return { page, x, y };
+}
+
+function firstTextLine(
+  geometry: Extract<AnnotationGeometry, { kind: 'quadrilaterals' }>,
+): AnnotationPoint {
+  let x = Infinity;
+  let y = Infinity;
+  for (const { topLeft, topRight } of geometry.quadrilaterals) {
+    const top = Math.min(topLeft.y, topRight.y);
+    if (top > y) continue;
+    x = Math.min(top === y ? x : Infinity, topLeft.x, topRight.x);
+    y = top;
+  }
+  return { x, y };
 }
 
 function sameProjectionRows(

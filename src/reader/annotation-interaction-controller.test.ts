@@ -106,9 +106,12 @@ function fixture(
   const clearAnnotationSelection = vi.fn();
   const retainSelection = vi.fn(() => true);
   const releaseSelection = vi.fn(() => true);
+  const selectAnnotation = vi.fn(() => true);
   const interaction: PdfAnnotationInteraction = {
     abortInteraction,
     clearAnnotationSelection,
+    selectionStyles: ['highlight', 'underline', 'strikeout'],
+    selectAnnotation,
     commitSelection,
     deleteAnnotations,
     focusAnnotation,
@@ -196,6 +199,7 @@ function fixture(
     opened,
     retainSelection,
     releaseSelection,
+    selectAnnotation,
     selectionListenerCount: () => selectionListeners.size,
     setQuickHighlight,
     states,
@@ -231,6 +235,19 @@ describe('AnnotationInteractionController', () => {
       expect(test.nativeTextListenerCount()).toBe(0);
     },
   );
+
+  it('deletes the live editor without reopening it when the sidebar card is removed', async () => {
+    const test = fixture();
+    const annotation = nativeAnnotation();
+    Object.assign(test.interaction, {
+      canDeleteWithoutActivation: (id: string) => id === 'created-native',
+    });
+    const source = { kind: 'sidebar', rowId: 'r1' } as const;
+    const deletion = test.controller.deleteFromSidebar('created-native', source, annotation);
+    expect(test.deleteAnnotations).toHaveBeenCalledExactlyOnceWith([annotation]);
+    expect(test.focusAnnotation).not.toHaveBeenCalled();
+    await expect(deletion).resolves.toBe(true);
+  });
 
   it('publishes a successful contextual deletion to the live projection', () => {
     const deleted: DocumentAnnotation[][] = [];
@@ -328,6 +345,27 @@ describe('AnnotationInteractionController', () => {
     expect(discarded).toEqual([creation]);
     expect(test.failures).toEqual([{ action: 'create selection annotation', cause }]);
     expect(test.states).toHaveLength(statesBefore + 2);
+  });
+
+  it('passes the requested style into creation and selects the resulting text mark', async () => {
+    const test = fixture();
+    const selection = textSelection('line');
+    test.emitSelection(selection);
+    const request = test.opened[0];
+    expect(request?.target).toMatchObject({ styles: ['highlight', 'underline', 'strikeout'] });
+    const result = await request?.onCreate({
+      color: '#ffd400',
+      comment: '',
+      selection,
+      textStyle: 'underline',
+    });
+    expect(test.commitSelection).toHaveBeenCalledWith(
+      'line',
+      { kind: 'highlight', color: '#ffd400', textStyle: 'underline' },
+      expect.any(AbortSignal),
+    );
+    expect(result).toEqual(nativeAnnotation(''));
+    expect(test.selectAnnotation).toHaveBeenCalledOnce();
   });
 
   it('publishes the committed native identity with its originating selection token', async () => {
@@ -1236,7 +1274,7 @@ describe('AnnotationInteractionController', () => {
     test.emitSelection(selection);
 
     expect(test.openAnnotationEditor).toHaveBeenCalledOnce();
-    expect(test.opened[0]?.target).toEqual({ kind: 'selection', selection });
+    expect(test.opened[0]?.target).toMatchObject({ kind: 'selection', selection });
     expect(test.commitSelection).not.toHaveBeenCalled();
     test.controller.destroy();
   });

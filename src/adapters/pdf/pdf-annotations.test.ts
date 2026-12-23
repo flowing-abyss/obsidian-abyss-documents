@@ -204,7 +204,7 @@ describe('extractAnnotations', () => {
       { type: 'underline', externalType: undefined },
       { type: 'text-note', externalType: undefined },
       { type: 'unsupported', externalType: 'Stamp' },
-      { type: 'unsupported', externalType: 'StrikeOut' },
+      { type: 'strikeout', externalType: undefined },
       { type: 'unsupported', externalType: 'Squiggly' },
       { type: 'unsupported', externalType: 'Line' },
       { type: 'unsupported', externalType: 'Square' },

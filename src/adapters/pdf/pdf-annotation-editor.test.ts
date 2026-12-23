@@ -5667,6 +5667,38 @@ describe('PdfAnnotationEditor lifecycle', () => {
     ]);
   });
 
+  it('recognizes only a replayed native delete as authority to restore a hidden row', () => {
+    const { editor, eventBus, viewer, commentBridge } = fixture();
+    const uiManager = manager();
+    const added = uiManager.addCommands;
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
+    commentBridge.deleteAnnotations.mockImplementation(() => {
+      uiManager.addCommands({ cmd: vi.fn(), undo: vi.fn(), mustExec: true });
+      return true;
+    });
+    commentBridge.nativeEditorUidForAnnotation.mockReturnValue('live-27');
+    editor.deleteAnnotations([createdAnnotation('', { id: '27R' })]);
+    const deletion = added.mock.lastCall?.[0];
+    if (deletion === undefined) throw new Error('Expected a deletion command');
+    expect(editor.takeRestoredAnnotation('27R')).toBe(false);
+    deletion.undo();
+    expect(editor.takeRestoredAnnotation('28R')).toBe(false);
+    expect(editor.takeRestoredAnnotation('live-27')).toBe(true);
+    expect(editor.takeRestoredAnnotation('27R')).toBe(false);
+    deletion.undo();
+    deletion.cmd();
+    expect(editor.takeRestoredAnnotation('27R')).toBe(false);
+    editor.destroy();
+  });
+
+  it('allows deletion without activation only when a binding is still available', () => {
+    const { editor, commentBridge } = fixture();
+    expect(editor.canDeleteWithoutActivation('27R')).toBe(false);
+    commentBridge.nativeEditorUidForAnnotation.mockReturnValue('live-editor');
+    expect(editor.canDeleteWithoutActivation('27R')).toBe(true);
+    expect(commentBridge.nativeEditorUidForAnnotation).toHaveBeenLastCalledWith('27R');
+  });
+
   it('does not resurrect an in-flight contextual target after an accepted delete', async () => {
     const { commentBridge, editor, eventBus, modeRequests, saveDocument, viewer } = fixture();
     const pending = deferred<Uint8Array<ArrayBuffer>>();

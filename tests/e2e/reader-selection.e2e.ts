@@ -2,6 +2,7 @@ import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, beforeEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
 import { chooseCardAction } from './annotation-menu.js';
+import { waitForAnimationFrames } from './annotation-performance-oracle.js';
 import {
   captureAnnotationSaveBaseline,
   isVerifiedAnnotationSaveSettled,
@@ -18,13 +19,15 @@ const nativeEditorSelector = selectionEditorSelector;
 
 async function computedOutline(
   selector: string,
-): Promise<{ readonly style: string; readonly width: string }> {
+): Promise<{ readonly style: string; readonly visible: boolean }> {
   return browser.execute((targetSelector) => {
     const target = document.querySelector(targetSelector);
     if (!(target instanceof HTMLElement))
       throw new Error(`Selected annotation is unavailable: ${targetSelector}`);
-    const style = getComputedStyle(target);
-    return { style: style.outlineStyle, width: style.outlineWidth };
+    const page = target.closest('.page[data-framed]');
+    if (page === null) throw new Error('The selected annotation has no page frame.');
+    const style = getComputedStyle(page, '::before');
+    return { style: style.outlineStyle, visible: parseFloat(style.outlineWidth) > 0 };
   }, selector);
 }
 const task4AutocompletePath = 'Task 4 autocomplete.md';
@@ -458,6 +461,22 @@ async function dragFixtureTextWhileInspectingPalette(
   } finally {
     await browser.releaseActions();
   }
+}
+
+async function clickMarkCenter(saved: WebdriverIO.Element): Promise<void> {
+  const point = await browser.execute((node) => {
+    const bounds = node.getBoundingClientRect();
+    return {
+      x: Math.round(bounds.left + bounds.width / 2),
+      y: Math.round(bounds.top + bounds.height / 2),
+    };
+  }, saved);
+  await browser
+    .action('pointer')
+    .move({ origin: 'viewport', ...point })
+    .down()
+    .up()
+    .perform();
 }
 
 async function clickNativeHighlight(
@@ -2772,6 +2791,162 @@ describe('reader selection-first annotations', () => {
     await expect($(`${selectionEditorSelector} [aria-label="Comment"]`)).toExist();
   });
 
+  it('creates an underline directly from a neutral text selection', async () => {
+    const hash = await vaultFileSha256(workingPath);
+    await selectFixtureText();
+    const underline = $(`${selectionEditorSelector} [data-text-style="underline"]`);
+    await underline.waitForDisplayed();
+    await underline.click();
+    await expect($('.abyss-text-line')).toExist();
+    await expect($('.page[data-framed]')).toExist();
+    await browser.keys(Key.Escape);
+    const underlineHash = await waitForPdfBytesToChange(workingPath, hash);
+    await reopenPdf(workingPath);
+    const saved = $('.annotationLayer [data-text-style="underline"]');
+    await saved.waitForExist();
+    await clickMarkCenter(await saved);
+    await expect(underline).toHaveAttribute('aria-pressed', 'true');
+    const comment = $(`${selectionEditorSelector} [aria-label="Comment"]`);
+    await comment.click();
+    await browser.keys('2=-');
+    await expect(comment).toHaveValue('2=-');
+    await browser.keys(Key.Escape);
+    await waitForPdfBytesToChange(workingPath, underlineHash);
+    await reopenPdf(workingPath);
+    expect((await nativePageOneAnnotations()).map((item) => item.contents)).toContain('2=-');
+  });
+
+  it('converts an imported underline to strikeout and preserves the comment and new color', async () => {
+    await closeReaders();
+    await resetWorkingPdf('Documents/annotation-qualification.pdf', workingPath);
+    await openPdf(workingPath);
+    const hash = await vaultFileSha256(workingPath);
+    const saved = $('.annotationLayer [data-text-style="underline"]');
+    await saved.waitForExist();
+    await clickMarkCenter(await saved);
+    const style = $(`${selectionEditorSelector} [data-text-style="strikeout"]`);
+    await style.waitForClickable();
+    await style.click();
+    await expect(style).toHaveAttribute('aria-pressed', 'true');
+    await $(`${selectionEditorSelector} [data-editor-color="#5fb236"]`).click();
+    await browser.keys(Key.Escape);
+    await waitForPdfBytesToChange(workingPath, hash);
+    await reopenPdf(workingPath);
+    const strikeout = $('.annotationLayer [data-text-style="strikeout"]');
+    await strikeout.waitForExist();
+    await clickMarkCenter(await strikeout);
+    await expect($(`${selectionEditorSelector} [aria-label="Comment"]`)).toHaveValue(
+      'Existing underline',
+    );
+    await expect($(`${selectionEditorSelector} [data-editor-color="#5fb236"]`)).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(
+      (await nativePageOneAnnotations()).filter((item) => item.contents === 'Existing underline'),
+    ).toHaveLength(1);
+  });
+
+  it('removes a new highlight immediately via the sidebar ellipsis and keeps it deleted after reopening', async () => {
+    await $('[data-control="sidebar"]').click();
+    await $('[data-tab="annotations"]').click();
+    await selectFixtureText();
+    await $(`${selectionEditorSelector} [data-editor-color="#ffd400"]`).click();
+    const card = $('.abyss-annotation-card');
+    await card.waitForDisplayed();
+    await card.moveTo();
+    await $('.abyss-annotation-card-edit').click();
+    await chooseCardAction('delete');
+    await expect(card).not.toExist();
+    await reopenPdf(workingPath);
+    expect(await nativePageOneAnnotations()).toEqual([]);
+  });
+
+  it('keeps a partially visible previous page still throughout a highlight activation', async () => {
+    await closeReaders();
+    await resetWorkingPdf('Documents/annotations-10000.pdf', workingPath);
+    await openPdf(workingPath);
+    await $('[data-control="sidebar"]').click();
+    await $('[data-tab="annotations"]').click();
+    await browser.waitUntil(async () => (await $$('.abyss-annotation-card').length) > 0, {
+      timeout: 20000,
+    });
+    await $('[data-annotation-search]').setValue('Annotation 0010');
+    await expect($$('.abyss-annotation-card')).toBeElementsArrayOfSize(10);
+    const selector = '.page[data-page-number="2"]';
+    await browser.execute((target) => {
+      const host = document.querySelector<HTMLElement>('[data-document-viewport]');
+      const page = document.querySelector(target);
+      if (host === null || page === null) throw new Error('Second page not mounted');
+      host.scrollTop += page.getBoundingClientRect().top - host.getBoundingClientRect().top - 80;
+    }, selector);
+    const mark = $(
+      `${selector} .annotationLayer .highlightAnnotation:nth-child(3 of .highlightAnnotation)`,
+    );
+    await mark.waitForExist({ timeout: 10000 });
+    await waitForAnimationFrames(6);
+    await browser.execute((target) => {
+      const page = document.querySelector(target);
+      if (page === null) throw new Error('Second page unavailable');
+      const host = window as Window & { __abyssPageMotion?: () => number[][] };
+      const tracked = [
+        page,
+        ...Array.from(document.querySelectorAll('.abyss-annotation-card')).slice(0, 2),
+      ];
+      const positions = tracked.map(() => new Array<number>());
+      let frame = 0;
+      const sample = (): void => {
+        tracked.forEach((element, index) =>
+          positions[index]?.push(element.getBoundingClientRect().top),
+        );
+        if ((positions[0]?.length ?? 0) < 300) frame = requestAnimationFrame(sample);
+      };
+      sample();
+      host.__abyssPageMotion = () => {
+        cancelAnimationFrame(frame);
+        return positions;
+      };
+    }, selector);
+    await clickMarkCenter(await mark);
+    await $(selectionEditorSelector).waitForDisplayed();
+    await waitForAnimationFrames(10);
+    const positions = await browser.execute(() => {
+      const host = window as Window & { __abyssPageMotion?: () => number[][] };
+      const result = host.__abyssPageMotion?.() ?? [];
+      delete host.__abyssPageMotion;
+      return result;
+    });
+    expect(positions).toHaveLength(3);
+    for (const samples of positions) {
+      expect(samples.length).toBeGreaterThan(9);
+      expect(Math.max(...samples) - Math.min(...samples)).toBeLessThan(1);
+    }
+    await expect($('.abyss-annotation-card[aria-current="true"]')).toHaveText(
+      expect.stringContaining('00102'),
+    );
+    await expect($(`${selector}[data-framed]`)).toExist();
+  });
+
+  it('keeps the page boundary stable when switching from ink to Select with 1', async () => {
+    const hash = await vaultFileSha256(workingPath);
+    await $('[data-annotation-tool="ink"]').click();
+    await expect($('[data-annotation-tool="ink"]')).toHaveAttribute('aria-pressed', 'true');
+    const top = await browser.execute(() => {
+      const host = document.querySelector<HTMLElement>('[data-document-viewport]');
+      const page = document.querySelector<HTMLElement>('.page[data-page-number="2"]');
+      if (host === null || page === null) throw new Error('Second page not mounted');
+      host.scrollTop += page.getBoundingClientRect().top - host.getBoundingClientRect().top - 135;
+      return host.scrollTop;
+    });
+    await drawPersistedInk('[data-page-number="2"] .annotationEditorLayer');
+    await browser.keys('1');
+    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+    await waitForPdfBytesToChange(workingPath, hash);
+    expect(
+      await browser.execute(() => document.querySelector('[data-document-viewport]')?.scrollTop),
+    ).toBe(top);
+  });
+
   it('visibly selects a just-created highlight on the page and in the annotation list', async () => {
     await selectFixtureText();
     await $(selectionEditorSelector).waitForDisplayed({ timeout: 5_000 });
@@ -2787,8 +2962,8 @@ describe('reader selection-first annotations', () => {
     const created = $('[data-abyss-annotation-selected]');
     await expect(created).toHaveAttribute('data-abyss-annotation-selected', 'true');
     expect(await computedOutline('[data-abyss-annotation-selected]')).toEqual({
-      style: 'solid',
-      width: '2px',
+      style: 'dashed',
+      visible: true,
     });
     await $('[data-control="sidebar"]').click();
     await $('[data-tab="annotations"]').click();
@@ -3746,7 +3921,7 @@ describe('reader selection-first annotations', () => {
           : activeReaderDescendant(fixture.persistedSelector);
       await $(persistedTarget).click();
       await expect($(persistedTarget)).toHaveAttribute('data-abyss-annotation-selected', 'true');
-      expect(await computedOutline(persistedTarget)).toEqual({ style: 'solid', width: '2px' });
+      expect(await computedOutline(persistedTarget)).toEqual({ style: 'dashed', visible: true });
       await assertEditablePersistedActivation(fixture);
       await browser.keys(Key.Escape);
       await $(nativeEditorSelector).waitForDisplayed({ reverse: true, timeout: 5_000 });

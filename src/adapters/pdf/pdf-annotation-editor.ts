@@ -10,7 +10,11 @@ import type {
   SelectionAction as PdfSelectionAction,
 } from '../../document-core/annotation-interaction.js';
 import type { AnnotationGeometry, DocumentAnnotation } from '../../document-core/annotations.js';
-import { isMarkupTool } from '../../document-core/annotations.js';
+import {
+  isConvertibleAnnotationType,
+  isMarkupTool,
+  type ConvertibleAnnotationType,
+} from '../../document-core/annotations.js';
 import { beginReaderTimedOperation } from '../../reader-performance.js';
 import type {
   PdfAnnotationFocus,
@@ -137,6 +141,7 @@ interface PdfAnnotationUiManager {
 }
 
 interface PdfNativeEditorReference {
+  readonly abyssTextStyle?: ConvertibleAnnotationType | null;
   readonly hasComment?: boolean;
   serializeDraw?(copy: boolean): { points: unknown };
   enterInEditMode?(): void;
@@ -431,6 +436,9 @@ function nativeAnnotationModeRequest(
 }
 
 export class PdfAnnotationEditor {
+  readonly selectionStyles = ['highlight', 'underline', 'strikeout'] as const;
+  private deletingNativeIds: readonly string[] = [];
+  private readonly restoredAnnotations = new Map<string, readonly string[]>();
   private readonly nativeTextEditListeners = new Set<() => boolean>();
   private readonly annotationFocusListeners = new Set<(focus: PdfAnnotationFocus | null) => void>();
   private readonly colorListeners = new Set<(color: string) => void>();
@@ -899,7 +907,7 @@ export class PdfAnnotationEditor {
     activation: AnnotationActivation,
   ): Promise<PdfAnnotationActivationResult> {
     if (
-      isMarkupTool(projected.type) &&
+      usesMarkupOverlay(projected, id) &&
       annotationIsWritable(projected) &&
       projected.anchor.kind === 'fixed-page' &&
       this.dependencies.markup !== undefined
@@ -1688,6 +1696,13 @@ export class PdfAnnotationEditor {
     if (this.pendingContextualSaveRestore === restore) this.pendingContextualSaveRestore = null;
   }
 
+  canDeleteWithoutActivation(stableId: string): boolean {
+    return (
+      this.dependencies.markup?.has(stableId) === true ||
+      this.dependencies.commentBridge.nativeEditorUidForAnnotation?.(stableId) != null
+    );
+  }
+
   deleteAnnotations(annotations: readonly DocumentAnnotation[]): boolean {
     if (this.interactionsSuspended) return false;
     this.cancelAnnotationActivation('Deleting the PDF annotation cancelled its activation.');
@@ -1698,9 +1713,40 @@ export class PdfAnnotationEditor {
       this.dependencies.markup?.remove(documentAnnotationId(first)) === true
     )
       return true;
-    const deleted = this.dependencies.commentBridge.deleteAnnotations(annotations);
-    if (deleted) this.cancelContextualSaveRestore();
+    const deleted = this.deleteNative(annotations);
+    if (deleted) {
+      this.cancelContextualSaveRestore();
+      this.dependencies.onAnnotationSelectionClear?.();
+    }
     return deleted;
+  }
+
+  private deleteNative(annotations: readonly DocumentAnnotation[]): boolean {
+    const first = annotations[0];
+    if (first === undefined) return false;
+    const id = documentAnnotationId(first);
+    const uid = this.dependencies.commentBridge.nativeEditorUidForAnnotation?.(id);
+    this.deletingNativeIds = uid == null || uid === id ? [id] : [id, uid];
+    try {
+      return this.dependencies.commentBridge.deleteAnnotations(annotations);
+    } finally {
+      this.deletingNativeIds = [];
+    }
+  }
+
+  takeRestoredAnnotation(id: string, runtimeId?: string): boolean {
+    const aliases =
+      this.restoredAnnotations.get(id) ?? this.restoredAnnotations.get(runtimeId ?? id);
+    if (aliases === undefined) return false;
+    this.markRestored(aliases, false);
+    return true;
+  }
+
+  private markRestored(aliases: readonly string[], restored: boolean): void {
+    for (const alias of aliases) {
+      if (restored) this.restoredAnnotations.set(alias, aliases);
+      else this.restoredAnnotations.delete(alias);
+    }
   }
 
   updateAnnotations(update: PdfAnnotationUpdate): boolean {
@@ -1742,6 +1788,7 @@ export class PdfAnnotationEditor {
   }
 
   resolveNativeEditor(internalId: string): {
+    readonly textStyle?: ConvertibleAnnotationType | undefined;
     readonly hasComment?: boolean | undefined;
     readonly color: string | null;
     readonly id: string;
@@ -1751,13 +1798,21 @@ export class PdfAnnotationEditor {
     const manager = this.manager;
     if (this.destroyed || manager === null) return null;
     const native = manager.getEditor(internalId.trim());
+    if (native === undefined) return null;
     const id = nativeEditorAnnotationId(native);
-    const mode = native?.mode;
+    const mode = native.mode;
     if (id === undefined || id.length === 0 || typeof mode !== 'number') return null;
     const kind = this.editableKindForMode(mode);
     return kind === null
       ? null
-      : { color: nativeEditorColor(native), id, kind, mode, hasComment: native?.hasComment };
+      : {
+          textStyle: native.abyssTextStyle ?? undefined,
+          color: nativeEditorColor(native),
+          id,
+          kind,
+          mode,
+          hasComment: native.hasComment,
+        };
   }
 
   onNativeTextEdit(listener: () => boolean): () => void {
@@ -1795,7 +1850,7 @@ export class PdfAnnotationEditor {
       if (!this.restoreSelectionToken(token)) return 'dismissed';
     }
     const transaction = this.beginSelectionTransaction(signal);
-    const highlight = this.reserveSelectionHighlight(manager);
+    const highlight = this.reserveSelectionHighlight(manager, action);
     try {
       this.setLogicalMode('one-shot');
       const resolved = await this.resolveSelectionAnnotation({
@@ -1907,19 +1962,28 @@ export class PdfAnnotationEditor {
     return root.ownerDocument.defaultView ?? root.win;
   }
 
+  private selectionOwnership(
+    manager: PdfAnnotationUiManager,
+    existingIds: ReadonlySet<string>,
+  ): SelectionHighlightOwnership {
+    return new SelectionHighlightOwnership(
+      manager,
+      this.dependencies.annotationEditorType.HIGHLIGHT,
+      () => this.dependencies.commentBridge.nativeEditorIds(manager),
+      existingIds,
+    );
+  }
+
   private reserveSelectionHighlight(
     manager: PdfAnnotationUiManager,
+    action: PdfSelectionAction,
   ): SelectionHighlightReservation {
+    const style = action.kind === 'highlight' ? action.textStyle : undefined;
     const created = deferred<DocumentAnnotation>();
     void created.promise.catch(() => undefined);
     const commentBridge = this.dependencies.commentBridge;
     const existingIds = commentBridge.nativeEditorIds(manager);
-    const ownership = new SelectionHighlightOwnership(
-      manager,
-      this.dependencies.annotationEditorType.HIGHLIGHT,
-      () => commentBridge.nativeEditorIds(manager),
-      existingIds,
-    );
+    const ownership = this.selectionOwnership(manager, existingIds);
     let current: DocumentAnnotation | null = null;
     let frame: number | null = null;
     let normalizationFailure: Error | null = null;
@@ -1928,7 +1992,7 @@ export class PdfAnnotationEditor {
     const resolveCurrent = (): boolean => {
       if (normalizationFailure !== null) throw normalizationFailure;
       try {
-        const annotation = commentBridge.normalizeSelectionHighlight(manager, existingIds);
+        const annotation = commentBridge.normalizeSelectionHighlight(manager, existingIds, style);
         if (annotation === null) return false;
         ownership.captureNormalizedIds();
         current ??= annotation;
@@ -3100,9 +3164,7 @@ export class PdfAnnotationEditor {
       typeof request.editId === 'string' ? this.projectedTargets.get(request.editId) : undefined;
     const kind = this.editableKindForMode(request.mode);
     if (projected !== undefined)
-      return (
-        kind !== null && projected.annotation.type === (kind === 'freetext' ? 'free-text' : kind)
-      );
+      return kind !== null && editableKindForAnnotation(projected.annotation) === kind;
     if (typeof request.editId !== 'string') return false;
     const editor = manager.getEditor(request.editId);
     return (
@@ -3588,20 +3650,31 @@ export class PdfAnnotationEditor {
     const descriptor = Object.getOwnPropertyDescriptor(manager, 'addCommands');
     const original = manager.addCommands;
     const revision = this.lifecycleRevision;
-    const notify = (): void => {
-      if (!this.destroyed && this.manager === manager && this.lifecycleRevision === revision)
-        this.notifyNativeMutation();
+    const notify = (deletedIds: readonly string[], undo: boolean): void => {
+      if (this.destroyed || this.manager !== manager || this.lifecycleRevision !== revision) return;
+      this.markRestored(deletedIds, undo);
+      this.notifyNativeMutation();
     };
-    const observe = (action: (this: unknown) => void): (() => void) =>
+    const observe = (
+      action: (this: unknown) => void,
+      deletedIds: readonly string[],
+      undo: boolean,
+    ): (() => void) =>
       function (this: unknown): void {
         action.call(this);
-        notify();
+        notify(deletedIds, undo);
       };
+    const deletingIds = (): readonly string[] => this.deletingNativeIds;
     // PDF.js mutates stored editor objects without setting AnnotationStorage dirty.
     // Commands also retain these callbacks for later native undo/redo replay.
     const owned = function (this: PdfAnnotationUiManager, command: PdfNativeCommand): void {
-      original.call(this, { ...command, cmd: observe(command.cmd), undo: observe(command.undo) });
-      if (command.mustExec !== true) notify();
+      const deletedIds = deletingIds();
+      original.call(this, {
+        ...command,
+        cmd: observe(command.cmd, deletedIds, false),
+        undo: observe(command.undo, deletedIds, true),
+      });
+      if (command.mustExec !== true) notify(deletedIds, false);
     };
     const ink = new PdfInk(manager as unknown as InkManager);
     manager.abyssInk = ink;
@@ -4386,10 +4459,23 @@ function normalizedColorByte(value: number | undefined): number {
   return Number.isFinite(numeric) ? Math.max(0, Math.min(255, Math.round(numeric))) : 0;
 }
 
+function usesMarkupOverlay(annotation: DocumentAnnotation, id: string): boolean {
+  if (!isConvertibleAnnotationType(annotation.type)) return isMarkupTool(annotation.type);
+  return id.endsWith(
+    `@${annotation.anchor.kind === 'fixed-page' ? annotation.anchor.pageIndex : -1}`,
+  );
+}
+
 function editableKindForAnnotation(
   annotation: DocumentAnnotation,
 ): PdfEditableAnnotationKind | null {
   if (annotation.type === 'highlight') return 'highlight';
+  if (
+    isConvertibleAnnotationType(annotation.type) &&
+    annotation.anchor.kind === 'fixed-page' &&
+    annotation.anchor.geometry.kind !== 'point'
+  )
+    return 'highlight';
   if (annotation.type === 'ink') return 'ink';
   if (annotation.type === 'free-text') return 'freetext';
   return null;

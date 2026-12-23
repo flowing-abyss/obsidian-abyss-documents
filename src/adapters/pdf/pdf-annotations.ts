@@ -9,7 +9,12 @@ import type {
   MarkupTool,
   UtcTimestamp,
 } from '../../document-core/annotations.js';
-import { asAnnotationId, asUtcTimestamp, isMarkupTool } from '../../document-core/annotations.js';
+import {
+  asAnnotationId,
+  asUtcTimestamp,
+  isConvertibleAnnotationType,
+  isMarkupTool,
+} from '../../document-core/annotations.js';
 import { recordReaderPerformanceSample } from '../../reader-performance.js';
 
 type AnnotationBatch = (batch: readonly DocumentAnnotation[]) => void;
@@ -71,6 +76,11 @@ const EDITABLE_CAPABILITIES: AnnotationCapabilities = Object.freeze({
   conversions: Object.freeze({ highlight: NO_CONVERSION, underline: NO_CONVERSION }),
 });
 
+const TEXT_CAPABILITIES: AnnotationCapabilities = Object.freeze({
+  ...EDITABLE_CAPABILITIES,
+  conversions: Object.freeze({ highlight: AVAILABLE, underline: AVAILABLE, strikeout: AVAILABLE }),
+});
+
 // PDF.js writes both popup comments and FreeText captions to /Contents.
 export const NO_FREE_TEXT_COMMENT = Object.freeze({
   available: false as const,
@@ -97,7 +107,6 @@ const EXTERNAL_ANNOTATION_TYPES = new Map<number, string>([
   [7, 'Polygon'],
   [8, 'PolyLine'],
   [11, 'Squiggly'],
-  [12, 'StrikeOut'],
   [13, 'Stamp'],
   [14, 'Caret'],
   [17, 'File Attachment'],
@@ -230,7 +239,7 @@ export function mapPdfAnnotation(
     links: Object.freeze(tokens.links),
     capabilities:
       managed !== null
-        ? EDITABLE_CAPABILITIES
+        ? managedCapabilities(type)
         : annotationCapabilities(type, source.isEditable, comment),
   });
 }
@@ -283,6 +292,10 @@ function isStructuralAnnotation(value: unknown): boolean {
   return typeof value === 'number' && STRUCTURAL_ANNOTATION_TYPES.has(value);
 }
 
+function managedCapabilities(type: AnnotationType): AnnotationCapabilities {
+  return isConvertibleAnnotationType(type) ? TEXT_CAPABILITIES : EDITABLE_CAPABILITIES;
+}
+
 function annotationCapabilities(
   type: AnnotationType,
   editable: unknown,
@@ -292,7 +305,8 @@ function annotationCapabilities(
   // Even recoloring a FreeText appearance rewrites a distinct popup's /Contents.
   if (type === 'free-text')
     return comment.length > 0 ? READ_ONLY_CAPABILITIES : FREE_TEXT_CAPABILITIES;
-  return type === 'highlight' || type === 'ink' ? EDITABLE_CAPABILITIES : READ_ONLY_CAPABILITIES;
+  if (isConvertibleAnnotationType(type)) return TEXT_CAPABILITIES;
+  return type === 'ink' ? EDITABLE_CAPABILITIES : READ_ONLY_CAPABILITIES;
 }
 
 function annotationType(value: unknown): AnnotationType {
@@ -305,6 +319,8 @@ function annotationType(value: unknown): AnnotationType {
       return 'highlight';
     case 10:
       return 'underline';
+    case 12:
+      return 'strikeout';
     case 15:
       return 'ink';
     default:
@@ -446,10 +462,9 @@ export function inkGeometry(
 function managedIdentity(
   source: PdfAnnotationData,
   pageIndex: number,
-): { id: string; tool: MarkupTool } | null {
-  const managed =
-    isMarkupTool(source.abyssKind) && typeof source.abyssId === 'string'
-      ? { id: markupIdentity(source.abyssId, pageIndex), tool: source.abyssKind }
-      : null;
-  return managed;
+): { id: string; tool: MarkupTool | 'highlight' } | null {
+  return (isMarkupTool(source.abyssKind) || source.abyssKind === 'highlight') &&
+    typeof source.abyssId === 'string'
+    ? { id: markupIdentity(source.abyssId, pageIndex), tool: source.abyssKind }
+    : null;
 }

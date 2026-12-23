@@ -1,16 +1,21 @@
+interface RetainedPage {
+  readonly canvas: HTMLCanvasElement;
+  readonly release: () => void;
+}
+
 // PDF.js 6.5 paints existing annotations into the page canvas in read mode and
 // as SVGs in edit mode. The two surfaces are replaced in different frames.
 // https://github.com/mozilla/pdf.js/blob/v6.5.438/web/pdf_viewer.js
 export class PdfAnnotationPaint {
-  private readonly pages = new Map<number, () => void>();
+  private readonly pages = new Map<number, RetainedPage>();
   private entering = false;
   private cancelTimeout: (() => void) | null = null;
 
   begin(root: HTMLElement, entering: boolean): void {
     // A rapid re-entry can precede the passive repaint. Its canvas still lacks
     // the drawings, so retain those until the new editors are ready.
-    if (entering && !this.entering) this.cancelTimeout?.();
-    else this.clear();
+    if (this.entering && !entering) this.clear();
+    else this.cancelTimeout?.();
     const owner = root.ownerDocument.defaultView;
     if (owner === null) {
       this.clear();
@@ -23,14 +28,18 @@ export class PdfAnnotationPaint {
       return;
     }
     for (const canvas of Array.from(
-      root.querySelectorAll<HTMLCanvasElement>('.canvasWrapper > canvas:not(.detailView)'),
+      root.querySelectorAll<HTMLCanvasElement>(
+        '.canvasWrapper > canvas:not(.detailView, .abyss-annotation-paint)',
+      ),
     )) {
       this.retainPage(canvas, viewport);
     }
     if (this.pages.size === 0) return;
-    // A canceled render may never dispatch its completion event.
+    // Discard canceled renders and temporary bitmaps. Background tabs can
+    // pause a passive repaint for seconds while the old canvas is still live.
     const timer = owner.setTimeout(() => {
-      this.clear();
+      if (this.entering) this.clear();
+      else for (const number of this.pages.keys()) this.rendered(number);
     }, 1000);
     this.cancelTimeout = () => {
       owner.clearTimeout(timer);
@@ -42,23 +51,35 @@ export class PdfAnnotationPaint {
     const wrapper = canvas.parentElement;
     if (page === null || wrapper === null) return;
     if (this.pages.has(Number(page.dataset['pageNumber']))) return;
-    if (page.querySelector('.highlightAnnotation, .inkAnnotation, .freeTextAnnotation') === null)
+    if (
+      this.entering &&
+      page.querySelector('.highlightAnnotation, .inkAnnotation, .freeTextAnnotation') === null
+    )
       return;
     const bounds = canvas.getBoundingClientRect();
     if (!intersects(bounds, viewport)) return;
     const release = this.entering
       ? retainCanvas(canvas, bounds, viewport)
       : retainDrawings(wrapper);
-    if (release !== null) this.pages.set(Number(page.dataset['pageNumber']), release);
+    if (release !== null) this.pages.set(Number(page.dataset['pageNumber']), { canvas, release });
   }
 
   editorsReady(): void {
     if (this.entering) this.clear();
+    else
+      for (const { canvas } of this.pages.values()) {
+        // A clean page may keep its canvas. Later removals are real edits.
+        const wrapper: DrawingSurface | null = canvas.parentElement;
+        if (wrapper !== null) delete wrapper.abyssRetainDrawing;
+      }
   }
 
   rendered(pageNumber: number): void {
     if (this.entering) return;
-    this.pages.get(pageNumber)?.();
+    const page = this.pages.get(pageNumber);
+    // A late event for the previous render cannot replace the retained SVGs.
+    if (page === undefined || page.canvas.isConnected) return;
+    page.release();
     this.pages.delete(pageNumber);
     if (this.pages.size === 0) this.clear();
   }
@@ -66,7 +87,7 @@ export class PdfAnnotationPaint {
   clear(): void {
     this.cancelTimeout?.();
     this.cancelTimeout = null;
-    for (const release of this.pages.values()) release();
+    for (const page of this.pages.values()) page.release();
     this.pages.clear();
   }
 }

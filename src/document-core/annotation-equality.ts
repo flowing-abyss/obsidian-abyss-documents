@@ -160,7 +160,11 @@ function conversionsEqual(
   return (
     left === right ||
     (capabilityEqual(left.highlight, right.highlight) &&
-      capabilityEqual(left.underline, right.underline))
+      capabilityEqual(left.underline, right.underline) &&
+      (left.strikeout === right.strikeout ||
+        (left.strikeout !== undefined &&
+          right.strikeout !== undefined &&
+          capabilityEqual(left.strikeout, right.strikeout))))
   );
 }
 

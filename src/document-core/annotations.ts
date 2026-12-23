@@ -25,7 +25,7 @@ export function isMarkupTool(value: unknown): value is MarkupTool {
 }
 export type AnnotationType = 'highlight' | 'ink' | 'free-text' | MarkupTool | 'unsupported';
 
-export type ConvertibleAnnotationType = 'highlight' | 'underline';
+export type ConvertibleAnnotationType = 'highlight' | 'underline' | 'strikeout';
 export type WritableAnnotationType = 'highlight' | 'ink' | 'free-text';
 
 export interface AnnotationPoint {
@@ -97,7 +97,9 @@ export interface AnnotationCapabilities {
   readonly color: AnnotationCapability;
   readonly deletion: AnnotationCapability;
   readonly metadata: AnnotationCapability;
-  readonly conversions: Readonly<Record<ConvertibleAnnotationType, AnnotationCapability>>;
+  readonly conversions: Readonly<
+    Record<'highlight' | 'underline', AnnotationCapability> & { strikeout?: AnnotationCapability }
+  >;
 }
 
 export interface StableAnnotationIdentity {
@@ -246,8 +248,9 @@ export function canConvertAnnotation(
   capabilities: AnnotationCapabilities,
   target: AnnotationType,
 ): AnnotationCapability {
-  if (target === 'highlight' || target === 'underline') {
-    return freezeCapability(cloneCapability(capabilities.conversions[target]));
+  if (isConvertibleAnnotationType(target)) {
+    const capability = capabilities.conversions[target];
+    if (capability !== undefined) return freezeCapability(cloneCapability(capability));
   }
   return Object.freeze({
     available: false,
@@ -473,8 +476,8 @@ function validateNullableString(value: unknown, subject: string): void {
   if (value !== null) validateString(value, subject);
 }
 
-function isConvertibleAnnotationType(value: unknown): value is ConvertibleAnnotationType {
-  return value === 'highlight' || value === 'underline';
+export function isConvertibleAnnotationType(value: unknown): value is ConvertibleAnnotationType {
+  return value === 'highlight' || value === 'underline' || value === 'strikeout';
 }
 
 function validatePoint(point: AnnotationPoint): void {

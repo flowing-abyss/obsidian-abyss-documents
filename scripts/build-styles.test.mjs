@@ -259,11 +259,12 @@ describe('PDF.js style build', () => {
       isolation: 'isolate',
       'background-color': 'var(--page-bg-color, transparent)',
     });
-    expect(
-      topLevelDeclarations(root, '.abyss-documents .pdfViewer:active .page .canvasWrapper'),
-    ).toMatchObject({
+    expect(topLevelDeclarations(root, `${wrapper}:has(> .moving)`)).toMatchObject({
       isolation: 'auto',
     });
+    expect(
+      topLevelDeclarations(root, '.abyss-documents .pdfViewer:active .page .canvasWrapper'),
+    ).not.toHaveProperty('isolation');
   });
 
   it('keeps only the unified contextual editor visible when PDF.js selects an annotation', async () => {

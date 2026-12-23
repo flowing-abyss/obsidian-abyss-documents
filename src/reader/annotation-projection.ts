@@ -1,12 +1,13 @@
 import { decodeAnnotationComment } from '../annotation-tokens.js';
 import { annotationsEqual } from '../document-core/annotation-equality.js';
+import type { AnnotationUpdate } from '../document-core/annotation-interaction.js';
 import type {
   AnnotationCapabilities,
   AnnotationGeometry,
   AnnotationId,
   DocumentAnnotation,
 } from '../document-core/annotations.js';
-import { isMarkupTool } from '../document-core/annotations.js';
+import { isConvertibleAnnotationType, isMarkupTool } from '../document-core/annotations.js';
 import type {
   ViewportAnnotationChange,
   ViewportAnnotationSnapshot,
@@ -56,11 +57,7 @@ function viewportSnapshotIntersects(
   );
 }
 
-export interface AnnotationProjectionEditorUpdate {
-  readonly annotations: readonly DocumentAnnotation[];
-  readonly color?: string | undefined;
-  readonly comment?: string | undefined;
-}
+export type AnnotationProjectionEditorUpdate = AnnotationUpdate;
 
 export interface AnnotationProjectionRow {
   readonly aliases?: readonly string[];
@@ -386,6 +383,27 @@ export class AnnotationProjection {
     return true;
   }
 
+  private liveEditorOverlay(
+    current: AnnotationProjectionRow,
+    snapshot: ViewportAnnotationSnapshot,
+    revision: number,
+  ): AnnotationProjectionOverlay | undefined {
+    let overlay = this.editorOverlays.get(current);
+    // Undo/redo updates the live editor directly. Passive layers can still
+    // show the last saved appearance, so they cannot override a pending style.
+    if (
+      overlay?.type !== undefined &&
+      snapshot.runtimeId !== undefined &&
+      revision > overlay.type.revision &&
+      snapshot.type !== overlay.type.value &&
+      isConvertibleAnnotationType(snapshot.type)
+    ) {
+      overlay = { ...overlay, type: { value: snapshot.type, revision } };
+      this.editorOverlays.set(current, overlay);
+    }
+    return overlay;
+  }
+
   private updateIndexedViewportRow(
     index: AnnotationProjectionViewportIndex,
     matches: readonly AnnotationProjectionRow[],
@@ -394,7 +412,7 @@ export class AnnotationProjection {
   ): boolean {
     const current = matches[0];
     if (current === undefined) return false;
-    const overlay = this.editorOverlays.get(current);
+    const overlay = this.liveEditorOverlay(current, snapshot, revision);
     if (matches.length === 1 && rowMatchesSnapshot(current, snapshot, overlay)) {
       this.recordIndexedViewportUpsert(current, snapshot, revision);
       return false;
@@ -538,6 +556,20 @@ export class AnnotationProjection {
       typeof revisionOrOptions === 'number' ? revisionOrOptions : Number.MAX_SAFE_INTEGER;
     const options = typeof revisionOrOptions === 'number' ? {} : revisionOrOptions;
     if (confirmedRevision < this.confirmedRevision) return false;
+    // A first save can assign a reference we have never seen. If that editor has
+    // since been deleted, wait for the next verification rather than reviving it.
+    if (
+      this.explicitDeletionTombstones.size > 0 &&
+      this.pendingOperations.some((operation) => {
+        if (operation.kind === 'remove' || operation.revision > confirmedRevision) return false;
+        const tombstone =
+          operation.kind === 'bind'
+            ? this.explicitDeletionTombstoneByIdentity.get(operation.provisionalId)
+            : this.explicitDeletionTombstoneForSnapshot(operation.snapshot);
+        return tombstone !== undefined && tombstone.revision > confirmedRevision;
+      })
+    )
+      return false;
     const previous = this.rows;
     this.releaseConfirmedOverlays(confirmedRevision);
     this.releaseConfirmedDeletionTombstones(confirmedRevision);
@@ -825,7 +857,7 @@ export class AnnotationProjection {
     const verifiedId = annotationId(annotation);
     const provisionalId = previousNativeAlias(current, verifiedId);
     const aliases = retainedAliases(current, verifiedId, provisionalId, verifiedId);
-    const runtimeId = isMarkupTool(annotation.type) ? undefined : current?.runtimeId;
+    const runtimeId = verifiedRuntimeId(annotation, current);
     const row = Object.freeze({
       key,
       annotation: projected,
@@ -856,7 +888,9 @@ function pendingCausalRows(
     const row = currentByKey.get(key);
     if (row?.writable !== true) continue;
     included.add(key);
-    appendCandidate(rows, annotationBucket(row.annotation), row);
+    const originalType =
+      operation.kind === 'bind' ? operation.annotation.type : operation.snapshot.type;
+    appendCandidate(rows, annotationBucket(row.annotation, originalType), row);
   }
   return rows;
 }
@@ -913,13 +947,26 @@ function committedSelectionRow(
   });
 }
 
+// Overlay tools use their own persistent ID as a temporary runtime ID.
+// A converted native text mark still needs its distinct editor after saving.
+function verifiedRuntimeId(
+  annotation: DocumentAnnotation,
+  current?: AnnotationProjectionRow,
+): string | undefined {
+  const runtimeId = current?.runtimeId;
+  return (isMarkupTool(annotation.type) || annotation.type === 'highlight') &&
+    runtimeId === annotationId(annotation)
+    ? undefined
+    : runtimeId;
+}
+
 function verifiedRowIsCurrent(
   current: AnnotationProjectionRow,
   annotation: DocumentAnnotation,
   projected: DocumentAnnotation,
 ): boolean {
   return (
-    !(isMarkupTool(annotation.type) && current.runtimeId !== undefined) &&
+    current.runtimeId === verifiedRuntimeId(annotation, current) &&
     current.nativeId === annotationId(annotation) &&
     current.writable === annotationIsWritable(annotation) &&
     annotationsEqual(current.annotation, projected)
@@ -949,6 +996,24 @@ function previousNativeAlias(
   return current.nativeId === verifiedId ? current.provisionalId : current.nativeId;
 }
 
+function mountedAnchor(
+  viewport: DocumentAnnotation,
+  current: DocumentAnnotation,
+  snapshot: ViewportAnnotationSnapshot,
+): DocumentAnnotation['anchor'] {
+  // A hidden layer has no layout during a mode change. Keep the last known
+  // geometry on this page while still accepting live comments and colors.
+  if (
+    current.anchor.kind === 'fixed-page' &&
+    current.anchor.pageIndex === snapshot.pageIndex &&
+    snapshot.geometry === undefined &&
+    snapshot.ink === undefined &&
+    snapshot.rects.every((rect) => rect.width === 0 && rect.height === 0)
+  )
+    return current.anchor;
+  return viewport.anchor;
+}
+
 function retainVerifiedMetadata(
   viewport: DocumentAnnotation,
   current: DocumentAnnotation | undefined,
@@ -957,6 +1022,7 @@ function retainVerifiedMetadata(
   if (current === undefined) return viewport;
   return Object.freeze({
     ...viewport,
+    anchor: mountedAnchor(viewport, current, snapshot),
     ...(current.identity.kind === 'stable' ? { identity: current.identity } : {}),
     ...retainedExternalType(current),
     author: current.author,
@@ -994,6 +1060,7 @@ function retainDerivedList(
 }
 
 interface AnnotationProjectionOverlay {
+  readonly type?: AnnotationProjectionOverlayField<DocumentAnnotation['type']>;
   readonly color?: AnnotationProjectionOverlayField<string>;
   readonly comment?: AnnotationProjectionOverlayField<string>;
   readonly links?: AnnotationProjectionOverlayField<readonly string[]>;
@@ -1198,12 +1265,15 @@ function editorOverlay(
   context: EditorOverlayContext,
 ): AnnotationProjectionOverlay | undefined {
   const next: MutableAnnotationProjectionOverlay = { ...current };
+  if (update.textStyle !== undefined)
+    next.type = { value: update.textStyle, revision: context.revision };
   applyColorOverlay(next, current, update, context);
   applyCommentOverlay(next, current, update, context);
   return Object.keys(next).length === 0 ? undefined : Object.freeze(next);
 }
 
 interface MutableAnnotationProjectionOverlay {
+  type?: AnnotationProjectionOverlayField<DocumentAnnotation['type']>;
   color?: AnnotationProjectionOverlayField<string>;
   comment?: AnnotationProjectionOverlayField<string>;
   links?: AnnotationProjectionOverlayField<readonly string[]>;
@@ -1298,6 +1368,7 @@ function annotationWithOverlay(
   if (overlay === undefined) return annotation;
   return Object.freeze({
     ...annotation,
+    ...(overlay.type === undefined ? {} : { type: overlay.type.value }),
     ...(overlay.color === undefined ? {} : { color: overlay.color.value }),
     ...(overlay.comment === undefined ? {} : { comment: overlay.comment.value }),
     ...(overlay.links === undefined ? {} : { links: overlay.links.value }),
@@ -1309,12 +1380,9 @@ function overlayAfterRevision(
   overlay: AnnotationProjectionOverlay,
   confirmedRevision: number,
 ): AnnotationProjectionOverlay | undefined {
-  const retained: {
-    color?: AnnotationProjectionOverlayField<string>;
-    comment?: AnnotationProjectionOverlayField<string>;
-    links?: AnnotationProjectionOverlayField<readonly string[]>;
-    tags?: AnnotationProjectionOverlayField<readonly string[]>;
-  } = {};
+  const retained: MutableAnnotationProjectionOverlay = {};
+  const type = retainedOverlayField(overlay.type, confirmedRevision);
+  if (type !== undefined) retained.type = type;
   const color = retainedOverlayField(overlay.color, confirmedRevision);
   const comment = retainedOverlayField(overlay.comment, confirmedRevision);
   const links = retainedOverlayField(overlay.links, confirmedRevision);
@@ -1337,6 +1405,7 @@ function retainedOverlayField<T>(
 
 function sameEditorFields(left: DocumentAnnotation, right: DocumentAnnotation): boolean {
   return (
+    left.type === right.type &&
     left.color === right.color &&
     left.comment === right.comment &&
     sameStrings(left.links, right.links) &&
@@ -1635,9 +1704,9 @@ function normalizedNumber(value: number): number {
   return Math.round(value * 1_000) / 1_000;
 }
 
-function annotationBucket(annotation: DocumentAnnotation): string {
+function annotationBucket(annotation: DocumentAnnotation, type = annotation.type): string {
   const pageIndex = annotation.anchor.kind === 'fixed-page' ? annotation.anchor.pageIndex : -1;
-  return `${String(pageIndex)}\u0000${annotation.type}`;
+  return `${String(pageIndex)}\u0000${type}`;
 }
 
 function annotationFallbackKey(annotation: DocumentAnnotation): string {

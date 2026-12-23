@@ -19,7 +19,7 @@ export function adaptHighlightEditor(source) {
   );
   const preset = 'static _DEFAULT_OPACITY = 1;\n  static _DEFAULT_THICKNESS = 12;';
   return replaceOnce(
-    source.replace(options, svg),
+    adaptTextStyles(source.replace(options, svg)),
     preset,
     preset.replace('= 1;', `= ${HIGHLIGHT_OPACITY};`),
   );
@@ -57,4 +57,116 @@ export function adaptHighlightDisplay(source) {
     }
     opList.addOp(OPS.endAnnotation, []);`,
   );
+}
+
+// PDF.js 6.5 uses the same SVG path to paint a highlight and clip its hit
+// surface. Draw the line separately so clicks anywhere in the text still work.
+// https://github.com/mozilla/pdf.js/blob/v6.5.438/src/display/draw_layer.js
+function adaptTextStyles(source) {
+  function replace(marker, value) {
+    source = replaceOnce(source, marker, value);
+  }
+  replace(
+    'const subtype = parameters.data.annotationType;',
+    `
+    if(parameters.data.abyssTextStyle) return new HighlightAnnotationElement(parameters);
+    $&`,
+  );
+  replace(
+    'this.container.classList.add("highlightAnnotation");',
+    `
+    if(this.data.abyssTextStyle) this.container.dataset.textStyle = this.data.abyssTextStyle;
+    $&`,
+  );
+  replace(
+    'class HighlightOutline extends Outline {',
+    `$&
+  abyssLine(){
+    if(!this.style || this.style==="highlight") return "";
+    const [left,top,w,h]=this.#box;
+    const k=this.style==="strikeout" ? 0.5 : 0.91;
+    return this.#boxes.map(({x,y,width,height})=>{
+      const a=(x-left)/w,b=(y-top+height*k)/h,t=height*0.085/h;
+      return "M"+a+" "+b+"h"+width/w+"v"+t+"H"+a+"Z";
+    }).join("");
+  }`,
+  );
+  replace(
+    'function getHighlightSVGProperties(outline) {\n  return {',
+    `$&
+    abyssLine:outline.abyssLine?.(),`,
+  );
+  replace(
+    'this.#updateProperties(element, root);\n    }\n    if (bbox)',
+    `this.#updateProperties(element, root);
+    }
+    if(properties.abyssLine !== undefined){
+      element.querySelector(".abyss-text-line")?.remove();
+      const use=element.querySelector(":scope > use");
+      if(use) use.style.display=properties.abyssLine?"none":"";
+      if(properties.abyssLine){
+        const line=DrawLayer._svgFactory.createElement("path");
+        line.setAttribute("class","abyss-text-line");
+        line.setAttribute("d",properties.abyssLine);
+        line.setAttribute("fill-opacity","1");
+        element.append(line);
+      }
+    }
+    if (bbox)`,
+  );
+  replace(
+    '  get colorType() {\n    return AnnotationEditorParamsType.HIGHLIGHT_COLOR;',
+    `  get abyssTextStyle() {
+    return this._drawOutlines?.isFree ? null : (this._drawOutlines?.style || "highlight");
+  }
+  setAbyssTextStyle(next,initial=false) {
+    const previous=this.abyssTextStyle;
+    if(previous===null || previous===next) return;
+    const apply=style=>{
+      this._drawOutlines.style=style;
+      this.parent?.drawLayer.updateProperties(this._drawId,{abyssLine:this._drawOutlines.abyssLine()});
+      this.addToAnnotationStorage();
+    };
+    if(initial) apply(next);
+    else this.addCommands({cmd:()=>apply(next),undo:()=>apply(previous),mustExec:true});
+  }
+$&`,
+  );
+  replace(
+    'return HighlightOutline.build(boxes, uiManager.direction === "ltr");',
+    `
+      const outline = HighlightOutline.build(boxes, uiManager.direction === "ltr");
+      outline.style=data.abyssTextStyle;
+      return outline;`,
+  );
+  replace(
+    'if (data instanceof HighlightAnnotationElement) {\n      const {',
+    `$&
+        data:{abyssTextStyle},`,
+  );
+  replace(
+    'color: Array.from(color),\n        opacity,\n        quadPoints,',
+    `color: Array.from(color || [0,0,0]),
+        abyssTextStyle,
+        opacity,
+        quadPoints,`,
+  );
+  replace(
+    'quadPoints: this._drawOutlines.serializeQuadPoints(this.pageTranslation, this.pageDimensions),',
+    `$&
+      abyssTextStyle:this.abyssTextStyle,`,
+  );
+  replace(
+    'return this.hasEditedComment || serialized.color.some((c, i) => c !== color[i]);',
+    `
+    return (this.abyssTextStyle && this.abyssTextStyle!==(this._initialData.abyssTextStyle || "highlight")) ||
+      this.hasEditedComment || serialized.color.some((c, i) => c !== color[i]);`,
+  );
+  replace(
+    'opacity: this.opacity,\n      thickness: this._drawingOptions.thickness,\n      quadPoints:',
+    `opacity: !this.abyssTextStyle ? this.opacity : this.abyssTextStyle==="highlight" ? (this._initialData?.abyssTextStyle ? 0.4 : this.opacity) : 1,
+      thickness: this._drawingOptions.thickness,
+      quadPoints:`,
+  );
+  return source;
 }

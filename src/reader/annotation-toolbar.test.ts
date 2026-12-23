@@ -69,7 +69,7 @@ describe('AnnotationToolbar', () => {
     const select = host.querySelector<HTMLButtonElement>('[data-annotation-tool="select"]');
 
     expect(toolbar.root.firstElementChild).toBe(select);
-    expect(select?.getAttribute('aria-label')).toBe('Select');
+    expect(select?.getAttribute('aria-label')).toBe('Select (1)');
     expect(select?.getAttribute('aria-pressed')).toBe('true');
     expect(select?.closest('.abyss-reader-split-control')).toBeNull();
     expect(select?.getAttribute('aria-haspopup')).toBeNull();
@@ -219,7 +219,7 @@ describe('AnnotationToolbar', () => {
     );
     toolbar.setTool('ink', true);
     expect(host.querySelector('[data-annotation-tool="ink"]')?.getAttribute('aria-label')).toBe(
-      'Eraser',
+      'Eraser (3)',
     );
     choices.find(({ title }) => title === 'Red')?.click();
     expect(onIntent).toHaveBeenLastCalledWith({

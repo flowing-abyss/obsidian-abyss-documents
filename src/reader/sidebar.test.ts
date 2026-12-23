@@ -24,6 +24,121 @@ function toggleSidebar(shell: ReaderShell, handlers: ReaderSidebarCallbacks): vo
 }
 
 describe('ReaderSidebar', () => {
+  it('windows page previews, jumps across unmounted rows and cancels hidden renders', () => {
+    const go = vi.fn();
+    const signals: AbortSignal[] = [];
+    const sidebar = new ReaderSidebar(document.body.createDiv(), {
+      ...callbacks(),
+      previews: {
+        count: 10001,
+        navigate: go,
+        render: (_page, _canvas, signal) => {
+          signals.push(signal);
+          return new Promise<void>(() => undefined);
+        },
+      },
+    });
+    sidebar.open('outline');
+    expect(signals).toHaveLength(0);
+    expect(sidebar.root.querySelector('[role=tab]')?.getAttribute('aria-label')).toBe('Pages');
+    sidebar.open('previews');
+    const panel = sidebar.root.querySelector('[data-sidebar-panel=previews]');
+    expect(panel?.querySelectorAll('canvas').length).toBeLessThan(40);
+    expect(signals).toHaveLength(2);
+    const first = panel?.querySelector<HTMLButtonElement>('[aria-label="Page 1"]');
+    first?.focus();
+    first?.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Page 10001');
+    expect(go).not.toHaveBeenCalled();
+    panel?.querySelector<HTMLButtonElement>('[aria-label="Page 10001"]')?.click();
+    expect(go).toHaveBeenCalledWith(10000);
+    sidebar.close();
+    expect(panel?.querySelector('canvas')).toBeNull();
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    sidebar.destroy();
+  });
+  it('renders the visible row before overscan after jumping deep into the page grid', () => {
+    const rendered: number[] = [];
+    const sidebar = new ReaderSidebar(document.body.createDiv(), {
+      ...callbacks(),
+      previews: {
+        count: 10000,
+        navigate: vi.fn(),
+        render: (index) => {
+          rendered.push(index);
+          return new Promise<void>(() => undefined);
+        },
+      },
+    });
+    const panel = sidebar.previews;
+    if (panel === undefined) throw new Error('Expected previews');
+    Object.defineProperty(panel.root, 'clientHeight', { value: 215 });
+    panel.setCurrentPage(9950);
+    sidebar.open('previews');
+    expect(rendered).toEqual([9950, 9951]);
+    sidebar.destroy();
+  });
+
+  it('tracks the active page and keeps one tab stop when navigating the preview grid', async () => {
+    const sidebar = new ReaderSidebar(document.body.createDiv(), {
+      ...callbacks(),
+      previews: { count: 6, navigate: vi.fn(), render: () => Promise.resolve() },
+    });
+    const panel = sidebar.previews?.root;
+    sidebar.previews?.setCurrentPage(2);
+    sidebar.open('previews');
+    await vi.waitFor(() => {
+      expect(panel?.querySelectorAll('[data-ready]')).toHaveLength(6);
+    });
+    const page = panel?.querySelector<HTMLButtonElement>('[aria-current]');
+    expect(page?.textContent).toBe('3');
+    page?.focus();
+    const key = (name: string, ctrlKey = false): void => {
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: name, ctrlKey }),
+      );
+    };
+    key('ArrowRight', true);
+    key('Tab');
+    expect(document.activeElement).toBe(page);
+    key('ArrowRight');
+    key('ArrowDown');
+    expect(document.activeElement?.textContent).toBe('6');
+    key('ArrowLeft');
+    key('ArrowUp');
+    expect(document.activeElement).toBe(page);
+    key('Home');
+    sidebar.previews?.setCurrentPage(5);
+    expect(panel?.querySelector('[aria-current]')?.textContent).toBe('6');
+    expect(panel?.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+    expect(panel?.querySelector('[tabindex="0"]')?.textContent).toBe('1');
+    sidebar.open('search');
+    sidebar.open('previews');
+    expect(panel?.querySelector('[tabindex="0"]')?.textContent).toBe('6');
+    sidebar.destroy();
+  });
+
+  it('leaves a failed preview navigable and continues rendering the remaining pages', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const go = vi.fn();
+    const render = vi.fn().mockResolvedValue(undefined).mockRejectedValueOnce(new Error('page'));
+    const sidebar = new ReaderSidebar(document.body.createDiv(), {
+      ...callbacks(),
+      previews: { count: 3, navigate: go, render },
+    });
+    sidebar.open('previews');
+    await vi.waitFor(() => {
+      expect(error).toHaveBeenCalledOnce();
+    });
+    expect(sidebar.root.querySelectorAll('[data-ready]')).toHaveLength(2);
+    const failed = sidebar.root.querySelector<HTMLButtonElement>('[data-page-index="0"]');
+    expect(failed?.textContent).toContain('Preview unavailable');
+    failed?.click();
+    expect(go).toHaveBeenCalledWith(0);
+    sidebar.destroy();
+    error.mockRestore();
+  });
+
   it('constructs the annotation panel without requesting extraction until its tab is selected', () => {
     const handlers = callbacks();
     const sidebar = new ReaderSidebar(createDiv(), handlers);

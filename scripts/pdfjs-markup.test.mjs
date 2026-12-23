@@ -10,13 +10,14 @@ function saveAndReopen(bytes, changes) {
     import { readFileSync } from 'node:fs';
     import { registerHooks } from 'node:module';
     import { AnnotationMode, getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
-    import { adaptPdfjsWorkerSource } from './scripts/pdfjs-worker-plugin.mjs';
+    import { transformSync } from 'esbuild';
+    import { compactPdfjsWorker } from './scripts/pdfjs-worker-plugin.mjs';
     const worker = import.meta.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs');
     registerHooks({
       load(url, context, next) {
         const result = next(url, context);
         if (url !== worker) return result;
-        return { ...result, source: adaptPdfjsWorkerSource(result.source.toString()) };
+        return { ...result, source: compactPdfjsWorker(result.source.toString(),transformSync) };
       },
     });
     const { input, changes } = JSON.parse(readFileSync(0, 'utf8'));
@@ -227,6 +228,103 @@ describe('incremental PDF markup', () => {
     },
   );
 
+  it('changes a managed line to a translucent standard highlight and back, preserving the PDF identity', async () => {
+    const previous = changes.find((change) => change.abyssKind === 'underline');
+    const original = reopened.annotations.find((mark) => mark.abyssKind === 'underline');
+    const highlight = { ...previous, id: original.id, abyssKind: 'highlight', annotationType: 9 };
+    const saved = saveAndReopen(reopened.bytes, [highlight]);
+    const mark = saved.annotations.find((a) => a.id === original.id);
+    expect(mark).toMatchObject({
+      abyssKind: 'highlight',
+      abyssId: previous.abyssId,
+      quadPoints: quads,
+      abyssQuote: quote,
+    });
+    const pdf = await PDFDocument.load(new Uint8Array(saved.bytes));
+    const dict = pdf.context.lookup(
+      pdf.getPage(0).node.Annots().get(reopened.annotations.indexOf(original)),
+    );
+    expect(dict.get(PDFName.of('Subtype')).toString()).toBe('/Highlight');
+    expect(dict.get(PDFName.of('CA')).asNumber()).toBeCloseTo(0.4);
+    const strike = saveAndReopen(saved.bytes, [
+      { ...highlight, abyssKind: 'strikeout', annotationType: 12 },
+    ]);
+    expect(strike.annotations.find((a) => a.id === original.id)).toMatchObject({
+      abyssKind: 'strikeout',
+      quadPoints: quads,
+    });
+  });
+
+  it('edits third-party text markup in place without claiming its name or dropping its comment', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([200, 200]);
+    const ref = pdf.context.register(
+      pdf.context.obj({
+        Type: 'Annot',
+        Subtype: 'Underline',
+        Rect: [10, 20, 100, 80],
+        QuadPoints: quads,
+        F: 4,
+        C: [0, 1, 0],
+        NM: PDFString.of('other-reader'),
+        T: PDFString.of('Reviewer'),
+        Contents: PDFString.of('review'),
+      }),
+    );
+    page.node.addAnnot(ref);
+    const input = await pdf.save();
+    const id = `${ref.objectNumber}R`;
+    expect(saveAndReopen(input, []).annotations[0]).toMatchObject({
+      id,
+      annotationType: 10,
+      isEditable: true,
+    });
+    const edit = {
+      id,
+      annotationType: 9,
+      abyssTextStyle: 'strikeout',
+      pageIndex: 0,
+      color: [0, 255, 0],
+      opacity: 1,
+      user: 'Editor',
+      rect: [20, 40, 90, 70],
+      // The display editor normalizes a tilted line to its bounding box.
+      quadPoints: [20, 70, 90, 70, 20, 60, 90, 60, 20, 52, 80, 52, 20, 40, 80, 40],
+      outlines: [[20, 70, 90, 70, 90, 60, 20, 60]],
+    };
+    const saved = saveAndReopen(input, [edit]);
+    expect(saved.annotations[0]).toMatchObject({
+      id,
+      annotationType: 12,
+      isEditable: true,
+      contentsObj: { str: 'review' },
+    });
+    const next = await PDFDocument.load(new Uint8Array(saved.bytes));
+    const dict = next.context.lookup(ref);
+    expect(dict.get(PDFName.of('NM')).decodeText()).toBe('other-reader');
+    expect(
+      dict
+        .get(PDFName.of('QuadPoints'))
+        .asArray()
+        .map((n) => n.asNumber()),
+    ).toEqual(quads);
+    expect(
+      dict
+        .get(PDFName.of('Rect'))
+        .asArray()
+        .map((n) => n.asNumber()),
+    ).toEqual([10, 20, 100, 80]);
+    expect(dict.get(PDFName.of('T')).decodeText()).toBe('Reviewer');
+    expect(dict.has(PDFName.of('AbyssKind'))).toBe(false);
+    const reverted = saveAndReopen(saved.bytes, [
+      { ...edit, abyssTextStyle: 'highlight', opacity: 0.4 },
+    ]);
+    expect(reverted.annotations[0]).toMatchObject({
+      id,
+      annotationType: 9,
+      contentsObj: { str: 'review' },
+    });
+  });
   it('edits in place and deletes only the selected object', () => {
     const [external, area, rectangle] = reopened.annotations;
     expect(area?.abyssKind).toBe('area');

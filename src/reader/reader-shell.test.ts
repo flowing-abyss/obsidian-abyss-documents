@@ -85,6 +85,104 @@ function openFromSidebar(
 }
 
 describe('ReaderShell', () => {
+  const press = (key: string, extra: KeyboardEventInit = {}) => {
+    const event = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      key,
+      ...extra,
+    });
+    document.activeElement?.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  it('zooms with bare equals and minus only when a zoomable document has reading focus', () => {
+    const send = vi.fn();
+    const shell = new ReaderShell(document.body.createDiv(), send);
+    shell.configureSurface({ ...shell.features, writable: false }, undefined);
+    const page = shell.documentHost;
+
+    page.focus();
+    expect(press('=')).toBe(true);
+    expect(press('-', { repeat: true })).toBe(true);
+    expect(send.mock.calls).toEqual([
+      [{ type: 'zoom-step', direction: 1 }],
+      [{ type: 'zoom-step', direction: -1 }],
+    ]);
+    send.mockClear();
+    for (const extra of [
+      { ctrlKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { shiftKey: true },
+      { isComposing: true },
+    ])
+      expect(press('=', extra)).toBe(false);
+    page.createEl('input').focus();
+    expect(press('=')).toBe(false);
+    page.createEl('div', { attr: { contenteditable: 'true', tabindex: '0' } }).focus();
+    expect(press('-')).toBe(false);
+    shell.toolbar.sidebarButton.focus();
+    expect(press('=')).toBe(false);
+    page.focus();
+    shell.root.setAttribute('aria-busy', 'true');
+    expect(press('-')).toBe(false);
+    shell.root.removeAttribute('aria-busy');
+    shell.configureSurface({ ...shell.features, zoom: false }, undefined);
+    expect(press('=')).toBe(false);
+    expect(send).not.toHaveBeenCalled();
+    shell.destroy();
+  });
+
+  it('numbers pinned tool slots in order only while reading the focused document', () => {
+    const send = vi.fn();
+    const shell = new ReaderShell(document.body.createDiv(), send);
+    const toolbar = shell.configureAnnotationToolbar([], null, false, [
+      'ink',
+      'underline',
+      'ellipse',
+      'arrow',
+    ]);
+    toolbar.setTool('arrow');
+    const page = shell.documentHost;
+
+    page.focus();
+    expect(press('1')).toBe(true);
+    expect(press('2')).toBe(true);
+    expect(press('3')).toBe(true);
+    expect(press('4')).toBe(true);
+    expect(press('5')).toBe(false);
+    expect(
+      toolbar.root.querySelector('[data-annotation-tool=arrow]')?.getAttribute('aria-keyshortcuts'),
+    ).toContain('4');
+    expect(send.mock.calls.map(([intent]) => (intent as { tool: string }).tool)).toEqual([
+      'select',
+      'ink',
+      'underline',
+      'arrow',
+    ]);
+    for (const extra of [
+      { ctrlKey: true },
+      { shiftKey: true },
+      { metaKey: true },
+      { altKey: true },
+      { repeat: true },
+      { isComposing: true },
+    ])
+      expect(press('2', extra)).toBe(false);
+    page.createEl('input').focus();
+    expect(press('2')).toBe(false);
+    shell.toolbar.sidebarButton.focus();
+    expect(press('2')).toBe(false);
+    shell.configureAnnotationToolbar([], null, false, ['strikeout']);
+    page.focus();
+    expect(press('3')).toBe(false);
+    expect(press('2')).toBe(true);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ tool: 'strikeout' }));
+    shell.openAnnotationEditor(annotationEditorRequest(annotation('one')));
+    page.focus();
+    expect(press('2')).toBe(false);
+    shell.destroy();
+  });
   it('keeps Customize tools reachable at 320px with no pinned tools and ignores stale choices', () => {
     const entries = captureMenuItems();
     const host = document.body.createDiv();
@@ -166,7 +264,7 @@ describe('ReaderShell', () => {
     toolbar.setTool('arrow');
     expect(toolbar.root.querySelector('[data-annotation-tool=arrow]')).toBe(button);
     expect(button.getAttribute('aria-pressed')).toBe('true');
-    expect(button.getAttribute('aria-label')).toBe('Arrow, Blue');
+    expect(button.getAttribute('aria-label')).toBe('Arrow, Blue (2)');
     expect(button.querySelectorAll('.abyss-reader-tool-color')).toHaveLength(1);
     toolbar.setTool('select');
     button.click();
@@ -215,7 +313,7 @@ describe('ReaderShell', () => {
     const button = toolbar.root.querySelector<HTMLButtonElement>(
       `[data-annotation-tool="${tool}"]`,
     );
-    expect(button?.getAttribute('aria-label')).toBe(`${label}, Blue`);
+    expect(button?.getAttribute('aria-label')).toBe(`${label}, Blue (2)`);
     button?.click();
     expect(send).toHaveBeenLastCalledWith({ type: 'set-annotation-tool', tool, color: '#123456' });
     toolbar.setTool(tool);
@@ -224,7 +322,7 @@ describe('ReaderShell', () => {
     entries.find((entry) => entry.title === 'Red')?.click();
     expect(send).toHaveBeenLastCalledWith({ type: 'set-annotation-color', tool, color: '#aa0000' });
     toolbar.setColor(tool, '#aa0000');
-    expect(button?.getAttribute('aria-label')).toBe(`${label}, Red`);
+    expect(button?.getAttribute('aria-label')).toBe(`${label}, Red (2)`);
     button?.click();
     expect(send).toHaveBeenLastCalledWith({ type: 'set-annotation-tool', tool: 'select' });
     shell.destroy();

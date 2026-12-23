@@ -225,6 +225,106 @@ describe('AnnotationProjection', () => {
     ).toEqual([{ color: '#2f80ed', comment: 'Revision one normalized' }]);
   });
 
+  it('retains the page position when a hidden layer reports an empty measurement', () => {
+    const projection = new AnnotationProjection();
+    const previous = verifiedAnnotation('existing');
+    projection.reconcile([previous], 1);
+    projection.upsert({
+      ...viewportAnnotation('existing'),
+      rects: [{ x: -80, y: 1553, width: 0, height: 0 }],
+      comment: 'Live comment',
+    });
+    expect(projection.annotations()[0]).toMatchObject({
+      anchor: previous.anchor,
+      comment: 'Live comment',
+    });
+    projection.upsert({
+      ...viewportAnnotation('existing'),
+      rects: [{ x: 5, y: 80, width: 55, height: 10 }],
+    });
+    expect(projection.annotations()[0]?.anchor).toMatchObject({
+      geometry: { rectangle: { y: 80 } },
+    });
+  });
+
+  it.each(['underline', 'strikeout'] as const)(
+    'keeps the mounted editor for a saved %s',
+    (type) => {
+      const projection = new AnnotationProjection();
+      projection.upsert(viewportAnnotation('live-editor', 'token'), 1);
+      projection.bindCommittedSelection('token', verifiedAnnotation('live-editor'), 1);
+      projection.applyEditorUpdate({ annotations: projection.annotations(), textStyle: type }, 2);
+      const verified = { ...verifiedAnnotation('saved-id'), type };
+      projection.reconcile([verified], 2);
+      projection.reconcile([verified], 2);
+      expect(projection.snapshot()).toMatchObject([
+        { nativeId: 'saved-id', runtimeId: 'live-editor', annotation: { type } },
+      ]);
+    },
+  );
+
+  it('keeps a newer style and the editor binding when the first save still contains a highlight', () => {
+    const projection = new AnnotationProjection();
+    projection.upsert(viewportAnnotation('live-editor', 'token'), 1);
+    projection.bindCommittedSelection('token', verifiedAnnotation('live-editor'), 1);
+    projection.applyEditorUpdate(
+      { annotations: projection.annotations(), textStyle: 'underline' },
+      2,
+    );
+    projection.reconcile([verifiedAnnotation('29R')], 1);
+    expect(projection.snapshot()).toMatchObject([
+      { nativeId: '29R', runtimeId: 'live-editor', annotation: { type: 'underline' } },
+    ]);
+    projection.reconcile([{ ...verifiedAnnotation('29R'), type: 'strikeout' }], 3);
+    expect(projection.annotations()[0]?.type).toBe('strikeout');
+  });
+
+  it('follows a newer live style after undo while protecting pending comments from passive snapshots', () => {
+    const projection = new AnnotationProjection();
+    const snapshot = { ...viewportAnnotation('29R'), runtimeId: 'live' };
+    projection.upsert(snapshot, 1);
+    projection.applyEditorUpdate(
+      { annotations: projection.annotations(), textStyle: 'underline', comment: 'newer' },
+      2,
+    );
+    const apply = (annotation: ViewportAnnotationSnapshot, revision: number): void => {
+      projection.applyViewportBatch([
+        { event: { type: 'annotation-snapshot', annotations: [annotation] }, revision },
+      ]);
+    };
+    apply(snapshot, 1);
+    apply(viewportAnnotation('29R'), 3);
+    expect(projection.annotations()[0]?.type).toBe('underline');
+    apply(snapshot, 4);
+    expect(projection.annotations()[0]).toMatchObject({ type: 'highlight', comment: 'newer' });
+    projection.reconcile([{ ...verifiedAnnotation('29R'), type: 'underline' }], 2);
+    expect(projection.annotations()[0]?.type).toBe('highlight');
+  });
+
+  it('drops the temporary editor after a new underline saves as a highlight', () => {
+    const projection = new AnnotationProjection();
+    const id = 'markup-name@0';
+    projection.upsert({ ...viewportAnnotation(id, 'token'), type: 'underline' }, 1);
+    projection.bindCommittedSelection('token', { ...verifiedAnnotation(id), type: 'underline' }, 1);
+    projection.applyEditorUpdate(
+      { annotations: projection.annotations(), textStyle: 'highlight' },
+      2,
+    );
+    projection.reconcile([verifiedAnnotation(id)], 2);
+    expect(projection.snapshot()[0]?.runtimeId).toBeUndefined();
+  });
+
+  it('does not reintroduce a deleted new editor under its first PDF reference', () => {
+    const projection = new AnnotationProjection();
+    projection.upsert(viewportAnnotation('live-editor', 'token'), 1);
+    projection.bindCommittedSelection('token', verifiedAnnotation('live-editor'), 1);
+    projection.deleteOptimistically('live-editor', undefined, 2);
+    projection.reconcile([verifiedAnnotation('29R')], 1);
+    expect(projection.snapshot()).toEqual([]);
+    projection.reconcile([], 2);
+    expect(projection.snapshot()).toEqual([]);
+  });
+
   it('replays a deletion tombstone over verification of an older revision', () => {
     const projection = new AnnotationProjection();
     projection.reconcile([verifiedAnnotation('deleted-id')], 1);
