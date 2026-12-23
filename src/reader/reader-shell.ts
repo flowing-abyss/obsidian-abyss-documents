@@ -559,6 +559,7 @@ export class ReaderShell implements AnnotationInteractionHost {
       return false;
     if (key === '=' || key === '-') {
       if (!this.features.zoom) return false;
+      this.focusReadingViewport();
       this.intentHandler({ type: 'zoom-step', direction: key === '=' ? 1 : -1 });
     } else if (!this.chooseToolShortcut(event)) return false;
     event.preventDefault();
@@ -611,18 +612,23 @@ export class ReaderShell implements AnnotationInteractionHost {
     );
   }
 
+  // Zooming or turning a page can detach the focused text layer before the next key.
+  private focusReadingViewport(): HTMLElement {
+    const viewport =
+      this.documentHost.querySelector<HTMLElement>('[data-document-viewport]') ?? this.documentHost;
+    const active = this.root.doc.activeElement;
+    if (active !== viewport && this.documentHost.contains(active))
+      viewport.focus({ preventScroll: true });
+    return viewport;
+  }
+
   private handleNavigationShortcut(event: KeyboardEvent): boolean {
     const { key } = event;
     const axis = this.navigationAxis(key);
     if (axis === null || !this.features.pages || !this.readingKey(event)) return false;
-    const viewport =
-      this.documentHost.querySelector<HTMLElement>('[data-document-viewport]') ?? this.documentHost;
     event.preventDefault();
     event.stopPropagation();
-    // Scrolling or turning a page can detach the focused text layer.
-    const active = this.root.doc.activeElement;
-    if (active !== viewport && this.documentHost.contains(active))
-      viewport.focus({ preventScroll: true });
+    const viewport = this.focusReadingViewport();
     if (axis === 'vertical') {
       // Native key repeat advances the same scroll container across page boundaries.
       viewport.scrollTop += key === 'ArrowDown' ? 40 : -40;

@@ -352,18 +352,19 @@ describe('reader compact toolbar', () => {
       browser.execute(
         () => document.querySelector('.pdfViewer .page')?.getBoundingClientRect().width ?? 0,
       );
-    const initial = await pageWidth();
-    expect(initial).toBeGreaterThan(0);
-    await browser.execute(() =>
-      document
-        .querySelector<HTMLElement>('[data-document-viewport]')
-        ?.focus({ preventScroll: true }),
-    );
-    await browser.keys('=');
-    await browser.waitUntil(async () => (await pageWidth()) > initial);
-    const enlarged = await pageWidth();
-    await browser.keys('-');
-    await browser.waitUntil(async () => (await pageWidth()) < enlarged);
+    await $('.pdfViewer [data-page-number="1"] .textLayer').click();
+    for (const key of ['-', '-', '=', '=']) {
+      const previous = await pageWidth();
+      expect(previous).toBeGreaterThan(0);
+      await browser.keys(key);
+      await browser.waitUntil(
+        async () => {
+          const width = await pageWidth();
+          return width > 0 && (key === '-' ? width < previous : width > previous);
+        },
+        { timeoutMsg: `Zoom key ${key} did not change page width from ${String(previous)}` },
+      );
+    }
     await browser.keys('2');
     const tool = $('[data-region="annotation-toolbar"]');
     await expect(tool).toHaveAttribute('data-annotation-mode', 'sticky-highlight');

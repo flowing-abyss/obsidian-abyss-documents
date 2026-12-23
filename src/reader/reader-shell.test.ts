@@ -133,6 +133,24 @@ describe('ReaderShell', () => {
     shell.destroy();
   });
 
+  it.each(['-', '='])('keeps %s working when zoom replaces the focused text layer', (key) => {
+    const host = document.body.createDiv();
+    const shell = new ReaderShell(host, () => {
+      layer.remove();
+    });
+    const viewport = shell.documentHost.createDiv({
+      attr: { 'data-document-viewport': '', tabindex: '0' },
+    });
+    const layer = viewport.createDiv({ attr: { tabindex: '0' } });
+    layer.focus();
+    expect(press(key)).toBe(true);
+    expect(press(key)).toBe(true);
+    expect(press(key, { repeat: true })).toBe(true);
+    expect(document.activeElement).toBe(viewport);
+    shell.destroy();
+    host.remove();
+  });
+
   it('numbers pinned tool slots in order only while reading the focused document', () => {
     const send = vi.fn();
     const shell = new ReaderShell(document.body.createDiv(), send);
