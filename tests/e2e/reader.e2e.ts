@@ -1866,17 +1866,20 @@ describe('PDF reader foundation', () => {
     await template.waitForExist({ reverse: true });
     await $('[data-control="sidebar"]').click();
     await $('[data-tab="annotations"]').click();
-    const card = $('.abyss-annotation-card[data-annotation-id="7R"]');
-    await card.waitForDisplayed();
-    const content = await browser.execute(() => {
+    // A provisional card can be visible before the PDF identity is verified.
+    const selector = activeReaderDescendant(
+      '.abyss-annotation-card[data-annotation-id="7R"][draggable="true"]',
+    );
+    await $(selector).waitForDisplayed({ timeout: 10_000 });
+    const content = await browser.execute((target) => {
+      const card = document.querySelector(target);
+      if (card === null) throw new Error('The saved annotation card disappeared before drag.');
       const drag = new DataTransfer();
-      document
-        .querySelector('.abyss-annotation-card[data-annotation-id="7R"]')
-        ?.dispatchEvent(
-          new DragEvent('dragstart', { dataTransfer: drag, bubbles: true, cancelable: true }),
-        );
+      card.dispatchEvent(
+        new DragEvent('dragstart', { dataTransfer: drag, bubbles: true, cancelable: true }),
+      );
       return drag.getData('text/plain');
-    });
+    }, selector);
     await chooseMoreOption('Annotation format…');
     await expect($('.abyss-format-template')).toHaveValue(custom);
     await $('.abyss-documents-settings [data-action="reset"]').click();
