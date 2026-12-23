@@ -3892,7 +3892,7 @@ describe('PdfDocumentViewport', () => {
       resize();
       resize();
 
-      expect(observe).toHaveBeenCalledWith(viewer.options.container);
+      expect(observe).toHaveBeenCalledWith(viewer.options.container, { box: 'border-box' });
       expect(requestFrame).toHaveBeenCalledOnce();
       expect(assignScale).not.toHaveBeenCalled();
       scheduledFrame?.(0);

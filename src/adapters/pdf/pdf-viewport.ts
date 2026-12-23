@@ -426,7 +426,9 @@ export class PdfDocumentViewport implements DocumentViewport {
     const Resize = (root.win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
     if (Resize !== undefined) {
       this.resizeObserver = new Resize(this.onResize);
-      this.resizeObserver.observe(root);
+      // Fitting a single page can toggle a scrollbar and resize the content box.
+      // Only a change to the reader's outer bounds should trigger another fit.
+      this.resizeObserver.observe(root, { box: 'border-box' });
     }
 
     linkService.setViewer(viewer);

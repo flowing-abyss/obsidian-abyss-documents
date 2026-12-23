@@ -65,10 +65,13 @@ async function waitForFirstPage(): Promise<void> {
         const viewport = view.controller?.viewport;
         const page = viewport?.viewer?.getPageView(0);
         const canvas = page?.div.querySelector<HTMLCanvasElement>('canvas:not(.detailView)');
+        const root = reader.view.containerEl.querySelector<HTMLElement>('[data-document-viewport]');
         return {
           recent: reader === leaf,
           initialized: viewport?.pagesInitialized,
           resize: viewport?.resizeFrame,
+          client: [root?.clientWidth, root?.clientHeight],
+          outer: [root?.offsetWidth, root?.offsetHeight],
           rendered: page?.renderingState,
           size: [canvas?.width, canvas?.height],
           connected: canvas?.isConnected,
