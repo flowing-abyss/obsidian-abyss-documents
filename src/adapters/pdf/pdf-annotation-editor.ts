@@ -2688,11 +2688,17 @@ export class PdfAnnotationEditor {
     }
   }
 
-  get hasUncommittedInteraction(): boolean {
+  get isDrawing(): boolean {
     return (
       this.dependencies.markup?.pending === true ||
       this.pendingInk !== null ||
-      this.pendingSelectionTransaction !== null ||
+      this.pendingSelectionTransaction !== null
+    );
+  }
+
+  get hasUncommittedInteraction(): boolean {
+    return (
+      this.isDrawing ||
       this.activeActivation !== null ||
       this.saving ||
       this.dependencies.annotationRoot.querySelector('[contenteditable=true]:focus-within') !== null

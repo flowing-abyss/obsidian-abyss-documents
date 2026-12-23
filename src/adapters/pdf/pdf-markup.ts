@@ -119,7 +119,8 @@ export class PdfMarkup {
   }
   private paint(view: MarkupView, mark: Mark): void {
     const svg = paintMark(view, mark);
-    if (mark.comment.trim().length > 0) this.indicators.set(svg, markCommentIndicator(view, mark));
+    if (mark.abyssKind !== 'text-note' && mark.comment.trim().length > 0)
+      this.indicators.set(svg, markCommentIndicator(view, mark));
     if (mark.key === this.selected) this.frame(mark, svg, view);
   }
   private frame(mark: Mark, svg: SVGSVGElement, view: MarkupView): void {
@@ -323,6 +324,8 @@ export class PdfMarkup {
     if (view?.div !== page) return;
     event.stopImmediatePropagation();
     event.preventDefault();
+    // Canceling the pointer event also suppresses the browser's normal focus transfer.
+    this.host.root.focus({ preventScroll: true });
     if (event.isTrusted && typeof page.setPointerCapture === 'function')
       page.setPointerCapture(event.pointerId);
     this.suppressClick = true;

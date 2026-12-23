@@ -407,6 +407,10 @@ export class AnnotationEditorPopover {
     return this.active !== null;
   }
 
+  get isFloatingAnnotation(): boolean {
+    return this.active?.target.kind === 'annotation' && !this.element.hasAttribute('data-docked');
+  }
+
   get hasPendingChanges(): boolean {
     return (
       this.commentDirty ||

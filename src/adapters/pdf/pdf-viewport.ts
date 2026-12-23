@@ -316,7 +316,7 @@ function sameViewportAnnotation(
 
 export class PdfDocumentViewport implements DocumentViewport {
   readonly annotationTargets: AnnotationTargets = {
-    isDrawing: () => this.annotationEditorInstance?.hasUncommittedInteraction === true,
+    isDrawing: () => this.annotationEditorInstance?.isDrawing === true,
     isInteractiveMark: (element, clientX, clientY) =>
       element.closest(
         '.annotationLayer section, .annotationEditorLayer .annotationEditor, .highlightEditor, .freeTextEditor, .inkEditor',

@@ -215,7 +215,14 @@ export class ReaderShell implements AnnotationInteractionHost {
     this.annotationToolbarValue = new AnnotationToolbar(
       this.toolbar.annotationHost,
       palette,
-      this.intentHandler,
+      (intent) => {
+        if (intent.type === 'set-annotation-tool') {
+          if (!this.closeAnnotationEditor()) return;
+          // A toolbar click leaves focus on the button, outside the document shortcuts.
+          this.readingViewport.focus({ preventScroll: true });
+        }
+        this.intentHandler(intent);
+      },
       {
         tools,
         readOnlyReason,
@@ -550,14 +557,15 @@ export class ReaderShell implements AnnotationInteractionHost {
 
   private handleDocumentShortcut(event: KeyboardEvent): boolean {
     const { key } = event;
+    const toolShortcut = /^[1-9]$/u.test(key);
     if (
-      !/^[1-9=-]$/u.test(key) ||
+      (!toolShortcut && !/^[=-]$/u.test(key)) ||
       this.root.hasAttribute('aria-busy') ||
-      !this.readingKey(event) ||
-      !this.documentFocused(event)
+      !this.readingKey(event, toolShortcut) ||
+      !this.documentFocused(event, toolShortcut)
     )
       return false;
-    if (key === '=' || key === '-') {
+    if (!toolShortcut) {
       if (!this.features.zoom) return false;
       this.focusReadingViewport();
       this.intentHandler({ type: 'zoom-step', direction: key === '=' ? 1 : -1 });
@@ -575,14 +583,22 @@ export class ReaderShell implements AnnotationInteractionHost {
     );
   }
 
-  private documentFocused(event: KeyboardEvent): boolean {
+  private documentFocused(event: KeyboardEvent, toolShortcut: boolean): boolean {
     const active = this.root.doc.activeElement;
     if (active === null || active !== event.target || !this.documentHost.contains(active))
       return false;
     return (
-      this.targets?.isSelectedEditor(active) !== true &&
+      this.allowsDocumentShortcut(active, toolShortcut) &&
       this.targets?.isDrawing?.() !== true &&
       this.root.doc.getSelection()?.isCollapsed !== false
+    );
+  }
+
+  private allowsDocumentShortcut(active: Element, toolShortcut: boolean): boolean {
+    // A selected PDF.js drawing can hold focus without accepting text input.
+    return (
+      this.targets?.isSelectedEditor(active) !== true ||
+      (toolShortcut && this.targets.isFocusSink(active))
     );
   }
 
@@ -612,10 +628,15 @@ export class ReaderShell implements AnnotationInteractionHost {
     );
   }
 
+  private get readingViewport(): HTMLElement {
+    return (
+      this.documentHost.querySelector<HTMLElement>('[data-document-viewport]') ?? this.documentHost
+    );
+  }
+
   // Zooming or turning a page can detach the focused text layer before the next key.
   private focusReadingViewport(): HTMLElement {
-    const viewport =
-      this.documentHost.querySelector<HTMLElement>('[data-document-viewport]') ?? this.documentHost;
+    const viewport = this.readingViewport;
     const active = this.root.doc.activeElement;
     if (active !== viewport && this.documentHost.contains(active))
       viewport.focus({ preventScroll: true });
@@ -645,7 +666,7 @@ export class ReaderShell implements AnnotationInteractionHost {
     return null;
   }
 
-  private readingKey(event: KeyboardEvent): boolean {
+  private readingKey(event: KeyboardEvent, toolShortcut = false): boolean {
     if (
       event.defaultPrevented ||
       isComposing(event) ||
@@ -656,9 +677,18 @@ export class ReaderShell implements AnnotationInteractionHost {
     )
       return false;
     return (
-      !this.annotationEditor.isOpen &&
+      this.editorAllowsShortcut(toolShortcut) &&
       !hasOpenReaderMenu(this.root) &&
       this.navigationTarget(event.target)
+    );
+  }
+
+  private editorAllowsShortcut(toolShortcut: boolean): boolean {
+    if (!this.annotationEditor.isOpen) return true;
+    return (
+      toolShortcut &&
+      (this.annotationToolbar?.tool ?? 'select') !== 'select' &&
+      this.annotationEditor.isFloatingAnnotation
     );
   }
 

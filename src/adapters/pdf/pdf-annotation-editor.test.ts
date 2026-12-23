@@ -7385,6 +7385,7 @@ describe('PdfAnnotationEditor save boundary', () => {
     });
     expect(current.viewer.annotationEditorMode).toBe(15);
     expect(current.editor.hasUncommittedInteraction).toBe(true);
+    expect(current.editor.isDrawing).toBe(false);
     const first = current.editor.setTool('highlight');
     const latest = current.editor.setTool('freetext');
     pending.resolve(new Uint8Array([37, 80, 68, 70]));

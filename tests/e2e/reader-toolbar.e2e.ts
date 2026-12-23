@@ -1394,14 +1394,46 @@ describe('reader compact toolbar', () => {
     await expect($(area)).not.toExist();
     await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
     await closeReaders();
-    await openPdf();
+    const workingPath = await browser.executeObsidian(async ({ app }) => {
+      const bytes = await app.vault.adapter.readBinary('Documents/text-12-pages.pdf');
+      const file = await app.vault.createBinary(
+        `Documents/e2e-sticky-${crypto.randomUUID()}.pdf`,
+        bytes,
+      );
+      return file.path;
+    });
+    await openPdf(workingPath);
     await expect($(note)).toBeDisplayed();
     await expect($(area)).not.toExist();
+    await $(note).click();
+    await expect($(note)).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('1');
+    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+    await $('[data-annotation-tool="ink"]').click();
+    await expect($('[data-annotation-tool="ink"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('2');
+    await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'true');
+    await browser.keys('1');
+    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+    await $(note).click();
+    await expect($(note)).toHaveAttribute('aria-pressed', 'true');
+    await $('.pdfViewer .page[data-page-number="1"]').click();
+    await $('[data-abyss-markup="text-note"]').waitForExist();
+    const editor = $('[data-annotation-editor-popover]:not([hidden])');
+    await expect(editor).toBeDisplayed();
+    await browser.keys('1');
+    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+    await expect(editor).not.toBeDisplayed();
     await chooseMenuOption('Customize tools…');
     await $('.modal [data-action="reset"]').click();
     await $(save).click();
     await expect($(area)).toBeDisplayed();
     await expect($(note)).not.toExist();
+    await closeReaders();
+    await browser.executeObsidian(async ({ app }, path) => {
+      const file = app.vault.getFileByPath(path);
+      if (file !== null) await app.fileManager.trashFile(file);
+    }, workingPath);
   });
 
   it('wraps the desktop tools before clipping the overflow menu in a narrow split', async () => {

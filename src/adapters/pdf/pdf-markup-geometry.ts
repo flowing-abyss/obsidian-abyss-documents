@@ -249,6 +249,24 @@ function outline(mark: Mark): string {
       return `M${l} ${b}H${r}V${t}H${l}Z`;
   }
 }
+function addNoteLines(svg: SVGSVGElement, mark: Mark, transform: string): void {
+  const [left, , , top] = mark.rect as [number, number, number, number];
+  const [red, green, blue] = mark.color as [number, number, number];
+  const brightness = 0.299 * red + 0.587 * green + 0.114 * blue;
+  const lines = svg.ownerDocument.createElementNS(svg.namespaceURI, 'path');
+  lines.setAttribute('d', `M${left + 4} ${top - 4}h10m-10 -3h10m-10 -3h6`);
+  lines.setAttribute('transform', transform);
+  lines.setAttribute('stroke', brightness > 160 ? '#282828' : '#fff');
+  lines.setAttribute('stroke-width', '1.4');
+  lines.setAttribute('stroke-linecap', 'round');
+  lines.setAttribute('fill', 'none');
+  lines.setAttribute('pointer-events', 'none');
+  svg.removeAttribute('aria-hidden');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', 'Sticky Note with comment');
+  svg.append(lines);
+}
+
 export function paintMark(view: MarkupView, mark: Mark, preview = false): SVGSVGElement {
   const { viewport, div } = view;
   const svg = div.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -258,7 +276,8 @@ export function paintMark(view: MarkupView, mark: Mark, preview = false): SVGSVG
   svg.setAttribute('aria-hidden', 'true');
   const path = div.ownerDocument.createElementNS(svg.namespaceURI, 'path');
   path.setAttribute('d', outline(mark));
-  path.setAttribute('transform', `matrix(${viewport.transform.join(' ')})`);
+  const transform = `matrix(${viewport.transform.join(' ')})`;
+  path.setAttribute('transform', transform);
   path.setAttribute('stroke', `rgb(${mark.color.join(',')})`);
   path.setAttribute('stroke-width', '1.4');
   path.setAttribute('stroke-linejoin', 'round');
@@ -280,6 +299,8 @@ export function paintMark(view: MarkupView, mark: Mark, preview = false): SVGSVG
     path.setAttribute('data-annotation-id', mark.key);
   }
   svg.append(path);
+  if (mark.abyssKind === 'text-note' && mark.comment.trim().length > 0)
+    addNoteLines(svg, mark, transform);
   div.append(svg);
   return svg;
 }

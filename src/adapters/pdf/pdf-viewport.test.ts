@@ -618,6 +618,19 @@ describe('PdfDocumentViewport', () => {
     }
   });
 
+  it('leaves native PDF sticky note icons free of duplicate comment badges', async () => {
+    const { host, runtime, viewport } = await annotationBarrierFixture([['note']]);
+    const page = host.querySelector<HTMLElement>('[data-page-number="1"]');
+    const note = host.querySelector<HTMLElement>('[data-annotation-id="note"]');
+    if (page === null || note === null) throw new Error('Missing note');
+    vi.spyOn(page, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 800));
+    note.className = 'textAnnotation';
+    note.dataset['comment'] = 'Native note';
+    dispatchAnnotationLayer(runtime, 1);
+    expect(page.querySelector('.abyss-pdf-comment-indicator')).toBeNull();
+    await viewport.destroy();
+  });
+
   it('keeps the second page marker while its annotation layer awaits repaint', async () => {
     const { host, runtime, viewport } = await annotationBarrierFixture([['first'], ['note']]);
     const page = host.querySelector<HTMLElement>('[data-page-number="2"]');

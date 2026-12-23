@@ -63,7 +63,7 @@ export class PdfCommentIndicators {
     hasComment: boolean | undefined,
   ): void {
     const { page, rect } = measured;
-    if (page === null) return;
+    if (page === null || node.classList.contains('textAnnotation')) return;
     const { view, box } = page;
     if (hasComment === undefined && this.pending.has(id)) return;
     const comment = node.dataset['comment'];

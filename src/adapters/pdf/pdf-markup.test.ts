@@ -5,6 +5,7 @@ import { PdfMarkup } from './pdf-markup.js';
 function setup(raw: unknown[] = []) {
   const root = document.createElement('div'),
     div = document.createElement('div');
+  root.tabIndex = 0;
   document.body.append(root);
   div.setPointerCapture = vi.fn();
   div.className = 'page';
@@ -181,6 +182,8 @@ describe('PDF markup tools', () => {
     ]);
     s.layer.render(0);
     expect(s.layer.activate(id, { kind: 'root-click', clientPosition: { x: 1, y: 3 } })).toBe(true);
+    expect(s.div.querySelectorAll('.abyss-pdf-markup path')).toHaveLength(2);
+    expect(s.div.querySelector('.abyss-pdf-comment-indicator')).toBeNull();
     expect(s.annotation()).toMatchObject({ comment: 'prior', identity: { id }, type: 'text-note' });
     expect(s.focus.mock.lastCall?.[0].focusComment).toBe(true);
     s.layer.remove(id);
@@ -189,6 +192,45 @@ describe('PDF markup tools', () => {
     expect(s.layer.has(id)).toBe(false);
     s.commands[0]?.undo();
     expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({ id: '7R', deleted: false });
+    s.layer.destroy();
+  });
+  it('keeps focus in the viewport when placing a sticky note from a focused toolbar', () => {
+    const s = setup();
+    const button = document.body.createEl('button');
+    button.focus();
+    s.layer.setTool('text-note');
+    s.pointer('pointerdown');
+    s.pointer('pointerup');
+    expect(document.activeElement).toBe(s.root);
+    button.remove();
+    s.layer.destroy();
+  });
+  it('draws lines inside the sticky note only when it has a comment, including after undo and remount', () => {
+    const s = setup();
+    s.layer.setTool('text-note');
+    s.pointer('pointerdown');
+    s.pointer('pointerup');
+    const id = s.div.querySelector('[data-abyss-markup]')?.getAttribute('data-annotation-id');
+    if (id == null) throw new Error('Missing sticky note');
+    const paths = () => s.div.querySelectorAll('.abyss-pdf-markup path');
+    expect(paths()).toHaveLength(1);
+    s.layer.update(id, { comment: 'Read this', color: '#62b433' });
+    expect(s.div.querySelector('.abyss-pdf-comment-indicator')).toBeNull();
+    expect(paths()).toHaveLength(2);
+    expect(paths()[1]?.getAttribute('stroke')).toBe('#fff');
+    s.layer.update(id, { color: '#ffd400' });
+    expect(paths()[1]?.getAttribute('stroke')).toBe('#282828');
+    expect(paths()[1]?.getAttribute('transform')).toBe(paths()[0]?.getAttribute('transform'));
+    expect(paths()[1]?.getAttribute('pointer-events')).toBe('none');
+    s.layer.update(id, { comment: '  ' });
+    expect(paths()).toHaveLength(1);
+    s.commands[s.commands.length - 1]?.undo();
+    expect(paths()).toHaveLength(2);
+    s.div.replaceChildren();
+    s.layer.render(0);
+    expect(paths()).toHaveLength(2);
+    expect(s.div.querySelectorAll('[data-abyss-markup]')).toHaveLength(1);
+    expect(s.div.querySelector('.abyss-pdf-comment-indicator')).toBeNull();
     s.layer.destroy();
   });
   it('shows one comment icon on a shape through undo and remount and removes it when cleared', () => {

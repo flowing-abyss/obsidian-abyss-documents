@@ -151,6 +151,91 @@ describe('ReaderShell', () => {
     host.remove();
   });
 
+  it('returns reading focus after activating any pinned tool and accepts consecutive shortcuts', () => {
+    const send = vi.fn();
+    const shell = new ReaderShell(document.body.createDiv(), send);
+    const tools = [
+      'highlight',
+      'ink',
+      'freetext',
+      'area',
+      'underline',
+      'text-note',
+      'strikeout',
+      'arrow',
+    ] as const;
+    const toolbar = shell.configureAnnotationToolbar([], null, false, tools);
+    const viewport = shell.documentHost.createDiv({
+      attr: { 'data-document-viewport': '', tabindex: '0' },
+    });
+    for (const tool of [...tools, 'select']) {
+      const button = toolbar.root.querySelector<HTMLButtonElement>(
+        `[data-annotation-tool="${tool}"]`,
+      );
+      if (button === null) throw new Error(`Missing ${tool} button`);
+      button.focus();
+      expect(press('1')).toBe(false);
+      button.click();
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ tool }));
+      expect(document.activeElement).toBe(viewport);
+      expect(press('1')).toBe(true);
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ tool: 'select' }));
+      expect(press('3')).toBe(true);
+      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ tool: 'ink' }));
+    }
+    shell.destroy();
+  });
+
+  it('can leave an armed tool after placing a note without stealing comment or drawing keystrokes', () => {
+    const send = vi.fn();
+    const shell = new ReaderShell(document.body.createDiv(), send);
+    const toolbar = shell.configureAnnotationToolbar([], null, false, ['ink', 'text-note']);
+    toolbar.setTool('text-note');
+    const page = shell.documentHost.createDiv({
+      attr: { 'data-document-viewport': '', tabindex: '0' },
+    });
+    let drawing = true;
+    shell.configureSurface(shell.features, {
+      isDrawing: () => drawing,
+      isSelectedEditor: () => false,
+      isFocusSink: () => false,
+      isInactiveLayer: () => false,
+    });
+    page.focus();
+    expect(press('1')).toBe(false);
+    drawing = false;
+    const request = annotationEditorRequest({ ...annotation('note'), type: 'text-note' });
+    shell.openAnnotationEditor(request);
+    shell.root.querySelector('textarea')?.focus();
+    expect(press('1')).toBe(false);
+    page.focus();
+    expect(press('9')).toBe(false);
+    expect(press('-')).toBe(false);
+    expect(shell.annotationEditorOpen).toBe(true);
+    expect(press('1')).toBe(true);
+    expect(shell.annotationEditorOpen).toBe(false);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ tool: 'select' }));
+    shell.destroy();
+  });
+
+  it('switches away from a selected native drawing when its non-editable layer holds focus', () => {
+    const send = vi.fn();
+    const shell = new ReaderShell(document.body.createDiv(), send);
+    shell.configureAnnotationToolbar([], null, false, ['ink', 'area']).setTool('ink');
+    const editor = shell.documentHost.createDiv({ attr: { tabindex: '0' } });
+    shell.configureSurface(shell.features, {
+      isSelectedEditor: (node) => editor.contains(node),
+      isFocusSink: (node) => node === editor,
+      isInactiveLayer: () => false,
+    });
+    editor.focus();
+    expect(press('-')).toBe(false);
+    expect(press('3')).toBe(true);
+    expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ tool: 'area' }));
+    expect(document.activeElement).toBe(shell.documentHost);
+    shell.destroy();
+  });
+
   it('numbers pinned tool slots in order only while reading the focused document', () => {
     const send = vi.fn();
     const shell = new ReaderShell(document.body.createDiv(), send);
