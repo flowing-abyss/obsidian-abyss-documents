@@ -28,6 +28,12 @@ export const DEFAULT_READER_LAYOUT: ReaderLayout = {
 export type ReadingProfileId =
   'default' | 'follow-obsidian' | 'light' | 'sepia' | 'dark' | 'custom';
 
+export interface ReadingPreferences {
+  readonly profile: ReadingProfileId;
+  readonly invertImages: boolean | 'auto';
+  readonly layout: ReaderLayout;
+}
+
 export interface ResolvedReadingProfile {
   readonly pageColors: { readonly background: string; readonly foreground: string } | null;
   readonly brightness: number;

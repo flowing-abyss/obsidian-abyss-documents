@@ -1,4 +1,5 @@
 import { FileView, Notice, Scope, type TFile, type WorkspaceLeaf } from 'obsidian';
+import type { ReadingPreferences } from '../document-core/reading.js';
 import { createTextButton } from '../ui/text-button.js';
 import { parseAnnotationHref, type AnnotationHrefReference } from './annotation-transfer.js';
 import { ownerWindow } from './owner-dom.js';
@@ -30,7 +31,7 @@ export interface ReaderViewController {
   supportsTab?(tab: 'outline' | 'search'): boolean;
   showOutline(): void;
   searchDocument(): void;
-  refreshReadingSettings(): void;
+  refreshReadingSettings(field?: keyof ReadingPreferences): void;
   resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean>;
   checkpointReadingPosition?(): void;
   canSaveDocument?(): boolean;
@@ -222,8 +223,8 @@ export class AbyssDocumentView extends FileView {
     this.controller.setAnnotationLoadTestFault(fault);
   }
 
-  refreshReadingSettings(): void {
-    this.controller.refreshReadingSettings();
+  refreshReadingSettings(field?: keyof ReadingPreferences): void {
+    this.controller.refreshReadingSettings(field);
   }
 
   private async saveAtBoundary(): Promise<void> {

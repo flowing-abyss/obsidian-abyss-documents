@@ -775,9 +775,11 @@ describe('ReaderToolbar', () => {
     ).toContain('#f4ecd8');
     custom?.click();
     entries.find((item) => item.title === 'Annotation colors…')?.click();
+    entries.find((item) => item.title === 'Annotation format…')?.click();
     expect(intents).toEqual([
       { type: 'edit-preferences', section: 'custom' },
       { type: 'edit-preferences', section: 'palette' },
+      { type: 'edit-preferences', section: 'annotationFormat' },
     ]);
     toolbar.destroy();
   });

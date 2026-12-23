@@ -256,6 +256,9 @@ export class AnnotationToolbar {
     this.currentTool = tool;
     this.reflectShape(tool);
     this.root.dataset['annotationMode'] = tool === 'highlight' ? 'sticky-highlight' : tool;
+    this.root
+      .closest('[data-abyss-document]')
+      ?.toggleAttribute('data-select-tool', tool === 'select');
     for (const button of this.toolButtons()) {
       const key = button.dataset['annotationTool'];
       button.setAttribute('aria-pressed', String(key === tool));

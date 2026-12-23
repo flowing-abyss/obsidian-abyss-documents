@@ -69,6 +69,10 @@ export interface AnnotationProjectionRow {
   readonly writable: boolean;
 }
 
+export function isProvisionalRow(row: AnnotationProjectionRow): boolean {
+  return row.nativeId === row.runtimeId || row.nativeId === row.provisionalId;
+}
+
 interface CandidateQueue {
   readonly rows: AnnotationProjectionRow[];
 }
@@ -1468,7 +1472,7 @@ function projectionRowForRemovalIdentity(
   );
 }
 
-function projectionRowForIdentity(
+export function projectionRowForIdentity(
   rows: readonly AnnotationProjectionRow[],
   identity: string,
 ): AnnotationProjectionRow | undefined {
@@ -1826,7 +1830,8 @@ function operationIds(operation: AnnotationProjectionOperation): Set<string> {
 
 function annotationFromViewport(snapshot: ViewportAnnotationSnapshot): DocumentAnnotation {
   const annotation: DocumentAnnotation = {
-    identity: { kind: 'stable', id: snapshot.nativeId as AnnotationId },
+    // A viewport ID alone does not establish a saved PDF object reference.
+    identity: { kind: 'stable', id: snapshot.nativeId as AnnotationId, linkId: null },
     type: snapshot.type,
     anchor: {
       kind: 'fixed-page',

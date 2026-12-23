@@ -1942,10 +1942,16 @@ describe('AnnotationsPanel', () => {
     expect([...choices.keys()]).toEqual([
       'Go to annotation',
       'Add comment',
+      'Copy annotation',
+      'Insert annotation into note',
       'Copy quote',
       'Copy link',
       'Delete annotation',
     ]);
+    choices.get('Copy annotation')?.();
+    expect(onCopy).toHaveBeenCalledWith(item, 'annotation');
+    choices.get('Insert annotation into note')?.();
+    expect(onCopy).toHaveBeenCalledWith(item, 'insert');
     choices.get('Copy quote')?.();
     expect(onCopy).toHaveBeenCalledWith(item, 'quote');
     choices.get('Add comment')?.();

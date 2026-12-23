@@ -413,7 +413,10 @@
 }
 
 .abyss-documents
-  .abyss-annotation-editor-delete:not([data-action='copy-image']):is(:hover, :focus-visible) {
+  .abyss-annotation-editor-delete:is(
+    [data-action='delete-annotation'],
+    [data-action='dismiss-selection']
+  ):is(:hover, :focus-visible) {
   color: var(--text-error);
 }
 
@@ -1722,6 +1725,7 @@
   cursor: pointer;
 }
 
+.abyss-documents[data-abyss-document][data-select-tool] [data-abyss-markup='area'],
 .abyss-documents [data-abyss-markup='text-note'],
 .abyss-documents [data-abyss-markup='highlight'] {
   pointer-events: painted;

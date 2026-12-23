@@ -1565,6 +1565,34 @@ describe('PdfDocumentViewport', () => {
     expect(viewer.annotationEditorRequests).toEqual([]);
   });
 
+  it('drags a saved annotation on first press and releases the temporary drag target', async () => {
+    const { viewport, host } = await mountedViewport(3);
+    const start = vi.fn(() => true);
+    const prepare = vi.fn(() => start);
+    viewport.setAnnotationDrag(prepare);
+    const root = host.querySelector<HTMLElement>('.pdfViewerContainer');
+    if (root === null) throw new Error('Expected PDF root.');
+    const mark = root
+      .createDiv({ cls: 'annotationLayer' })
+      .createDiv({ cls: 'highlightAnnotation' });
+    mark.dataset['annotationId'] = '7R';
+    const press = { button: 0, pointerType: 'mouse', isPrimary: true, bubbles: true };
+    mark.dispatchEvent(new PointerEvent('pointerdown', { ...press, shiftKey: true }));
+    expect(prepare).not.toHaveBeenCalled();
+    mark.dispatchEvent(new PointerEvent('pointerdown', press));
+    expect(prepare).toHaveBeenCalledWith({ id: '7R', pageIndex: null });
+    expect(mark.draggable).toBe(true);
+    const dataTransfer = { setData: vi.fn() };
+    mark.dispatchEvent(Object.assign(new Event('dragstart', { bubbles: true }), { dataTransfer }));
+    expect(start).toHaveBeenCalledWith(dataTransfer);
+    window.dispatchEvent(new Event('dragend'));
+    expect(mark.hasAttribute('draggable')).toBe(false);
+    mark.dispatchEvent(new PointerEvent('pointerdown', press));
+    window.dispatchEvent(new PointerEvent('pointerup', press));
+    expect(mark.hasAttribute('draggable')).toBe(false);
+    await viewport.destroy();
+  });
+
   it('routes root left-click through cheap selection and context-click through contextual activation', async () => {
     const fixture = await mountedViewport(3);
     const interaction = fixture.viewport.annotationInteraction;
@@ -4135,6 +4163,35 @@ describe('PdfDocumentViewport', () => {
     expect(viewer.currentScale).toBeCloseTo(0.1, 5);
   });
 
+  it.each([
+    { pageIndex: 1 },
+    { pageIndex: 1, coordinateSpace: 'page-points-top-left' as const, x: 30, y: 100 },
+  ])(
+    'keeps the link destination when the sidebar changes the fit scale before the next scroll frame (%o)',
+    async (location) => {
+      const { viewport, eventBus, viewer, documentProxy } = await readingViewport();
+      vi.spyOn(documentProxy, 'getPage').mockResolvedValue({ view: [0, 0, 600, 800] } as Awaited<
+        ReturnType<PDFDocumentProxy['getPage']>
+      >);
+      eventBus.dispatch('pagesinit', {});
+      // PDF.js refits around the location from its last viewer update.
+      let lastPage = viewer.currentPageNumber;
+      viewer.update.mockImplementation(() => {
+        lastPage = viewer.currentPageNumber;
+      });
+      Object.defineProperty(viewer, 'currentScaleValue', {
+        configurable: true,
+        get: () => 'page-width',
+        set: () => {
+          viewer.currentPageNumber = lastPage;
+        },
+      });
+      await viewport.goTo(location);
+      viewport.setScale('page-width');
+      expect(viewer.currentPageNumber).toBe(2);
+    },
+  );
+
   it('waits for a hidden peer tab to become measurable before fitting and restoring', async () => {
     let resize!: (width: number) => void;
     class Resize {
@@ -4446,7 +4503,8 @@ describe('PdfDocumentViewport', () => {
       expect(viewport.imagesInverted).toBe(true);
       viewport.imagesInverted = false;
       expect(viewer.pageViews[0]?.pageColors).toEqual({ ...colors, invertImages: true });
-      viewport.imagesInverted = true;
+      viewport.resetImageInversion();
+      expect(viewport.imagesInverted).toBe(true);
       expect(viewer.pageViews[0]?.pageColors).toEqual(colors);
     } finally {
       vi.unstubAllGlobals();

@@ -928,6 +928,7 @@ describe('reader compact toolbar', () => {
       'Custom…',
       'Invert images',
       'Annotation colors…',
+      'Annotation format…',
       'Export annotations…',
     ]);
     const layoutGeometry = await browser.execute(() => {

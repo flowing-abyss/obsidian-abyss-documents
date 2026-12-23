@@ -1,3 +1,4 @@
+import { EditorView } from '@codemirror/view';
 import {
   FileView,
   MarkdownView,
@@ -13,6 +14,7 @@ import { PdfWriteBoundary } from './adapters/pdf/pdf-write-boundary.js';
 import { AnnotationCache } from './annotation-cache.js';
 import { AnnotationExportFlow } from './annotation-export.js';
 import { DocumentAdapterRegistry } from './document-core/document-adapter.js';
+import type { ReadingPreferences } from './document-core/reading.js';
 import { DocumentSaveCoordinator } from './document-core/save-coordinator.js';
 import { DEFAULT_DATA, PluginDataStore, type PluginData } from './plugin-data.js';
 import {
@@ -20,7 +22,11 @@ import {
   endPluginActivation,
   markReaderPerformance,
 } from './reader-performance.js';
-import { AnnotationTransferService, parseAnnotationHref } from './reader/annotation-transfer.js';
+import {
+  AnnotationTransferService,
+  parseAnnotationHref,
+  SavedAttachmentError,
+} from './reader/annotation-transfer.js';
 import {
   AbyssDocumentView,
   ANNOTATION_LINK_RESOLVED_EVENT,
@@ -36,7 +42,7 @@ import { DEFAULT_CUSTOM_PROFILE } from './reader/reading-profiles.js';
 import { SaveConflictModal } from './reader/save-conflict-modal.js';
 import { SaveFailureNoticeBoundary } from './reader/save-failure-boundary.js';
 import { SaveRecoveryModal } from './reader/save-recovery-modal.js';
-import { DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE, type WritableAnnotationTool } from './settings.js';
+import type { WritableAnnotationTool } from './settings.js';
 
 export const PLUGIN_ID = 'abyss-documents';
 
@@ -119,7 +125,7 @@ class CorePdfLeafHandoff {
       path: file.path,
       subpath: target.subpath,
       capturedAt: Date.now(),
-      sourceLeaf,
+      sourceLeaf: expectedLinkLeaf(event, sourceLeaf),
       targetLeaf: null,
     };
     this.pendingAnnotationLink = pending;
@@ -233,21 +239,63 @@ function annotationLinkAcknowledgement(
   return { path: detail.path, subpath: detail.subpath, target: event.target };
 }
 
+function expectedLinkLeaf(event: MouseEvent, source: WorkspaceLeaf | null): WorkspaceLeaf | null {
+  return event.metaKey || event.ctrlKey || source?.getViewState().pinned === true ? null : source;
+}
+
+// In Live Preview the DOM may hold only the alias. Read the clicked link from
+// the current editor buffer, including changes that haven't reached the cache.
+function editorLinkHref(link: HTMLElement): string | undefined {
+  const view = EditorView.findFromDOM(link);
+  if (view?.contentDOM.contains(link) !== true) return undefined;
+  const position = view.posAtDOM(link);
+  const line = view.state.doc.lineAt(position);
+  const offset = position - line.from;
+  const text = line.text;
+  if (link.classList.contains('cm-hmd-internal-link')) {
+    const start = text.lastIndexOf('[[', offset);
+    const end = text.indexOf(']]', start + 2);
+    if (start < 0 || end < offset) return undefined;
+    return text.slice(start + 2, end).split('|', 1)[0];
+  }
+  return markdownLinkHref(text, offset);
+}
+
+function markdownLinkHref(text: string, offset: number): string | undefined {
+  const start = text.indexOf('](', offset);
+  if (start < 0) return undefined;
+  // Obsidian leaves balanced parentheses in PDF names such as "Book (2023).pdf".
+  let depth = 1;
+  let end = start + 2;
+  for (; end < text.length; end++) {
+    if (text[end] === '(') depth++;
+    if (text[end] === ')') depth--;
+    if (depth === 0) break;
+  }
+  if (depth !== 0) return undefined;
+  try {
+    return decodeURIComponent(text.slice(start + 2, end));
+  } catch {
+    return undefined;
+  }
+}
+
 function canonicalAnnotationLink(
   event: MouseEvent,
-): { link: HTMLAnchorElement; linkpath: string; subpath: string } | null {
+): { link: HTMLElement; linkpath: string; subpath: string } | null {
   if (event.button !== 0) return null;
-  const target = event.target as { closest?: (selector: string) => Element | null } | null;
-  const link = target?.closest?.('a.internal-link[data-href]');
-  if (link?.tagName !== 'A') return null;
-  const anchor = link as HTMLAnchorElement;
-  const href = anchor.dataset['href'];
+  const target = event.target as { closest?: Element['closest'] } | null;
+  const link = target?.closest?.<HTMLElement>(
+    'a.internal-link[data-href], .cm-hmd-internal-link, .cm-link',
+  );
+  if (link == null) return null;
+  const href = link.dataset['href'] ?? editorLinkHref(link);
   if (href === undefined) return null;
-  const hashOffset = href.indexOf('#annotation=');
+  const hashOffset = href.indexOf('#');
   if (hashOffset <= 0) return null;
   const subpath = href.slice(hashOffset);
   if (parseAnnotationHref(subpath) === null) return null;
-  return { link: anchor, linkpath: href.slice(0, hashOffset), subpath };
+  return { link, linkpath: href.slice(0, hashOffset), subpath };
 }
 
 function setLeafEphemeralState(leaf: WorkspaceLeaf, state: unknown): void {
@@ -341,7 +389,8 @@ export default class AbyssDocumentsPlugin extends Plugin {
       app: this.app,
       vault: this.app.vault,
       fileManager: this.app.fileManager,
-      template: () => DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
+      template: () => this.data.annotationFormat,
+      palette: () => this.data.palette,
     });
     const profileState = this.createReaderState(store);
     const editPreferences = this.preferenceEditor(store);
@@ -418,17 +467,29 @@ export default class AbyssDocumentsPlugin extends Plugin {
   }
 
   private createAnnotationIntegration(): AnnotationTransferService {
-    return new AnnotationTransferService({
+    const transfer = new AnnotationTransferService({
       fileManager: this.app.fileManager,
       workspace: this.app.workspace,
       clipboard: { writeText: async (value) => navigator.clipboard.writeText(value) },
-      template: () => DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
+      template: () => this.data.annotationFormat,
+      palette: () => this.data.palette,
       onFailure: (failure) => {
         const verb = failure.action === 'copy' ? 'copy' : 'insert';
-        new Notice(`Could not ${verb} annotation ${failure.annotation} from ${failure.file}.`);
+        const details =
+          failure.cause instanceof SavedAttachmentError ||
+          (failure.annotation === '' && failure.cause instanceof Error)
+            ? ` ${failure.cause.message}`
+            : '';
+        const id = failure.annotation === '' ? '' : ` ${failure.annotation}`;
+        new Notice(`Could not ${verb} annotation${id} from ${failure.file}.${details}`);
         console.error('[abyss-documents] Failed to transfer PDF annotation', failure);
       },
     });
+    this.registerEvent(this.app.workspace.on('editor-drop', transfer.drop));
+    this.register(() => {
+      transfer.clearDrop();
+    });
+    return transfer;
   }
 
   private registerAnnotationCacheInvalidation(cache: AnnotationCache): void {
@@ -474,7 +535,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
     let current: ReaderPreferencesModal | null = null;
     this.register(() => current?.close());
     return async (
-      section: 'palette' | 'custom' | 'tools',
+      section: 'palette' | 'custom' | 'tools' | 'annotationFormat',
       available: readonly WritableAnnotationTool[],
     ): Promise<boolean> => {
       current?.close();
@@ -501,6 +562,25 @@ export default class AbyssDocumentsPlugin extends Plugin {
 
   private createReaderState(store: PluginDataStore): ReaderProfileState {
     let ready: Promise<void> | undefined;
+    const pending = new Map<keyof ReadingPreferences, Promise<void>>();
+    const save = async <K extends keyof ReadingPreferences>(
+      key: K,
+      value: ReadingPreferences[K],
+    ): Promise<void> => {
+      const write = store.update((data) => ({ ...data, [key]: value }));
+      pending.set(key, write);
+      try {
+        await write;
+      } finally {
+        // Publish only the latest committed choice, including after a failed write.
+        if (pending.get(key) === write) {
+          pending.delete(key);
+          for (const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_VIEW_TYPE)) {
+            if (leaf.view instanceof AbyssDocumentView) leaf.view.refreshReadingSettings(key);
+          }
+        }
+      }
+    };
     return {
       ensureLoaded: () => {
         // Share the first read between tabs. A failed read must remain retryable.
@@ -519,36 +599,18 @@ export default class AbyssDocumentsPlugin extends Plugin {
       get annotations() {
         return { palette: store.snapshot.palette, tools: store.snapshot.tools };
       },
-      get profileByFingerprint() {
-        return store.snapshot.profileByFingerprint;
+      get profile() {
+        return store.snapshot.profile;
       },
-      get imageInversionByFingerprint() {
-        return store.snapshot.imageInversionByFingerprint;
+      get layout() {
+        return store.snapshot.layout;
       },
-      updateImageInversionForFingerprint: async (fingerprint, enabled) => {
-        await store.update((data) => ({
-          ...data,
-          imageInversionByFingerprint: {
-            ...data.imageInversionByFingerprint,
-            [fingerprint]: enabled,
-          },
-        }));
+      get invertImages() {
+        return store.snapshot.invertImages;
       },
-      get layoutByFingerprint() {
-        return store.snapshot.layoutByFingerprint;
-      },
-      updateLayoutForFingerprint: async (fingerprint, layout) => {
-        await store.update((data) => ({
-          ...data,
-          layoutByFingerprint: { ...data.layoutByFingerprint, [fingerprint]: layout },
-        }));
-      },
-      updateProfileForFingerprint: async (fingerprint, profile) => {
-        await store.update((data) => ({
-          ...data,
-          profileByFingerprint: { ...data.profileByFingerprint, [fingerprint]: profile },
-        }));
-      },
+      updateProfile: (profile) => save('profile', profile),
+      updateLayout: (layout) => save('layout', layout),
+      updateImageInversion: (enabled) => save('invertImages', enabled),
     };
   }
 

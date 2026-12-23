@@ -17,6 +17,7 @@ import {
 } from '../document-core/annotations.js';
 import type { DocumentAdapterRegistry } from '../document-core/document-adapter.js';
 import type {
+  AnnotationDragTarget,
   DocumentLocation,
   DocumentSession,
   DocumentViewport,
@@ -32,6 +33,7 @@ import {
   isReadingProfileId,
   type ReaderLayout,
   type ReaderScale,
+  type ReadingPreferences,
   type ReadingProfileId,
 } from '../document-core/reading.js';
 import {
@@ -72,6 +74,8 @@ import {
 } from './annotation-interaction-controller.js';
 import {
   AnnotationProjection,
+  isProvisionalRow,
+  projectionRowForIdentity,
   withoutViewportObservationIdentities,
   type AnnotationProjectionRow,
   type AnnotationProjectionViewportEvent,
@@ -80,9 +84,11 @@ import {
 import type { AnnotationToolbarIntent } from './annotation-toolbar.js';
 import {
   applyAnnotationTransfer,
+  isTransferableAnnotation,
   resolveAnnotationHref,
   type AnnotationHrefReference,
   type AnnotationTransferService,
+  type AreaRenderer,
 } from './annotation-transfer.js';
 import { annotationLocation, type AnnotationPanelActivation } from './annotations-panel.js';
 import {
@@ -108,19 +114,16 @@ export type ShellFactory = (
   options: { readonly sourcePath: string },
 ) => ReaderShell;
 
-export interface ReaderProfileState {
+export interface ReaderProfileState extends ReadingPreferences {
   ensureLoaded?(): Promise<void>;
   readonly annotations?: {
     readonly tools?: readonly WritableAnnotationTool[];
     readonly palette: readonly AnnotationPaletteEntry[];
   };
   readonly reading: { readonly custom: typeof DEFAULT_CUSTOM_PROFILE };
-  readonly profileByFingerprint: Readonly<Record<string, ReadingProfileId>>;
-  readonly imageInversionByFingerprint?: Readonly<Record<string, boolean>>;
-  updateImageInversionForFingerprint?(fingerprint: string, enabled: boolean): Promise<void>;
-  readonly layoutByFingerprint: Readonly<Record<string, ReaderLayout>>;
-  updateLayoutForFingerprint(fingerprint: string, layout: ReaderLayout): void | Promise<void>;
-  updateProfileForFingerprint(fingerprint: string, profile: ReadingProfileId): void | Promise<void>;
+  updateImageInversion?(enabled: boolean): Promise<void>;
+  updateLayout(layout: ReaderLayout): void | Promise<void>;
+  updateProfile(profile: ReadingProfileId): void | Promise<void>;
 }
 
 export interface AnnotationSaveLifecycleSnapshot {
@@ -174,15 +177,16 @@ function emptyAnnotationLoadTestSnapshot(): MutableAnnotationLoadTestSnapshot {
 
 const DEFAULT_PROFILE_STATE: ReaderProfileState = {
   reading: { custom: DEFAULT_CUSTOM_PROFILE },
-  profileByFingerprint: {},
-  layoutByFingerprint: {},
-  updateLayoutForFingerprint: () => undefined,
-  updateProfileForFingerprint: () => undefined,
+  profile: 'default',
+  layout: DEFAULT_READER_LAYOUT,
+  invertImages: 'auto',
+  updateLayout: () => undefined,
+  updateProfile: () => undefined,
 };
 
 interface ReaderControllerServices {
   readonly editPreferences?: (
-    section: 'tools' | 'palette' | 'custom',
+    section: 'tools' | 'palette' | 'custom' | 'annotationFormat',
     available: readonly WritableAnnotationTool[],
   ) => Promise<boolean>;
   readonly annotationCache?: AnnotationCache;
@@ -199,11 +203,19 @@ interface ReaderControllerServices {
   readonly saveFailureBoundary?: SaveFailureNoticeBoundary;
   readonly annotationTransfer?: Pick<
     AnnotationTransferService,
-    'build' | 'copyAnnotationQuote' | 'copyAnnotationLink' | 'insertAnnotationIntoActiveMarkdown'
+    | 'build'
+    | 'copyAnnotation'
+    | 'copyAnnotationQuote'
+    | 'copyAnnotationLink'
+    | 'insertAnnotationIntoActiveMarkdown'
   > &
-    Partial<Pick<AnnotationTransferService, 'transferAreaImage'>>;
+    Partial<Pick<AnnotationTransferService, 'transferAreaImage' | 'deferDrop'>>;
   readonly annotationExporter?: {
-    run(source: TFile, records: readonly AnnotationExportRecord[]): Promise<TFile | null>;
+    run(
+      source: TFile,
+      records: readonly AnnotationExportRecord[],
+      renderArea?: AreaRenderer,
+    ): Promise<TFile | null>;
   };
 }
 
@@ -388,6 +400,7 @@ export class ReaderController {
   private annotationLiveRevision = 0;
   private annotationsLoadedFor: DocumentSession | null = null;
   private annotationsLoadingFor: DocumentSession | null = null;
+  private annotationListing: Promise<void> | null = null;
   private currentAnnotations: readonly DocumentAnnotation[] = [];
   private verifiedAnnotationAbort: AbortController | null = null;
   private verifiedAnnotationFailureCause: unknown = null;
@@ -519,12 +532,45 @@ export class ReaderController {
     this.openSidebar('search');
   }
 
-  refreshReadingSettings(): void {
+  private syncReadingPreference(
+    field: keyof ReadingPreferences,
+    viewport: DocumentViewport,
+    shell: ReaderShell,
+  ): void {
+    if (field === 'layout' && shell.features.layout) {
+      const layout = this.profileState.layout;
+      if (
+        layout.pages !== this.currentLayout.pages ||
+        layout.scrolling !== this.currentLayout.scrolling
+      )
+        this.setLayout(layout, false);
+    }
+    if (!shell.features.appearance) return;
+    if (field === 'profile' && this.profileState.profile !== this.currentProfile)
+      this.setProfile(this.profileState.profile, false);
+    if (field === 'invertImages') {
+      this.applyImageInversion(viewport);
+      shell.toolbar.imagesInverted = viewport.imagesInverted;
+    }
+  }
+
+  private applyImageInversion(viewport: DocumentViewport): void {
+    const saved = this.profileState.invertImages;
+    if (viewport.imagesInverted === undefined) return;
+    if (saved === 'auto') viewport.resetImageInversion?.();
+    else viewport.imagesInverted = saved;
+  }
+
+  refreshReadingSettings(field?: keyof ReadingPreferences): void {
     const viewport = this.viewport;
     const shell = this.shell;
     const session = this.session;
     if (viewport === null || shell === null || session === null) return;
     try {
+      if (field !== undefined) {
+        this.syncReadingPreference(field, viewport, shell);
+        return;
+      }
       if (shell.features.appearance && this.currentProfile === 'custom')
         this.applyReadingColors(viewport, shell);
       this.configurePreferences(shell);
@@ -590,12 +636,12 @@ export class ReaderController {
   async resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean> {
     const shell = this.shell;
     const session = this.session;
-    if (
-      shell === null ||
-      session === null ||
-      !shell.features.tabs.includes('annotations') ||
-      !hasAnnotationListing(session)
-    )
+    if (shell === null || session === null) return false;
+    if (reference.id === undefined) {
+      this.navigateToLocation({ pageIndex: reference.page - 1 });
+      return true;
+    }
+    if (!shell.features.tabs.includes('annotations') || !hasAnnotationListing(session))
       return false;
     const link = ++this.linkRequest;
     const annotations = await this.ensureAnnotationsLoaded(session, shell);
@@ -612,16 +658,27 @@ export class ReaderController {
     this.openSidebar('annotations');
     const resolution = resolveAnnotationHref(reference, annotations);
     if (resolution.status !== 'resolved') {
+      this.selectedAnnotationNativeId = null;
+      shell.sidebar?.annotationsPanel?.clearSelection();
+      this.navigateToLocation({ pageIndex: reference.page - 1 });
       this.reportAnnotationResolutionFailure(shell, session, reference, resolution);
       return false;
     }
     const id = annotationIdentity(resolution.annotation);
-    this.selectedAnnotationNativeId = id;
-    shell.sidebar?.annotationsPanel?.selectAnnotation(id);
     const location = annotationLocation(resolution.annotation);
     if (location === null) return false;
-    this.navigateToLocation(location);
+    shell.sidebar?.annotationsPanel?.selectAnnotation(id);
+    this.selectAndNavigateToAnnotation(id, location);
     return true;
+  }
+
+  private selectAndNavigateToAnnotation(nativeId: string, location: DocumentLocation): void {
+    this.selectedAnnotationNativeId = nativeId;
+    const selected =
+      this.annotationInteractionController?.selectAnnotation(nativeId) ??
+      this.viewport?.indicateAnnotation?.(nativeId) ??
+      false;
+    this.navigateToLocation(location, selected ? {} : { annotationSelectionRetry: { nativeId } });
   }
 
   private reportAnnotationResolutionFailure(
@@ -782,6 +839,8 @@ export class ReaderController {
     this.session = session;
     this.viewport = viewport;
     this.unsubscribeViewport = unsubscribeViewport;
+    if (this.services.annotationTransfer !== undefined && hasAnnotationListing(session))
+      viewport.setAnnotationDrag?.((target) => this.preparePageDrag(target, session, shell));
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
     if (canWriteAnnotations(session)) this.activateNativeSave(session);
     this.observeEditorClose(session, shell);
@@ -799,16 +858,10 @@ export class ReaderController {
     shell: ReaderShell,
     features: ReaderFeatures,
   ): void {
-    this.currentProfile = features.appearance
-      ? this.initialProfile(session.descriptor.fingerprint)
-      : 'default';
-    this.currentLayout = features.layout
-      ? this.initialLayout(session.descriptor.fingerprint)
-      : DEFAULT_READER_LAYOUT;
+    this.currentProfile = features.appearance ? this.initialProfile() : 'default';
+    this.currentLayout = features.layout ? this.initialLayout() : DEFAULT_READER_LAYOUT;
     if (features.appearance) {
-      const saved = this.profileState.imageInversionByFingerprint?.[session.descriptor.fingerprint];
-      if (viewport.imagesInverted !== undefined && typeof saved === 'boolean')
-        viewport.imagesInverted = saved;
+      this.applyImageInversion(viewport);
       this.applyReadingColors(viewport, shell);
     }
     if (features.layout) viewport.setLayout?.(this.currentLayout);
@@ -834,6 +887,7 @@ export class ReaderController {
     this.verifiedAnnotationRefresh = null;
     this.verifiedAnnotationRefreshFor = null;
     this.annotationIntentFor = null;
+    this.annotationListing = null;
     this.annotationsLoadedFor = null;
     this.annotationsLoadingFor = null;
     this.currentAnnotations = [];
@@ -2127,7 +2181,7 @@ export class ReaderController {
       return;
     }
     if (intent.type === 'toggle-image-inversion') {
-      this.toggleImageInversion(this.session.descriptor.fingerprint).catch((cause: unknown) => {
+      this.toggleImageInversion().catch((cause: unknown) => {
         new Notice(`Could not update image inversion. ${this.reason(cause)}`);
         console.error('[abyss-documents] Failed to update image inversion', { cause });
       });
@@ -2174,8 +2228,17 @@ export class ReaderController {
     }
   }
 
-  private editPreferences(section: 'tools' | 'custom' | 'palette', features: ReaderFeatures): void {
-    if (!(section === 'custom' ? features.appearance : features.writable)) return;
+  private editPreferences(
+    section: 'tools' | 'custom' | 'palette' | 'annotationFormat',
+    features: ReaderFeatures,
+  ): void {
+    const available = {
+      custom: features.appearance,
+      palette: features.writable,
+      tools: features.writable,
+      annotationFormat: features.writable || features.exportAnnotations,
+    };
+    if (!available[section]) return;
     const session = this.session;
     this.services
       .editPreferences?.(section, availableTools(annotationEditorOf(this.viewport)))
@@ -2236,7 +2299,9 @@ export class ReaderController {
       annotation: transferableAnnotation(session, annotation),
     }));
     this.lastAnnotationExportPreparationFailureKey = null;
-    await exporter.run(file, records);
+    const renderArea = this.areaRenderer(session);
+    if (renderArea === undefined) await exporter.run(file, records);
+    else await exporter.run(file, records, renderArea);
   }
 
   private reportAnnotationExportPreparationFailure(file: TFile, cause: unknown): void {
@@ -2623,6 +2688,82 @@ export class ReaderController {
     };
   }
 
+  private areaRenderer(session: DocumentSession): AreaRenderer | undefined {
+    const doc = this.shell?.root.ownerDocument;
+    if (
+      doc === undefined ||
+      session.annotationCapabilities?.canCopyText !== true ||
+      session.renderAreaImage === undefined
+    )
+      return undefined;
+    const render = session.renderAreaImage.bind(session);
+    return async (annotation) => {
+      if (this.session !== session) throw new Error('The PDF changed.');
+      const blob = await render(annotation, doc);
+      if (!Object.is(this.session, session)) throw new Error('The PDF changed.');
+      return blob;
+    };
+  }
+
+  private savedMark({ id, pageIndex }: AnnotationDragTarget): DocumentAnnotation | null {
+    const rows = this.visibleAnnotationRows().filter(
+      ({ annotation: { anchor } }) =>
+        pageIndex === null || (anchor.kind === 'fixed-page' && anchor.pageIndex === pageIndex),
+    );
+    const row = projectionRowForIdentity(rows, id);
+    return row !== undefined && !isProvisionalRow(row) && isTransferableAnnotation(row.annotation)
+      ? row.annotation
+      : null;
+  }
+
+  private preparePageDrag(
+    target: AnnotationDragTarget,
+    session: DocumentSession & AnnotationListingSession,
+    shell: ReaderShell,
+  ): ((data: DataTransfer) => boolean) | null {
+    if (this.session !== session || this.currentAnnotationTool !== 'select') return null;
+    if (this.annotationsLoadedFor !== session && this.annotationsLoadingFor !== session)
+      this.loadAnnotations(session, shell);
+    return (data) => {
+      if (this.session !== session || this.shell !== shell) return false;
+      const mark = this.savedMark(target);
+      if (mark === null) return this.deferPageDrag(target, session, shell, data);
+      const actions = this.annotationTransferCallbacks(session);
+      try {
+        actions.onAnnotationTransfer?.(mark, data);
+        return true;
+      } catch (cause) {
+        actions.onAnnotationTransferFailure?.(mark, cause);
+        return false;
+      }
+    };
+  }
+
+  private deferPageDrag(
+    target: AnnotationDragTarget,
+    session: DocumentSession & AnnotationListingSession,
+    shell: ReaderShell,
+    data: DataTransfer,
+  ): boolean {
+    const transfer = this.services.annotationTransfer;
+    const file = this.currentFile;
+    if (file === null || transfer?.deferDrop === undefined) return false;
+    data.setData('text/plain', '');
+    transfer.deferDrop(data, shell.root.ownerDocument, {
+      file,
+      resolve: async () => {
+        await this.annotationListing;
+        if (this.session !== session) throw new Error('The PDF changed.');
+        await this.ensureAnnotationsLoaded(session, shell);
+        const mark = this.savedMark(target);
+        if (mark === null) throw new Error('Save the PDF annotation before dragging it.');
+        return transferableAnnotation(session, mark);
+      },
+      renderArea: this.areaRenderer(session),
+    });
+    return true;
+  }
+
   private annotationTransferCallbacks(session: DocumentSession): Partial<ReaderSidebarCallbacks> {
     const transfer = this.services.annotationTransfer;
     const file = this.currentFile;
@@ -2636,10 +2777,24 @@ export class ReaderController {
           (kind === 'quote' && session.annotationCapabilities?.canCopyText !== true)
         )
           return;
-        const copy =
-          kind === 'quote'
-            ? transfer.copyAnnotationQuote(annotation, file, this.shell?.root.ownerDocument)
-            : transfer.copyAnnotationLink(annotation, file, this.shell?.root.ownerDocument);
+        const safe = transferableAnnotation(session, annotation);
+        const area = annotation.type === 'area' ? this.areaRenderer(session) : undefined;
+        const extra: [AreaRenderer] | [] = area === undefined ? [] : [area];
+        if (kind === 'insert') {
+          transfer.insertAnnotationIntoActiveMarkdown(
+            safe,
+            file,
+            this.shell?.root.ownerDocument,
+            ...extra,
+          );
+          return;
+        }
+        const doc = this.shell?.root.ownerDocument;
+        const copy = {
+          annotation: () => transfer.copyAnnotation(safe, file, doc, ...extra),
+          quote: () => transfer.copyAnnotationQuote(safe, file, doc),
+          link: () => transfer.copyAnnotationLink(safe, file, doc),
+        }[kind]();
         copy.catch((cause: unknown) => {
           this.reportAnnotationFailure('copy annotation', cause, {
             annotation: annotationIdentity(annotation),
@@ -2648,10 +2803,16 @@ export class ReaderController {
       },
       onAnnotationTransfer: (annotation, dataTransfer) => {
         if (this.session !== session) return;
-        applyAnnotationTransfer(
-          dataTransfer,
-          transfer.build(transferableAnnotation(session, annotation), file),
-        );
+        const safe = transferableAnnotation(session, annotation);
+        applyAnnotationTransfer(dataTransfer, transfer.build(safe, file));
+        const doc = this.shell?.root.ownerDocument;
+        if (doc !== undefined && annotation.type === 'area') {
+          transfer.deferDrop?.(dataTransfer, doc, {
+            file,
+            resolve: async () => safe,
+            renderArea: this.areaRenderer(session),
+          });
+        }
       },
       onAnnotationTransferFailure: (annotation, cause) => {
         this.reportAnnotationFailure('drag PDF annotation', cause, {
@@ -2702,16 +2863,7 @@ export class ReaderController {
         return shell.closeAnnotationEditor();
       },
       onAnnotationSelect: (activation) => {
-        this.selectedAnnotationNativeId = activation.nativeId;
-        const interactionController = this.annotationInteractionController;
-        const selected =
-          interactionController?.selectAnnotation(activation.nativeId) ??
-          viewport.indicateAnnotation?.(activation.nativeId) ??
-          false;
-        this.navigateToLocation(
-          activation.location,
-          selected ? {} : { annotationSelectionRetry: { nativeId: activation.nativeId } },
-        );
+        this.selectAndNavigateToAnnotation(activation.nativeId, activation.location);
       },
       onAnnotationActivate: (activation) => {
         if (activation.action === 'delete') {
@@ -2789,7 +2941,7 @@ export class ReaderController {
     this.annotationsLoadingFor = session;
     this.showAnnotationLoading(shell);
     const confirmedRevision = this.confirmedAnnotationRevision();
-    void this.loadAnnotationData(session, abort.signal)
+    this.annotationListing = this.loadAnnotationData(session, abort.signal)
       .then((annotations) => {
         if (this.session !== session || this.shell !== shell || abort.signal.aborted) return;
         this.annotationsLoadingFor = null;
@@ -3428,7 +3580,7 @@ export class ReaderController {
     }
   }
 
-  private setLayout(layout: ReaderLayout): void {
+  private setLayout(layout: ReaderLayout, persist = true): void {
     const viewport = this.viewport;
     const session = this.session;
     const shell = this.shell;
@@ -3444,33 +3596,26 @@ export class ReaderController {
       return;
     }
 
-    const fingerprint = session.descriptor.fingerprint;
-    if (fingerprint.length === 0) return;
+    if (!persist) return;
     try {
-      void Promise.resolve(this.profileState.updateLayoutForFingerprint(fingerprint, layout)).catch(
-        (cause: unknown) => {
-          this.layoutPersistenceFailure(fingerprint, layout, cause);
-        },
-      );
+      void Promise.resolve(this.profileState.updateLayout(layout)).catch((cause: unknown) => {
+        this.layoutPersistenceFailure(layout, cause);
+      });
     } catch (cause) {
-      this.layoutPersistenceFailure(fingerprint, layout, cause);
+      this.layoutPersistenceFailure(layout, cause);
     }
   }
 
-  private async toggleImageInversion(fingerprint: string): Promise<void> {
+  private async toggleImageInversion(): Promise<void> {
     const viewport = this.viewport;
     const shell = this.shell;
     if (viewport?.imagesInverted === undefined || shell === null) return;
     viewport.imagesInverted = !viewport.imagesInverted;
     shell.toolbar.imagesInverted = viewport.imagesInverted;
-    if (fingerprint.length > 0)
-      await this.profileState.updateImageInversionForFingerprint?.(
-        fingerprint,
-        viewport.imagesInverted,
-      );
+    await this.profileState.updateImageInversion?.(viewport.imagesInverted);
   }
 
-  private setProfile(profile: ReadingProfileId): void {
+  private setProfile(profile: ReadingProfileId, persist = true): void {
     const viewport = this.viewport;
     const session = this.session;
     const shell = this.shell;
@@ -3491,16 +3636,13 @@ export class ReaderController {
       return;
     }
 
-    const fingerprint = session.descriptor.fingerprint;
-    if (fingerprint.length === 0) return;
+    if (!persist) return;
     try {
-      void Promise.resolve(
-        this.profileState.updateProfileForFingerprint(fingerprint, profile),
-      ).catch((cause: unknown) => {
-        this.profilePersistenceFailure(fingerprint, profile, cause);
+      void Promise.resolve(this.profileState.updateProfile(profile)).catch((cause: unknown) => {
+        this.profilePersistenceFailure(profile, cause);
       });
     } catch (cause) {
-      this.profilePersistenceFailure(fingerprint, profile, cause);
+      this.profilePersistenceFailure(profile, cause);
     }
   }
 
@@ -3683,13 +3825,7 @@ export class ReaderController {
   private projectedAnnotationForStableId(stableId: string): DocumentAnnotation | null {
     const id = stableId.trim();
     if (id.length === 0) return null;
-    const rows = this.annotationProjection.snapshot();
-    const row =
-      uniqueProjectedRow(rows, (candidate) => candidate.nativeId === id) ??
-      uniqueProjectedRow(rows, (candidate) => candidate.runtimeId === id) ??
-      uniqueProjectedRow(rows, (candidate) => candidate.provisionalId === id) ??
-      uniqueProjectedRow(rows, (candidate) => projectedAnnotationIdentity(candidate) === id) ??
-      uniqueProjectedRow(rows, (candidate) => candidate.aliases?.includes(id) === true);
+    const row = projectionRowForIdentity(this.annotationProjection.snapshot(), id);
     return row === undefined ? null : this.activationDescriptorForRow(row).annotation;
   }
 
@@ -3744,37 +3880,27 @@ export class ReaderController {
     }
   }
 
-  private initialProfile(fingerprint: string): ReadingProfileId {
-    const saved = this.profileState.profileByFingerprint[fingerprint];
+  private initialProfile(): ReadingProfileId {
+    const saved = this.profileState.profile;
     return isReadingProfileId(saved) ? saved : 'default';
   }
 
-  private initialLayout(fingerprint: string): ReaderLayout {
-    const saved = this.profileState.layoutByFingerprint[fingerprint];
+  private initialLayout(): ReaderLayout {
+    const saved = this.profileState.layout;
     return { ...(isReaderLayout(saved) ? saved : DEFAULT_READER_LAYOUT) };
   }
 
-  private layoutPersistenceFailure(
-    fingerprint: string,
-    layout: ReaderLayout,
-    cause: unknown,
-  ): void {
+  private layoutPersistenceFailure(layout: ReaderLayout, cause: unknown): void {
     new Notice(`Could not remember page layout. ${this.reason(cause)}`);
     console.error('[abyss-documents] Failed to remember PDF page layout', {
-      fingerprint,
       layout,
       cause,
     });
   }
 
-  private profilePersistenceFailure(
-    fingerprint: string,
-    profile: ReadingProfileId,
-    cause: unknown,
-  ): void {
+  private profilePersistenceFailure(profile: ReadingProfileId, cause: unknown): void {
     new Notice(`Could not remember reading profile. ${this.reason(cause)}`);
     console.error('[abyss-documents] Failed to remember PDF reading profile', {
-      fingerprint,
       profile,
       cause,
     });
@@ -3992,18 +4118,6 @@ function annotationToolForMode(mode: AnnotationLogicalMode): AnnotationTool {
   if (mode === 'ink') return 'ink';
   if (mode === 'freetext') return 'freetext';
   return 'select';
-}
-
-function uniqueProjectedRow(
-  rows: readonly AnnotationProjectionRow[],
-  matches: (row: AnnotationProjectionRow) => boolean,
-): AnnotationProjectionRow | undefined {
-  const candidates = rows.filter(matches);
-  return candidates.length === 1 ? candidates[0] : undefined;
-}
-
-function projectedAnnotationIdentity(row: AnnotationProjectionRow): string {
-  return annotationIdentity(row.annotation);
 }
 
 function annotationReadOnlyReason(

@@ -147,6 +147,13 @@ const geometries = {
 } satisfies Record<AnnotationGeometry['kind'], () => AnnotationGeometry>;
 
 describe('annotationsEqual', () => {
+  it('refreshes links when saving assigns a new object reference to the same editor mark', () => {
+    expectDifferent(
+      annotation(),
+      annotation({ identity: { kind: 'stable', id: asAnnotationId('29R'), linkId: '43R' } }),
+    );
+  });
+
   it('accepts the same annotation reference', () => {
     const value = annotation();
     expect(annotationsEqual(value, value)).toBe(true);

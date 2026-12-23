@@ -1,12 +1,4 @@
-import {
-  Notice,
-  TFile,
-  normalizePath,
-  type App,
-  type FileManager,
-  type TAbstractFile,
-  type Vault,
-} from 'obsidian';
+import { Notice, TFile, normalizePath, type App, type TAbstractFile, type Vault } from 'obsidian';
 import type {
   AnnotationAnchor,
   AnnotationExportRecord,
@@ -15,9 +7,16 @@ import type {
   DocumentAnnotation,
 } from './document-core/annotations.js';
 import { isMarkupTool } from './document-core/annotations.js';
-import { buildAnnotationTransfer, renderAnnotationMarkdown } from './reader/annotation-transfer.js';
+import {
+  annotationWithAttachment,
+  buildAnnotationTransfer,
+  renderAnnotationMarkdown,
+  type AnnotationTransferContext,
+  type AreaRenderer,
+} from './reader/annotation-transfer.js';
 import { ChoiceModal } from './reader/choice-modal.js';
 import { ownerWindow } from './reader/owner-dom.js';
+import type { AnnotationPaletteEntry } from './settings.js';
 
 export type AnnotationExportFormat = 'markdown' | 'json-v1';
 
@@ -29,10 +28,12 @@ export interface AnnotationExportChoice {
 
 export interface AnnotationExportRequest extends AnnotationExportChoice {
   readonly vault: Pick<Vault, 'getAbstractFileByPath' | 'create' | 'modify' | 'read'>;
-  readonly fileManager: Pick<FileManager, 'generateMarkdownLink'>;
+  readonly fileManager: AnnotationTransferContext['fileManager'];
+  readonly renderArea?: AreaRenderer | undefined;
   readonly source: TFile;
   readonly records: readonly AnnotationExportRecord[];
   readonly template: string;
+  readonly palette?: readonly AnnotationPaletteEntry[] | undefined;
 }
 
 export type AnnotationExportErrorCode =
@@ -70,7 +71,6 @@ export class AnnotationExportError extends Error {
 
 export async function exportAnnotations(request: AnnotationExportRequest): Promise<TFile> {
   const destination = safeExportDestination(request.destination, request.format);
-  const content = renderExport(request, destination);
   const existing = lookupExportDestination(request.vault, destination, request.format);
   if (existing !== null && !(existing instanceof TFile))
     throw new AnnotationExportError({
@@ -86,11 +86,108 @@ export async function exportAnnotations(request: AnnotationExportRequest): Promi
       format: request.format,
       message: `The annotation export already exists: ${destination}`,
     });
+  return saveExport(request, destination, existing);
+}
+
+async function saveExport(
+  request: AnnotationExportRequest,
+  destination: string,
+  existing: TFile | null,
+): Promise<TFile> {
+  const paths: string[] = [];
+  const target: ExportTarget = { file: existing };
+  const render = request.renderArea;
+  if (
+    existing !== null &&
+    request.format === 'markdown' &&
+    render !== undefined &&
+    request.records.some(({ annotation }) => annotation.type === 'area')
+  )
+    target.original = await request.vault.read(existing);
+  // Obsidian resolves relative attachment folders only for notes that exist.
+  const renderArea =
+    render === undefined
+      ? undefined
+      : async (area: DocumentAnnotation) => {
+          const png = await render(area);
+          if (target.file === null) await reserveExport(request, destination, target);
+          checkDestination(request, destination, target.file);
+          return png;
+        };
+  try {
+    const content = await renderExport({ ...request, renderArea }, destination, paths);
+    return await writeExport(request, destination, target, content);
+  } catch (cause) {
+    if (existing === null && target.file !== null)
+      await discardEmptyExport(target.file, destination, request.fileManager);
+    if (paths.length > 0) {
+      new Notice(`Export interrupted. Saved attachments in the vault: ${paths.join(', ')}`);
+    }
+    throw cause;
+  }
+}
+
+interface ExportTarget {
+  file: TFile | null;
+  original?: string;
+}
+
+async function reserveExport(
+  request: AnnotationExportRequest,
+  destination: string,
+  target: ExportTarget,
+): Promise<void> {
+  target.file = await request.vault.create(destination, '');
+  target.original = '';
+}
+
+function checkDestination(
+  request: AnnotationExportRequest,
+  destination: string,
+  file: TFile | null,
+): void {
+  if (file?.path !== destination || request.vault.getAbstractFileByPath(destination) !== file)
+    throw new Error('The destination note changed.');
+}
+
+async function discardEmptyExport(
+  file: TFile,
+  destination: string,
+  manager: AnnotationExportRequest['fileManager'],
+): Promise<void> {
+  try {
+    if (
+      file.vault.getFileByPath(destination) === file &&
+      file.stat.size === 0 &&
+      (await file.vault.read(file)) === ''
+    )
+      await manager.trashFile?.(file);
+  } catch (cause) {
+    console.error('[abyss-documents] Could not remove empty annotation export', {
+      destination,
+      cause,
+    });
+  }
+}
+
+async function writeExport(
+  request: AnnotationExportRequest,
+  destination: string,
+  { file: existing, original }: ExportTarget,
+  content: string,
+): Promise<TFile> {
   let artifact: TFile;
   try {
     if (existing === null) artifact = await request.vault.create(destination, content);
     else {
-      await request.vault.modify(existing, content);
+      checkDestination(request, destination, existing);
+      if (original === undefined) await request.vault.modify(existing, content);
+      else
+        await existing.vault.process(existing, (current) => {
+          checkDestination(request, destination, existing);
+          if (current !== original) throw new Error('The destination note changed.');
+          return content;
+        });
       artifact = existing;
     }
   } catch (cause) {
@@ -232,6 +329,7 @@ export interface AnnotationExportFlowOptions {
   readonly vault: AnnotationExportRequest['vault'];
   readonly fileManager: AnnotationExportRequest['fileManager'];
   readonly template: () => string;
+  readonly palette?: () => readonly AnnotationPaletteEntry[];
   readonly choose?: (
     source: TFile,
     proposed: AnnotationExportChoice,
@@ -243,7 +341,11 @@ export class AnnotationExportFlow {
 
   constructor(private readonly options: AnnotationExportFlowOptions) {}
 
-  async run(source: TFile, records: readonly AnnotationExportRecord[]): Promise<TFile | null> {
+  async run(
+    source: TFile,
+    records: readonly AnnotationExportRecord[],
+    renderArea?: AreaRenderer,
+  ): Promise<TFile | null> {
     const proposed: AnnotationExportChoice = {
       format: 'markdown',
       destination: proposedAnnotationExportPath(source, 'markdown'),
@@ -258,7 +360,9 @@ export class AnnotationExportFlow {
         fileManager: this.options.fileManager,
         source,
         records,
+        renderArea,
         template: this.options.template(),
+        palette: this.options.palette?.(),
       });
       this.lastFailureKey = null;
       return artifact;
@@ -327,10 +431,14 @@ function lookupExportDestination(
   }
 }
 
-function renderExport(request: AnnotationExportRequest, destination: string): string {
+async function renderExport(
+  request: AnnotationExportRequest,
+  destination: string,
+  paths: string[],
+): Promise<string> {
   try {
     if (request.format === 'json-v1') return renderJson(request.source, request.records);
-    return renderMarkdown(request, destination);
+    return await renderMarkdown(request, destination, paths);
   } catch (cause) {
     if (cause instanceof AnnotationExportError) throw cause;
     throw new AnnotationExportError({
@@ -430,30 +538,60 @@ function renderJson(source: TFile, records: readonly AnnotationExportRecord[]): 
   )}\n`;
 }
 
-function renderMarkdown(request: AnnotationExportRequest, destination: string): string {
-  return request.records
-    .map(({ annotation }) => renderMarkdownAnnotation(annotation, request, destination))
+async function renderMarkdown(
+  request: AnnotationExportRequest,
+  destination: string,
+  paths: string[],
+): Promise<string> {
+  const blocks: string[] = [];
+  for (const { annotation } of request.records) {
+    const block = await renderMarkdownAnnotation(annotation, request, destination, paths);
+    if (block.trim().length > 0) blocks.push(block);
+  }
+  if (blocks.length === 0)
+    throw new AnnotationExportError({
+      code: 'format-failed',
+      destination,
+      format: request.format,
+      message: 'The annotation template produced no content. Check the template and try again.',
+    });
+  return blocks
+    .map((block, index) => (index === blocks.length - 1 ? block : block.trimEnd()))
     .join('\n\n---\n\n');
 }
 
-function renderMarkdownAnnotation(
+async function renderMarkdownAnnotation(
   annotation: DocumentAnnotation,
   request: AnnotationExportRequest,
   destination: string,
-): string {
-  if (annotation.identity.kind !== 'stable' || annotation.anchor.kind !== 'fixed-page') {
+  paths: string[],
+): Promise<string> {
+  if (
+    annotation.identity.kind !== 'stable' ||
+    annotation.identity.linkId === null ||
+    annotation.anchor.kind !== 'fixed-page'
+  ) {
     const page =
       annotation.anchor.kind === 'fixed-page' ? `, page ${annotation.anchor.pageIndex + 1}` : '';
     return renderAnnotationMarkdown(
       annotation,
       request.template,
       `Source: ${request.source.name}${page}`,
+      { file: request.source, palette: request.palette },
     );
   }
-  return buildAnnotationTransfer(annotation, request.source, request.template, {
+  const context = {
     fileManager: request.fileManager,
     sourcePath: destination,
-  }).markdown;
+    palette: request.palette,
+  };
+  if (annotation.type === 'area' && request.renderArea !== undefined)
+    return annotationWithAttachment(annotation, request.source, request.template, {
+      ...context,
+      renderArea: request.renderArea,
+      saved: (path) => paths.push(path),
+    });
+  return buildAnnotationTransfer(annotation, request.source, request.template, context).markdown;
 }
 
 function annotationJsonV1(annotation: DocumentAnnotation): AnnotationJsonV1 {

@@ -167,8 +167,8 @@ describe('PdfDocumentSession', () => {
     ).rejects.toThrow(/page 2/u);
 
     expect(annotations.map(({ identity }) => identity)).toEqual([
-      { kind: 'stable', id: 'highlight-1' },
-      { kind: 'stable', id: 'highlight-3' },
+      { kind: 'stable', id: 'highlight-1', linkId: null },
+      { kind: 'stable', id: 'highlight-3', linkId: null },
     ]);
     expect(diagnostic).toHaveBeenCalledWith('[abyss-documents] Could not read PDF annotations', {
       pageNumber: 2,

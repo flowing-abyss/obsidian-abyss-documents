@@ -611,6 +611,15 @@ describe('PDF.js style build', () => {
     expect(selectors).toContain('.abyss-documents .abyss-reader-search-input:focus');
   });
 
+  it('colors only quote callouts with hex metadata outside the reader', async () => {
+    const css = await readFile('styles.css', 'utf8');
+    const selector = ".callout[data-callout='quote']:where([data-callout-metadata^='#'])";
+    expect(css).toContain(selector);
+    expect(css).toContain('attr(data-callout-metadata type(<color>), revert-rule)');
+    expect(() => assertScopedSelectors(selector + ' { color:red }')).toThrow(/Unscoped selector/u);
+    expect(() => assertScopedSelectors('.callout { --callout-color:red }')).toThrow();
+  });
+
   it('ships scoped settings, stored-width docking, safe-area mobile, and reduced motion', async () => {
     const output = await readFile('styles.css', 'utf8');
     const root = postcss.parse(output);

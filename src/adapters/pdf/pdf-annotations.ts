@@ -202,6 +202,29 @@ export function markupIdentity(name: string, pageIndex: number): string {
   return `${name}@${pageIndex}`;
 }
 
+function objectReference(id: unknown): string | null {
+  // PDF.js also returns generated IDs for direct dictionaries without object references.
+  return typeof id === 'string' && /^[1-9]\d*R(?:[1-9]\d*)?$/u.test(id) ? id : null;
+}
+
+function importedIdentity(
+  source: PdfAnnotationData,
+  pageIndex: number,
+  annotationIndex: number,
+): DocumentAnnotation['identity'] {
+  const { id } = source;
+  return typeof id === 'string' && id.length > 0
+    ? Object.freeze({
+        kind: 'stable' as const,
+        id: asAnnotationId(id),
+        ...(objectReference(id) === null ? { linkId: null } : {}),
+      })
+    : Object.freeze({
+        kind: 'legacy' as const,
+        fingerprint: `${pageIndex}:${annotationIndex}:${JSON.stringify(source.rect ?? null)}`,
+      });
+}
+
 export function mapPdfAnnotation(
   source: PdfAnnotationData,
   page: Pick<PDFPageProxy, 'view'>,
@@ -210,17 +233,10 @@ export function mapPdfAnnotation(
 ): DocumentAnnotation {
   const managed = managedIdentity(source, pageIndex);
   const type = managed?.tool ?? annotationType(source.annotationType);
-  const id = managed?.id ?? source.id;
   const { comment, text, displayColor } = annotationContent(source, type);
   const tokens = parseAnnotationTokens(comment);
   return Object.freeze({
-    identity:
-      typeof id === 'string' && id.length > 0
-        ? Object.freeze({ kind: 'stable' as const, id: asAnnotationId(id) })
-        : Object.freeze({
-            kind: 'legacy' as const,
-            fingerprint: `${pageIndex}:${annotationIndex}:${JSON.stringify(source.rect ?? null)}`,
-          }),
+    identity: managed?.identity ?? importedIdentity(source, pageIndex, annotationIndex),
     type,
     ...(type === 'unsupported' ? { externalType: externalType(source.annotationType) } : {}),
     anchor: Object.freeze({
@@ -399,7 +415,7 @@ function externalType(value: unknown): string {
 
 function pdfDate(value: unknown): UtcTimestamp | null {
   if (typeof value !== 'string' || value.length === 0) return null;
-  const match = /^D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z$/u.exec(value);
+  const match = /^D:(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})Z?$/u.exec(value);
   if (match === null) return null;
   const [, year, month, day, hour, minute, second] = match;
   if ([year, month, day, hour, minute, second].some((part) => part === undefined)) return null;
@@ -462,9 +478,16 @@ export function inkGeometry(
 function managedIdentity(
   source: PdfAnnotationData,
   pageIndex: number,
-): { id: string; tool: MarkupTool | 'highlight' } | null {
+): { identity: DocumentAnnotation['identity']; tool: MarkupTool | 'highlight' } | null {
   return (isMarkupTool(source.abyssKind) || source.abyssKind === 'highlight') &&
     typeof source.abyssId === 'string'
-    ? { id: markupIdentity(source.abyssId, pageIndex), tool: source.abyssKind }
+    ? {
+        identity: Object.freeze({
+          kind: 'stable',
+          id: asAnnotationId(markupIdentity(source.abyssId, pageIndex)),
+          linkId: objectReference(source.id),
+        }),
+        tool: source.abyssKind,
+      }
     : null;
 }

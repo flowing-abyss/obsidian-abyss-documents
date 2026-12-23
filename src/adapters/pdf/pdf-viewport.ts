@@ -1,6 +1,7 @@
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/build/pdf.mjs';
 import annotationImageData from 'pdfjs-dist/web/images/annotation-assets?data-url-map';
 import type {
+  AnnotationDrag,
   AnnotationTargets,
   DocumentLocation,
   DocumentViewport,
@@ -219,6 +220,23 @@ function nativeFreeTextEditorIsActive(selectedEditor: Element): boolean {
   );
 }
 
+function dragElement(target: Element): HTMLElement | null | undefined {
+  return target.namespaceURI === 'http://www.w3.org/2000/svg'
+    ? target.closest('svg')?.parentElement
+    : (target as HTMLElement);
+}
+
+function isPlainMousePress(event: PointerEvent): boolean {
+  return (
+    event.isPrimary &&
+    event.pointerType === 'mouse' &&
+    event.button === 0 &&
+    !event.altKey &&
+    !hasNativeSelectionModifier(event) &&
+    !event.defaultPrevented
+  );
+}
+
 function hasNativeSelectionModifier(event: MouseEvent | PointerEvent): boolean {
   return event.ctrlKey || event.metaKey || event.shiftKey;
 }
@@ -390,7 +408,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private readonly failedPages = new Set<number>();
   private initialLayoutPending = false;
   private pagesInitialized = false;
-  private imageInversion?: boolean;
+  private imageInversion: boolean | undefined;
   private requestedPageColors: ResolvedReadingProfile['pageColors'] = null;
   private appliedPageColors: ResolvedReadingProfile['pageColors'] | undefined = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -639,9 +657,17 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   set imagesInverted(enabled: boolean) {
-    const changed = this.imagesInverted !== enabled;
+    this.setImageInversion(enabled);
+  }
+
+  resetImageInversion(): void {
+    this.setImageInversion(undefined);
+  }
+
+  private setImageInversion(enabled: boolean | undefined): void {
+    const previous = this.imagesInverted;
     this.imageInversion = enabled;
-    if (!changed) return;
+    if (previous === this.imagesInverted) return;
     this.appliedPageColors = undefined;
     if (this.pagesInitialized) this.applyPageColors(this.requireMounted(this.viewer));
   }
@@ -969,6 +995,74 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.selectionObserverInstance = null;
   }
 
+  private prepareAnnotationDrag?: AnnotationDrag;
+  private cancelAnnotationDrag: (() => void) | null = null;
+
+  setAnnotationDrag(prepare: AnnotationDrag): void {
+    this.prepareAnnotationDrag = prepare;
+  }
+
+  private readonly armAnnotationDrag = (event: PointerEvent): void => {
+    this.cancelAnnotationDrag?.();
+    const target = event.target;
+    if (
+      this.prepareAnnotationDrag === undefined ||
+      !isPlainMousePress(event) ||
+      !isElementTarget(target)
+    )
+      return;
+    if (
+      target.closest('.resizer, .inkEditor.selectedEditor, .freeTextEditor.selectedEditor') !== null
+    )
+      return;
+    const mark = this.annotationActivationTarget(target, event.clientX, event.clientY);
+    if (mark === null) return;
+    const start = this.prepareAnnotationDrag({
+      id: mark.id,
+      pageIndex: annotationNodePageIndex(mark.node),
+    });
+    if (start === null) return;
+    const source = dragElement(target);
+    if (source == null) return;
+    this.armDragSource(source, start, mark.node);
+  };
+
+  private armDragSource(
+    source: HTMLElement,
+    start: (data: DataTransfer) => boolean,
+    mark: HTMLElement,
+  ): void {
+    const original = source.getAttribute('draggable');
+    source.draggable = true;
+    const owner = source.win;
+    const abort = new AbortController();
+    const options = { capture: true, signal: abort.signal };
+    const release = (): void => {
+      abort.abort();
+      if (original === null) source.removeAttribute('draggable');
+      else source.setAttribute('draggable', original);
+      this.cancelAnnotationDrag = null;
+    };
+    this.cancelAnnotationDrag = release;
+    source.addEventListener(
+      'dragstart',
+      (event) => {
+        if (event.dataTransfer === null || !start(event.dataTransfer)) {
+          event.preventDefault();
+          release();
+          return;
+        }
+        event.dataTransfer.effectAllowed = 'copy';
+        if (source !== mark) event.dataTransfer.setDragImage(mark, 8, 8);
+        event.stopPropagation();
+      },
+      options,
+    );
+    for (const name of ['pointerup', 'pointercancel', 'dragend'])
+      owner.addEventListener(name, release, options);
+    owner.addEventListener('blur', release, { signal: abort.signal });
+  }
+
   private attachRoot(root: HTMLDivElement, viewerElement: HTMLDivElement): void {
     this.root = root;
     this.viewerElement = viewerElement;
@@ -993,6 +1087,7 @@ export class PdfDocumentViewport implements DocumentViewport {
         this.events.emit({ type: 'annotation-mutation-error', action: 'open-annotation', cause });
       },
     });
+    root.addEventListener('pointerdown', this.armAnnotationDrag, true);
     this.selectionObserverInstance = new PdfDomSelectionObserver(root);
     this.selectionSnapshotUnsubscribe = this.selectionObserverInstance.onSelection((selection) => {
       this.currentSelection = selection;
@@ -1008,6 +1103,8 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private unregisterRootListeners(root: HTMLElement): void {
+    this.cancelAnnotationDrag?.();
+    root.removeEventListener('pointerdown', this.armAnnotationDrag, true);
     root.removeEventListener('scroll', this.onRootScroll);
     root.removeEventListener('pointerdown', this.onRootPointerDown, { capture: true });
     root.removeEventListener('mousedown', this.onRootMouseDown, { capture: true });
@@ -1861,6 +1958,9 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.passiveNavigation = passive;
     try {
       navigate();
+      // Opening the sidebar can refit the page before PDF.js processes the
+      // scroll event. Refresh its location now so it refits at the destination.
+      if (!passive) this.viewer?.update();
     } finally {
       this.passiveNavigation = false;
       if (passive) this.resetScrollBaseline();

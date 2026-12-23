@@ -134,7 +134,17 @@ export interface AnnotationTargets {
 
 export type NavigationTarget = { readonly label: string };
 
+export interface AnnotationDragTarget {
+  readonly id: string;
+  readonly pageIndex: number | null;
+}
+
+export type AnnotationDrag = (
+  target: AnnotationDragTarget,
+) => ((data: DataTransfer) => boolean) | null;
+
 export interface DocumentViewport {
+  setAnnotationDrag?(prepare: AnnotationDrag): void;
   /** Exact re-entry point when the reading line includes a tolerance for outline tracking. */
   readonly resumeLocation?: DocumentLocation | null;
   /** Last position reached by the reader. Passive layout and restoration leave it unchanged. */
@@ -153,6 +163,7 @@ export interface DocumentViewport {
   setLayout?(layout: ReaderLayout): void;
   /** When available this reflects the effective raster polarity after theme processing. */
   imagesInverted?: boolean;
+  resetImageInversion?(): void;
   setReadingColors?(appearance: ReadingAppearance): void;
   search?(query: string): void;
   searchAgain?(direction: 'next' | 'previous'): void;

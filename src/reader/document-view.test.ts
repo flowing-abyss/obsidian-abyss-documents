@@ -158,24 +158,23 @@ describe('AbyssDocumentView', () => {
     await fixture.view.setState(
       {
         file: fixture.file.path,
-        subpath: '#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4',
+        subpath: '#page=2&annotation=12R',
       },
       { history: false },
     );
     expect(reader.resolveAnnotationLink).toHaveBeenCalledWith({
       id: '12R',
       page: 2,
-      fingerprint: 'rectangle:1,2,3,4',
     });
 
-    fixture.view.setEphemeralState({ subpath: '#annotation=x&page=0&fingerprint=y' });
+    fixture.view.setEphemeralState({ subpath: '#page=0&annotation=x' });
     expect(reader.resolveAnnotationLink).toHaveBeenCalledOnce();
   });
 
   it('acknowledges only a successfully resolved annotation link with its exact path and subpath', async () => {
     const reader = controller();
     const fixture = viewFixture(reader.reader);
-    const subpath = '#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4';
+    const subpath = '#page=2&annotation=12R';
     const resolved = vi.fn();
     const dispatchEvent = vi.spyOn(fixture.view.contentEl, 'dispatchEvent');
     fixture.view.contentEl.ownerDocument.body.append(fixture.view.contentEl);
@@ -279,11 +278,10 @@ describe('AbyssDocumentView', () => {
     first.resolve(undefined);
     await firstOpen;
 
-    view.setEphemeralState({ subpath: '#annotation=12R&page=2&fingerprint=note' });
+    view.setEphemeralState({ subpath: '#page=2&annotation=12R' });
     expect(reader.resolveAnnotationLink).toHaveBeenCalledExactlyOnceWith({
       id: '12R',
       page: 2,
-      fingerprint: 'note',
     });
   });
 
@@ -515,7 +513,7 @@ it('contains a failed link lookup and does not acknowledge the broken link', asy
   const dispatch = vi.spyOn(fixture.view.contentEl, 'dispatchEvent');
   reader.resolveAnnotationLink.mockRejectedValueOnce(new Error('Read failed'));
   await fixture.view.setState(
-    { file: fixture.file.path, subpath: '#annotation=12R&page=2&fingerprint=note' },
+    { file: fixture.file.path, subpath: '#page=2&annotation=12R' },
     { history: false },
   );
   expect(log).toHaveBeenCalledWith(

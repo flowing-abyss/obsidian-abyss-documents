@@ -61,6 +61,79 @@ function fixture() {
 }
 
 describe('annotation export', () => {
+  it('embeds Area PNGs only in requested Markdown exports using the destination note path', async () => {
+    const { originalApp, records, source } = fixture();
+    const [record] = records;
+    if (record === undefined) throw new Error('Expected fixture');
+    const area = { ...record.annotation, type: 'area' as const, selectedText: null };
+    const renderArea = vi.fn(async () => new Blob(['crop']));
+    const getAvailablePathForAttachment = vi.fn(async () => {
+      expect(originalApp.vault.getFileByPath('Books/Notes.md')).not.toBeNull();
+      return 'Books/Clip.png';
+    });
+    const generateMarkdownLink = vi.fn((file: { name: string }) => `[[${file.name}]]`);
+    const request = {
+      vault: originalApp.vault,
+      fileManager: { getAvailablePathForAttachment, generateMarkdownLink },
+      records: [{ ...record, annotation: area }],
+      source,
+      renderArea,
+      template: '> [!quote]\n> > {{image}}\n> > – {{link}}\n',
+      format: 'markdown' as const,
+      destination: 'Books/Notes.md',
+      overwrite: false,
+    };
+    await exportAnnotations({ ...request, format: 'json-v1', destination: 'Books/Test.json' });
+    await exportAnnotations({ ...request, template: '{{link}}', destination: 'Books/Text.md' });
+    await expect(exportAnnotations({ ...request, destination: 'Books/Text.md' })).rejects.toThrow(
+      /exists/u,
+    );
+    expect(renderArea).not.toHaveBeenCalled();
+    const note = await exportAnnotations(request);
+    expect(await originalApp.vault.read(note)).toContain('> > ![[Clip.png]]\n> > – [[Guide.pdf]]');
+    expect(renderArea).toHaveBeenCalledExactlyOnceWith(area);
+    expect(getAvailablePathForAttachment).toHaveBeenCalledWith(
+      'Guide - page 2.png',
+      'Books/Notes.md',
+    );
+    expect(generateMarkdownLink).toHaveBeenCalledWith(
+      expect.objectContaining({ path: 'Books/Clip.png' }),
+      'Books/Notes.md',
+    );
+  });
+
+  it('discards a new empty export on PNG failure without overwriting user notes', async () => {
+    const { originalApp, source, records } = fixture();
+    const [record] = records;
+    if (record === undefined) throw new Error('Expected fixture');
+    const trashFile = vi.fn(async () => true);
+    const request = {
+      format: 'markdown' as const,
+      destination: 'Books/New.md',
+      overwrite: false,
+      records: [{ ...record, annotation: { ...record.annotation, type: 'area' as const } }],
+      source,
+      vault: originalApp.vault,
+      template: '{{image}}',
+      renderArea: async () => new Blob(['clip']),
+      fileManager: {
+        generateMarkdownLink: () => '[[source]]',
+        trashFile,
+        getAvailablePathForAttachment: async () => {
+          throw new Error('No storage');
+        },
+      },
+    };
+    await expect(exportAnnotations(request)).rejects.toMatchObject({ code: 'format-failed' });
+    expect(trashFile).toHaveBeenCalledWith(expect.objectContaining({ path: request.destination }));
+    const note = await originalApp.vault.create('Books/Existing.md', 'Keep');
+    await expect(
+      exportAnnotations({ ...request, destination: note.path, overwrite: true }),
+    ).rejects.toMatchObject({ code: 'format-failed' });
+    expect(trashFile).toHaveBeenCalledOnce();
+    expect(await originalApp.vault.read(note)).toBe('Keep');
+  });
+
   it('keeps the explicit JSON-v1 annotation type union exhaustive with the current core', () => {
     expectTypeOf<AnnotationTypeJsonV1>().toEqualTypeOf<DocumentAnnotation['type']>();
   });
@@ -275,6 +348,38 @@ describe('annotation export', () => {
     expect(written).not.toContain('legacy-position');
   });
 
+  it('skips empty blocks and refuses to replace a file with empty Markdown', async () => {
+    const { app, originalApp, records, source } = fixture();
+    const artifact = MockTFile.create__(
+      app.vault,
+      'Books/Guide.annotations.md',
+    ).asOriginalType2__();
+    const modify = vi.fn(async (_file: unknown, _data: string) => {});
+    const request = {
+      vault: {
+        getAbstractFileByPath: () => artifact,
+        modify,
+        create: vi.fn(),
+        read: async () => 'Reader',
+      },
+      fileManager: originalApp.fileManager,
+      source,
+      records,
+      format: 'markdown' as const,
+      destination: artifact.path,
+      overwrite: true,
+    };
+    await expect(
+      exportAnnotations({ ...request, template: '{% if meaning %}{{quote}}{% endif %}' }),
+    ).rejects.toMatchObject({ code: 'format-failed' });
+    expect(modify).not.toHaveBeenCalled();
+    const first = records[0];
+    if (first === undefined) throw new Error('Missing test record');
+    const blank = { ...first, annotation: { ...first.annotation, author: '' } };
+    await exportAnnotations({ ...request, records: [blank, first, blank], template: '{{author}}' });
+    expect(modify).toHaveBeenCalledWith(artifact, 'Reader');
+  });
+
   it('renders Markdown with the shared safe template/link renderer', async () => {
     const { app, originalApp, records, source } = fixture();
     const artifact = MockTFile.create__(
@@ -305,7 +410,9 @@ describe('annotation export', () => {
     expect(exported).toBe(artifact);
     const markdown = written;
     expect(markdown).toContain('\\}}');
-    expect(markdown).toContain('![[Guide');
+    expect(markdown).toContain('[[Guide');
+    expect(markdown).not.toContain('![[Guide');
+    expect(markdown).toContain('#page=2&annotation=12R');
     expect(markdown).toContain('annotation=12R');
     expect(markdown).not.toContain('[Open annotation](');
   });

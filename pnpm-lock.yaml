@@ -217,6 +217,9 @@ importers:
         specifier: 6.5.438
         version: 6.5.438
     devDependencies:
+      '@codemirror/view':
+        specifier: 6.43.13
+        version: 6.43.13
       '@colbymchenry/codegraph':
         specifier: 1.6.7
         version: 1.6.7

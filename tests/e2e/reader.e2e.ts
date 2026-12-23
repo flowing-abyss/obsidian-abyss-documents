@@ -1065,7 +1065,6 @@ describe('PDF reader foundation', () => {
   });
 
   it('switches reading profiles through the public profile control', async () => {
-    // Profiles persist by PDF fingerprint. Keep the default-layout fixture untouched.
     await openPdf('Documents/outline-20-pages.pdf');
     await waitForFirstPage();
 
@@ -1105,6 +1104,12 @@ describe('PDF reader foundation', () => {
         `Sepia profile selection diagnostic=${JSON.stringify({ diagnostics, menuDiagnostics })}; ${String(cause)}`,
       );
     }
+    await closeReaderLeaves();
+    await openPdf('Documents/text-12-pages.pdf');
+    await waitForFirstPage();
+    await expect($('[data-abyss-document]')).toHaveAttribute('data-reading-profile', 'sepia');
+    await chooseMoreOption('Default');
+    await expect($('[data-abyss-document]')).toHaveAttribute('data-reading-profile', 'default');
   });
 
   it('returns focus to the sidebar invoker after close', async () => {
@@ -1848,6 +1853,102 @@ describe('PDF reader foundation', () => {
     });
   }
 
+  it('applies the custom annotation format to sidebar drags and resets to the default', async () => {
+    await openPdf('Documents/annotation-qualification.pdf');
+    await waitForFirstPage();
+    await chooseMoreOption('Annotation format…');
+    const template = $('.abyss-format-template');
+    await template.waitForDisplayed();
+    await expect(template).toHaveValue(expect.stringContaining('> > {{quote|unwrap}}'));
+    const custom = '{{title}} / {{file}} / {{page}} / {{id}}';
+    await template.setValue(custom);
+    await $('.abyss-documents-settings [data-action="save"]').click();
+    await template.waitForExist({ reverse: true });
+    await $('[data-control="sidebar"]').click();
+    await $('[data-tab="annotations"]').click();
+    const card = $('.abyss-annotation-card[data-annotation-id="7R"]');
+    await card.waitForDisplayed();
+    const content = await browser.execute(() => {
+      const drag = new DataTransfer();
+      document
+        .querySelector('.abyss-annotation-card[data-annotation-id="7R"]')
+        ?.dispatchEvent(
+          new DragEvent('dragstart', { dataTransfer: drag, bubbles: true, cancelable: true }),
+        );
+      return drag.getData('text/plain');
+    });
+    await chooseMoreOption('Annotation format…');
+    await expect($('.abyss-format-template')).toHaveValue(custom);
+    await $('.abyss-documents-settings [data-action="reset"]').click();
+    await $('.abyss-documents-settings [data-action="save"]').click();
+    await template.waitForExist({ reverse: true });
+    expect(content).toBe('Underline / annotation-qualification / 1 / 7R');
+  });
+
+  it('uses the exact annotation color in a quote callout without opening a PDF', async () => {
+    await browser.executeObsidian(async ({ app }) => {
+      const note = await app.vault.create(
+        'Documents/Annotation color.md',
+        ['#5fb236', '#5fb236|wide', 'wide|#5fb236', '#5fb236 wide', '#idea', 'ordinary']
+          .map((metadata) => `> [!quote|${metadata}]+ Key idea\n> > Text`)
+          .join('\n\n'),
+      );
+      const leaf = app.workspace.getLeaf(true);
+      await leaf.setViewState({
+        type: 'markdown',
+        state: { file: note.path, mode: 'preview' },
+        active: true,
+      });
+      app.workspace.setActiveLeaf(leaf, { focus: true });
+    });
+    await browser.waitUntil(async () =>
+      browser.execute(() => {
+        const title = document.querySelector(
+          '.workspace-leaf.mod-active .markdown-preview-view .callout[data-callout-metadata="#5fb236"] .callout-title',
+        );
+        if (title === null || getComputedStyle(title).color !== 'rgb(95, 178, 54)') return false;
+        const root = title.closest('.markdown-preview-view');
+        const colors = Array.from(
+          root?.querySelectorAll('.callout-title') ?? [],
+          (node) => getComputedStyle(node).color,
+        );
+        return (
+          colors.length === 6 &&
+          colors[0] !== colors[5] &&
+          colors.slice(1).every((color) => color === colors[5])
+        );
+      }),
+    );
+  });
+
+  it('opens a native annotation link with Cyrillic and spaces in Live Preview', async () => {
+    await browser.executeObsidian(async ({ app }) => {
+      const fixture = app.vault.getFileByPath('Documents/annotation-qualification.pdf');
+      if (fixture === null) throw new Error('Missing PDF');
+      await app.vault.copy(fixture, 'Documents/Книга с пробелами.pdf');
+      const note = await app.vault.create(
+        'Documents/Link test.md',
+        'Native PDF\n\n[[Книга с пробелами.pdf#page=1&annotation=7R|Книга с пробелами, p. 1]] and [[Книга с пробелами.pdf#page=1&annotation=8R|Книга с пробелами, p. 1]]\n',
+      );
+      const leaf = app.workspace.getLeaf(true);
+      await leaf.setViewState({
+        type: 'markdown',
+        state: { file: note.path, mode: 'source', source: false },
+        active: true,
+      });
+      app.workspace.setActiveLeaf(leaf, { focus: true });
+    });
+    const target = $(
+      '.workspace-leaf.mod-active .cm-hmd-internal-link.cm-link-alias ~ .cm-hmd-internal-link.cm-link-alias',
+    );
+    await target.waitForClickable({ timeout: 5000 });
+    await target.click();
+    await expect($('.abyss-annotation-card[aria-current="true"]')).toHaveText(
+      expect.stringContaining('Existing text note'),
+      { wait: 7000 },
+    );
+  });
+
   it('exports verified native annotations to a real vault file', async () => {
     const exportPath = 'Documents/e2e-annotation-export.md';
     await browser.executeObsidian(async ({ app }, path) => {
@@ -1876,18 +1977,15 @@ describe('PDF reader foundation', () => {
       async ({ app }, path) => app.vault.adapter.read(path),
       exportPath,
     );
-    expect(exported).toContain('![[annotation-qualification.pdf#annotation=');
-    expect(exported).toContain('Existing underline');
+    expect(exported).toContain(
+      '[[annotation-qualification.pdf#page=1&annotation=7R|annotation-qualification, p. 1]]',
+    );
+    expect(exported).toContain('> [!quote|#1a99e6]+ Underline');
+    expect(exported).toContain('> Existing underline');
     expect(exported).toContain('Existing text note');
-    const link = /!\[\[([^\]]+#annotation=[^\]]+)\]\]/u.exec(exported)?.[1];
-    expect(link).toBeDefined();
     await closeReaderLeaves();
     await browser.executeObsidian(
       async ({ app }, input) => {
-        await app.vault.adapter.write(
-          input.sourcePath,
-          `${await app.vault.adapter.read(input.sourcePath)}\n\n[Open annotation](${input.link})\n`,
-        );
         const leaf = app.workspace.getLeaf(true);
         await leaf.setViewState({
           type: 'markdown',
@@ -1895,9 +1993,11 @@ describe('PDF reader foundation', () => {
         });
         app.workspace.setActiveLeaf(leaf, { focus: true });
       },
-      { link: link ?? '', sourcePath: exportPath },
+      { sourcePath: exportPath },
     );
-    const renderedLink = $('a.internal-link[data-href*="#annotation="]');
+    const renderedLink = $(
+      '.workspace-leaf.mod-active .markdown-preview-view a.internal-link[data-href$="#page=1&annotation=7R"]',
+    );
     await renderedLink.waitForClickable({ timeout: 10_000 });
     await renderedLink.click();
     try {
@@ -1921,7 +2021,7 @@ describe('PDF reader foundation', () => {
         ).map((card) => card.dataset['annotationId']),
       }));
       throw new Error(
-        `Exported annotation deep link ${JSON.stringify(link)} did not select its target: ` +
+        `The exported annotation link did not select its target. ` +
           `${JSON.stringify(diagnostics)}; ${String(cause)}`,
       );
     }

@@ -19,7 +19,10 @@ import { RovingButtons } from './roving-buttons.js';
 import { applyInputHints } from './text-editing-guard.js';
 
 export type ReaderToolbarIntent =
-  | { readonly type: 'edit-preferences'; readonly section: 'palette' | 'custom' | 'tools' }
+  | {
+      readonly type: 'edit-preferences';
+      readonly section: 'palette' | 'custom' | 'tools' | 'annotationFormat';
+    }
   | { readonly type: 'toggle-image-inversion' }
   | { readonly type: 'toggle-sidebar' }
   | { readonly type: 'go-to-page'; readonly pageIndex: number }
@@ -439,6 +442,18 @@ export class ReaderToolbar {
           .setSection('abyss-documents-actions')
           .onClick(() => {
             this.onIntent({ type: 'edit-preferences', section: 'palette' });
+          }),
+      );
+    }
+    if (this.preferences !== undefined) {
+      const { title, preview } = this.previewTitle('format', 'Annotation format…');
+      setIcon(preview, 'text-quote');
+      menu.addItem((item) =>
+        item
+          .setTitle(title)
+          .setSection('abyss-documents-actions')
+          .onClick(() => {
+            this.onIntent({ type: 'edit-preferences', section: 'annotationFormat' });
           }),
       );
     }

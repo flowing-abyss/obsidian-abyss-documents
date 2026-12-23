@@ -1,6 +1,7 @@
 import { Notice, setIcon, type App } from 'obsidian';
 import {
   ANNOTATION_TOOLS,
+  DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
   DEFAULT_PALETTE,
   DEFAULT_TOOLS,
   SHAPES,
@@ -10,18 +11,23 @@ import {
   type PageColors,
   type WritableAnnotationTool,
 } from '../settings.js';
+import { ANNOTATION_VARIABLES, annotationTemplateError } from './annotation-template.js';
 import { ChoiceModal } from './choice-modal.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { DEFAULT_CUSTOM_PROFILE } from './reading-profiles.js';
 import { SortableRows } from './sortable-rows.js';
 
 interface Preferences {
+  readonly annotationFormat?: string;
   readonly palette: readonly AnnotationPaletteEntry[];
   readonly custom: PageColors;
   readonly tools: readonly WritableAnnotationTool[];
 }
 type Change =
-  Pick<Preferences, 'custom'> | Pick<Preferences, 'palette'> | Pick<Preferences, 'tools'>;
+  | Pick<Preferences, 'custom'>
+  | Pick<Preferences, 'palette'>
+  | Pick<Preferences, 'tools'>
+  | { readonly annotationFormat: string };
 type Draft = () => Change | { error: string };
 
 function field(
@@ -225,6 +231,55 @@ function customDraft(host: HTMLElement, colors: PageColors): Draft {
       : { custom: { background: paper.value, foreground: ink.value } };
 }
 
+function formatDraft(host: HTMLElement, value = DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE): Draft {
+  host.createDiv({
+    cls: 'abyss-tool-hint',
+    text: 'Used when you copy, drag, insert or export annotations as Markdown.',
+  });
+  const input = host.createEl('textarea', {
+    cls: 'abyss-format-template',
+    attr: {
+      'aria-label': 'Markdown template',
+      rows: '11',
+      spellcheck: 'false',
+      autocapitalize: 'off',
+    },
+  });
+  input.value = value;
+  const details = host.createEl('details', { cls: 'abyss-format-details' });
+  details.createEl('summary', { cls: 'abyss-format-summary', text: 'Variables and examples' });
+  const keys = details.createDiv({ cls: 'abyss-format-keys' });
+  for (const [name, description] of Object.entries(ANNOTATION_VARIABLES)) {
+    const token = `{{${name}}}`;
+    const button = keys.createEl('button', {
+      cls: 'abyss-format-key',
+      text: token,
+      attr: { type: 'button', 'aria-label': `Insert ${token}` },
+    });
+    button.onclick = () => {
+      input.setRangeText(token, input.selectionStart, input.selectionEnd, 'end');
+      input.focus();
+    };
+    keys.createSpan({ text: description });
+  }
+  const help = details.createDiv({ cls: 'abyss-format-help' });
+  for (const [example, description] of [
+    ['{{updated|date:"YYYY-MM-DD HH:mm"}}', 'Format a date in local time'],
+    ['{% if comment %}…{% else %}…{% endif %}', 'Show content conditionally'],
+    ['{{meaning ?? type}}', 'Use the first available value'],
+    ['{{comment|unwrap}}', 'Join wrapped lines in comments or quotes. Keep paragraphs and lists.'],
+    ['{{quote|blockquote}}', 'Quote each line. Leading > markers also repeat automatically.'],
+  ] as const) {
+    const row = help.createDiv();
+    row.createEl('code', { cls: 'abyss-format-example', text: example });
+    row.createDiv({ text: description });
+  }
+  return () => {
+    const error = annotationTemplateError(input.value);
+    return error === null ? { annotationFormat: input.value } : { error };
+  };
+}
+
 export class ReaderPreferencesModal extends ChoiceModal<boolean> {
   constructor(
     app: App,
@@ -256,7 +311,7 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
     this.committing = active;
     this.contentEl.setAttribute('aria-busy', String(active));
     for (const control of this.contentEl.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
-      'input,button',
+      'input,button,textarea',
     ))
       control.disabled = active;
   }
@@ -264,9 +319,12 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
   override onOpen(): void {
     this.contentEl.addClass('abyss-documents-settings');
     this.setTitle(
-      { tools: 'Customize tools', palette: 'Annotation colors', custom: 'Custom theme' }[
-        this.section
-      ],
+      {
+        annotationFormat: 'Annotation format',
+        tools: 'Customize tools',
+        palette: 'Annotation colors',
+        custom: 'Custom theme',
+      }[this.section],
     );
     this.render(this.initial);
   }
@@ -277,7 +335,8 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
     host.empty();
     const palette = this.section === 'palette';
     let draft: Draft;
-    if (palette) {
+    if (this.section === 'annotationFormat') draft = formatDraft(host, data.annotationFormat);
+    else if (palette) {
       draft = paletteDraft(host, data.palette, (order) => {
         this.order?.unload();
         this.order = order;
@@ -325,6 +384,6 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
     save.addClass('mod-cta');
     const actions = this.actions(reset, save);
     host.append(actions);
-    host.querySelector('input')?.focus({ preventScroll: true });
+    host.querySelector<HTMLElement>('input,textarea')?.focus({ preventScroll: true });
   }
 }

@@ -105,6 +105,8 @@ export interface AnnotationCapabilities {
 export interface StableAnnotationIdentity {
   readonly kind: 'stable';
   readonly id: AnnotationId;
+  // Override the editor id for native links. A new mark has no object reference until saved.
+  readonly linkId?: string | null;
 }
 
 export interface LegacyAnnotationIdentity {

@@ -40,7 +40,19 @@ export interface AnnotationPaletteEntry {
   readonly meaning: string;
 }
 
-export const DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE = '> {{quote}}\n\n{{comment}}\n\n{{link}}';
+export const DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE = `> [!quote{% if color %}|{{color}}{% endif %}]+ {{title}}{% if created %} · {{created}}{% endif %}
+{% if quote %}
+> > {{quote|unwrap}}
+{% endif %}
+{% if image %}
+> > {{image}}
+{% endif %}
+> > - {{link}}
+{% if comment %}
+>
+> {{comment|unwrap}}
+{% endif %}
+`;
 
 export const DEFAULT_PALETTE: readonly AnnotationPaletteEntry[] = [
   { name: 'Yellow', color: '#ffd400', meaning: '' },

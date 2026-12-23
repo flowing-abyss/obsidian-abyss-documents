@@ -8,8 +8,10 @@ import { isMarkupTool } from '../document-core/annotations.js';
 import type { DocumentLocation } from '../document-core/document.js';
 import { maximizeReaderCounter, recordReaderPerformanceSample } from '../reader-performance.js';
 import { ANNOTATION_TOOLS } from '../settings.js';
+import { annotationTypeLabel } from './annotation-label.js';
 import { AnnotationMotion } from './annotation-motion.js';
-import type { AnnotationProjectionRow } from './annotation-projection.js';
+import { isProvisionalRow, type AnnotationProjectionRow } from './annotation-projection.js';
+import { isTransferableAnnotation } from './annotation-transfer.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { ownerWindow, type ReaderOwnerWindow } from './owner-dom.js';
 import { LongPressMenuGesture, ReaderMenus } from './reader-menus.js';
@@ -85,7 +87,10 @@ export interface AnnotationsPanelOptions {
   readonly colorNames?: Readonly<Record<string, string>>;
   readonly renderAreaThumbnail?: (annotation: DocumentAnnotation) => Promise<Blob>;
   readonly onAreaImage?: (annotation: DocumentAnnotation, action: AreaImageAction) => void;
-  readonly onCopy?: (annotation: DocumentAnnotation, kind: 'quote' | 'link') => void;
+  readonly onCopy?: (
+    annotation: DocumentAnnotation,
+    kind: 'quote' | 'link' | 'annotation' | 'insert',
+  ) => void;
   readonly onActivate?: (activation: AnnotationPanelActivation) => void;
   readonly onNavigate: (location: DocumentLocation) => void;
   readonly beforeSelect?: () => boolean;
@@ -365,11 +370,7 @@ export class AnnotationsPanel {
     for (const row of rows) {
       annotations[index] = row.annotation;
       index += 1;
-      if (
-        row.nativeId === row.runtimeId ||
-        (row.provisionalId !== undefined && row.nativeId === row.provisionalId)
-      )
-        this.provisionalRowIds.add(row.key);
+      if (isProvisionalRow(row)) this.provisionalRowIds.add(row.key);
       this.rowIds.set(row.annotation, row.key);
       this.nativeIds.set(row.annotation, row.nativeId);
       this.writableRows.set(row.key, row.writable && this.options.readOnly !== true);
@@ -1201,6 +1202,14 @@ export class AnnotationsPanel {
     add: (title: string, icon: string, run: (annotation: DocumentAnnotation) => void) => void,
   ): void {
     if (this.options.onCopy !== undefined) {
+      if (this.canCopyLink(item, id)) {
+        add('Copy annotation', 'clipboard-copy', (annotation) => {
+          if (this.canCopyLink(annotation, id)) this.options.onCopy?.(annotation, 'annotation');
+        });
+        add('Insert annotation into note', 'file-input', (annotation) => {
+          if (this.canCopyLink(annotation, id)) this.options.onCopy?.(annotation, 'insert');
+        });
+      }
       if (this.canCopyQuote(item))
         add('Copy quote', 'copy', (annotation) => this.options.onCopy?.(annotation, 'quote'));
       if (this.canCopyLink(item, id))
@@ -1792,10 +1801,6 @@ function annotationId(annotation: DocumentAnnotation): string {
     : annotation.identity.fingerprint;
 }
 
-function isTransferableAnnotation(annotation: DocumentAnnotation): boolean {
-  return annotation.identity.kind === 'stable' && annotation.anchor.kind === 'fixed-page';
-}
-
 function annotationPage(annotation: DocumentAnnotation): number {
   return annotation.anchor.kind === 'fixed-page' ? annotation.anchor.pageIndex : 0;
 }
@@ -1842,27 +1847,6 @@ function inkPreview(header: HTMLElement, annotation: DocumentAnnotation): SVGSVG
   line.setAttribute('vector-effect', 'non-scaling-stroke');
   svg.append(line);
   return svg;
-}
-
-const ANNOTATION_LABELS = {
-  highlight: 'Highlight',
-  underline: 'Underline',
-  ink: 'Ink',
-  'text-note': 'Sticky Note',
-  'free-text': 'Free text',
-  area: 'Area',
-  rectangle: 'Rectangle',
-  ellipse: 'Ellipse',
-  arrow: 'Arrow',
-  strikeout: 'Strikethrough',
-};
-
-function annotationTypeLabel(annotation: DocumentAnnotation): string {
-  if (annotation.type !== 'unsupported') return ANNOTATION_LABELS[annotation.type];
-  const externalType = nonEmpty(annotation.externalType);
-  return externalType === null || normalize(externalType) === 'unsupported'
-    ? 'Annotation'
-    : externalType;
 }
 
 function colorMeaning(

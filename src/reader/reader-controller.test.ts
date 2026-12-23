@@ -41,6 +41,7 @@ import {
   readerPerformanceSnapshot,
 } from '../reader-performance.js';
 import { AnnotationProjection, type AnnotationProjectionRow } from './annotation-projection.js';
+import type { AnnotationTransferService } from './annotation-transfer.js';
 import {
   ReaderController,
   type ReaderProfileState,
@@ -468,18 +469,9 @@ function adapterFor(path: string, createdSession: ReturnType<typeof session>) {
   return { open, value };
 }
 
-function profileState(options?: {
-  layouts?: Record<string, ReaderLayout>;
-  profiles?: Record<string, ReadingProfileId>;
-}) {
-  const layouts = { ...options?.layouts };
-  const profiles = { ...options?.profiles };
-  const updateLayout = vi.fn((fingerprint: string, layout: ReaderLayout) => {
-    layouts[fingerprint] = layout;
-  });
-  const updateProfile = vi.fn((fingerprint: string, profile: ReadingProfileId) => {
-    profiles[fingerprint] = profile;
-  });
+function profileState(options?: { layout?: ReaderLayout; profile?: ReadingProfileId }) {
+  const updateLayout = vi.fn<(layout: ReaderLayout) => Promise<void>>();
+  const updateProfile = vi.fn<(profile: ReadingProfileId) => Promise<void>>();
   const value: ReaderProfileState = {
     reading: {
       custom: {
@@ -490,12 +482,13 @@ function profileState(options?: {
         imageDim: 0,
       },
     },
-    layoutByFingerprint: layouts,
-    profileByFingerprint: profiles,
-    updateLayoutForFingerprint: updateLayout,
-    updateProfileForFingerprint: updateProfile,
+    layout: options?.layout ?? { pages: 'single', scrolling: 'continuous' },
+    profile: options?.profile ?? 'default',
+    invertImages: 'auto',
+    updateLayout,
+    updateProfile,
   };
-  return { layouts, profiles, updateLayout, updateProfile, value };
+  return { updateLayout, updateProfile, value };
 }
 
 function capturingShellFactory() {
@@ -1946,7 +1939,6 @@ describe('ReaderController', () => {
     const navigation = controller.resolveAnnotationLink({
       id: 'verified-target',
       page: 1,
-      fingerprint: 'highlight:point:4,5',
     });
     await vi.waitFor(() => {
       expect(listAnnotations).toHaveBeenCalledOnce();
@@ -2920,7 +2912,6 @@ describe('ReaderController', () => {
     const link = controller.resolveAnnotationLink({
       id: 'slow',
       page: 1,
-      fingerprint: 'highlight:point:1,2',
     });
     shell.send({ type: 'next-page' });
     gate.resolve();
@@ -2942,9 +2933,9 @@ describe('ReaderController', () => {
       shell.createShell,
     );
     await controller.open(file, createDiv());
-    await expect(
-      controller.resolveAnnotationLink({ page: 1, id: 'a', fingerprint: 'abc' }),
-    ).rejects.toThrow('Read failed');
+    await expect(controller.resolveAnnotationLink({ page: 1, id: 'a' })).rejects.toThrow(
+      'Read failed',
+    );
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     await vi.waitFor(() => {
       expect(list).toHaveBeenCalledTimes(2);
@@ -3170,6 +3161,10 @@ describe('ReaderController', () => {
       });
       const run = vi.fn(async () => null);
       const build = vi.fn(() => ({ plain: 'plain', markdown: 'markdown', href: 'href' }));
+      const copyAnnotation = vi.fn(async () => undefined);
+      const insert = vi.fn();
+      const quote = vi.fn(async () => undefined);
+      const link = vi.fn(async () => undefined);
       const shell = capturingShellFactory();
       const controller = new ReaderController(
         new DocumentAdapterRegistry([adapterFor(file.path, source).value]),
@@ -3179,13 +3174,15 @@ describe('ReaderController', () => {
           annotationExporter: { run },
           annotationTransfer: {
             build,
-            copyAnnotationQuote: vi.fn(),
-            copyAnnotationLink: vi.fn(),
-            insertAnnotationIntoActiveMarkdown: vi.fn(),
+            copyAnnotation,
+            copyAnnotationQuote: quote,
+            copyAnnotationLink: link,
+            insertAnnotationIntoActiveMarkdown: insert,
           },
         },
       );
       await controller.open(file, createDiv());
+      const open = vi.spyOn(shell.created, 'openSidebar');
       shell.send({ type: 'open-sidebar', tab: 'annotations' });
       const card = () => shell.created.root.querySelector('[data-annotation-id="highlight-id"]');
       await vi.waitFor(() => {
@@ -3196,12 +3193,21 @@ describe('ReaderController', () => {
           dataTransfer: { setData: vi.fn() },
         }),
       );
+      const callback = open.mock.calls[0]?.[1].onAnnotationCopy;
+      callback?.(record, 'annotation');
+      callback?.(record, 'insert');
+      callback?.(record, 'quote');
+      callback?.(record, 'link');
+      expect(quote).toHaveBeenCalledTimes(canCopyText === true ? 1 : 0);
+      expect(link).toHaveBeenCalledOnce();
       shell.send({ type: 'export-annotations' });
       await vi.waitFor(() => {
         expect(run).toHaveBeenCalledOnce();
       });
       const outgoing = { ...record, selectedText: canCopyText === true ? 'Original quote' : null };
       expect.soft(build).toHaveBeenCalledWith(outgoing, file);
+      expect(copyAnnotation).toHaveBeenCalledWith(outgoing, file, document);
+      expect(insert).toHaveBeenCalledWith(outgoing, file, document);
       const exportedFlow =
         canCopyText === true
           ? flow
@@ -3611,13 +3617,15 @@ describe('ReaderController', () => {
     expect(adapter.open).toHaveBeenCalledTimes(3);
   });
 
-  it('opens annotations lazily and resolves id first or unique geometry fallback without arbitrary navigation', async () => {
+  it('follows a native PDF reference to its managed annotation and falls back to the page if missing', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected PDF.');
-    const createdViewport = viewport();
+    const createdViewport = viewport(6);
+    const indicateAnnotation = vi.fn(() => true);
+    Object.assign(createdViewport.value, { indicateAnnotation });
     const createdSession = session(pdf.path, createdViewport);
     const record = {
-      identity: { kind: 'stable', id: asAnnotationId('99R') },
+      identity: { kind: 'stable', id: asAnnotationId('markup@1'), linkId: '99R' },
       type: 'highlight',
       anchor: {
         kind: 'fixed-page',
@@ -3645,12 +3653,15 @@ describe('ReaderController', () => {
       shell.createShell,
     );
     await controller.open(pdf, createDiv());
+    await controller.resolveAnnotationLink({ page: 5 });
+    expect(createdViewport.goTo).toHaveBeenLastCalledWith({ pageIndex: 4 });
+    expect(listAnnotations).not.toHaveBeenCalled();
     await controller.resolveAnnotationLink({
-      id: 'old-id',
+      id: '99R',
       page: 2,
-      fingerprint: 'highlight:rectangle:10,20,30,4',
     });
     expect(listAnnotations).toHaveBeenCalledOnce();
+    expect(indicateAnnotation).toHaveBeenCalledWith('markup@1');
     expect(shell.created.sidebar?.activeTab).toBe('annotations');
     expect(createdViewport.goTo).toHaveBeenCalledWith({
       coordinateSpace: 'page-points-top-left',
@@ -3662,8 +3673,8 @@ describe('ReaderController', () => {
     await controller.resolveAnnotationLink({
       id: 'missing',
       page: 3,
-      fingerprint: 'rectangle:0,0,1,1',
     });
+    expect(createdViewport.goTo).toHaveBeenLastCalledWith({ pageIndex: 2 });
     expect(
       shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="alert"]')?.textContent,
     ).toContain('could not be found');
@@ -3696,9 +3707,13 @@ describe('ReaderController', () => {
           progression: 0.5,
         },
       },
-      annotationRecord('dupe-a', 4, { kind: 'point', point: { x: 9, y: 10 } }),
+      {
+        ...annotationRecord('dupe-a', 4, { kind: 'point', point: { x: 9, y: 10 } }),
+        identity: { kind: 'stable', id: asAnnotationId('dupe-a'), linkId: 'old' },
+      },
       {
         ...annotationRecord('dupe-b', 4, { kind: 'point', point: { x: 9, y: 10 } }),
+        identity: { kind: 'stable', id: asAnnotationId('dupe-b'), linkId: 'old' },
         selectedText: 'dupe-a',
       },
     ];
@@ -3717,22 +3732,18 @@ describe('ReaderController', () => {
     await controller.resolveAnnotationLink({
       id: 'point',
       page: 2,
-      fingerprint: 'highlight:point:1,2',
     });
     await controller.resolveAnnotationLink({
       id: 'quad',
       page: 3,
-      fingerprint: 'highlight:quadrilaterals:3,4,5,4,3,6,5,6',
     });
     await controller.resolveAnnotationLink({
       id: 'ink',
       page: 4,
-      fingerprint: 'highlight:ink:7,8',
     });
     await controller.resolveAnnotationLink({
       id: 'flow',
       page: 1,
-      fingerprint: 'highlight:reflowable:x',
     });
     expect(createdViewport.goTo).toHaveBeenNthCalledWith(1, {
       coordinateSpace: 'page-points-top-left',
@@ -3752,17 +3763,108 @@ describe('ReaderController', () => {
       x: 7,
       y: 8,
     });
-    expect(createdViewport.goTo).toHaveBeenCalledTimes(3);
+    expect(createdViewport.goTo).toHaveBeenNthCalledWith(4, { pageIndex: 0 });
     await controller.resolveAnnotationLink({
       id: 'old',
       page: 5,
-      fingerprint: 'highlight:point:9,10',
     });
     expect(log).toHaveBeenCalledWith(
       '[abyss-documents] Could not resolve PDF annotation link',
       expect.objectContaining({ status: 'ambiguous', candidates: ['dupe-a', 'dupe-b'] }),
     );
   });
+  it('uses the verified object reference for direct page drags, even during cold loading', async () => {
+    const [pdf] = files('Books/Marks.pdf');
+    if (pdf === undefined) throw new Error('Missing fixture');
+    const created = interactiveViewport();
+    const source = session(pdf.path, created);
+    const saved = {
+      ...annotationRecord('highlight@0', 0, { kind: 'point', point: { x: 1, y: 2 } }),
+      author: 'Reader',
+      identity: { kind: 'stable', id: asAnnotationId('highlight@0'), linkId: '13R' },
+    } as const;
+    const setAnnotationDrag = vi.fn<NonNullable<DocumentViewport['setAnnotationDrag']>>();
+    Object.assign(created.value, { setAnnotationDrag });
+    const gate = deferred<void>();
+    const area = {
+      ...saved,
+      type: 'area' as const,
+      identity: { kind: 'stable' as const, id: asAnnotationId('area@0'), linkId: '14R' },
+    };
+    const png = new Blob(['area']);
+    const renderAreaImage = vi.fn(async () => png);
+    const deferDrop = vi.fn<AnnotationTransferService['deferDrop']>();
+    const build = vi.fn(() => ({ plain: 'Block', markdown: 'Block', href: 'ref' }));
+    Object.assign(source.value, {
+      annotationCapabilities: { readOnlyReason: null, canCopyText: true },
+      capabilities: new Set(['annotation-write', 'existing-annotations']),
+      renderAreaImage,
+      listAnnotations: async (_signal: AbortSignal, sink: AnnotationSink) => {
+        await gate.promise;
+        sink([saved, area]);
+      },
+    });
+    const shell = capturingShellFactory();
+    const copyAnnotation = vi.fn(async () => undefined);
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, source).value]),
+      shell.createShell,
+      undefined,
+      {
+        annotationTransfer: {
+          copyAnnotation,
+          build,
+          deferDrop,
+          copyAnnotationQuote: vi.fn(),
+          copyAnnotationLink: vi.fn(),
+          insertAnnotationIntoActiveMarkdown: vi.fn(),
+        },
+      },
+    );
+    await controller.open(pdf, createDiv());
+    created.emit({
+      type: 'annotation-snapshot',
+      annotations: [
+        {
+          nativeId: 'highlight@0',
+          pageIndex: 0,
+          type: 'highlight',
+          rects: [{ x: 10, y: 20, width: 30, height: 8 }],
+          tags: [],
+          links: [],
+          writable: false,
+        },
+      ],
+    });
+    await waitForAnimationFrame();
+    expect(projectedAnnotationMatrix(controller)).toHaveLength(1);
+    const prepare = setAnnotationDrag.mock.calls[0]?.[0];
+    if (prepare === undefined) throw new Error('Missing drag handler');
+    const setData = vi.fn();
+    const drag = { setData } as unknown as DataTransfer;
+    const start = prepare({ id: 'highlight@0', pageIndex: 0 });
+    expect(start?.(drag)).toBe(true);
+    expect(build).not.toHaveBeenCalled();
+    const resolve = deferDrop.mock.calls[0]?.[2].resolve;
+    const pending = resolve?.();
+    gate.resolve();
+    await expect(pending).resolves.toEqual(saved);
+    expect(prepare({ id: 'highlight@0', pageIndex: 0 })?.(drag)).toBe(true);
+    expect(build).toHaveBeenCalledWith(saved, pdf);
+    expect(setData).toHaveBeenCalledWith('text/markdown', 'Block');
+    expect(prepare({ id: 'area@0', pageIndex: 0 })?.(drag)).toBe(true);
+    const pngDrop = deferDrop.mock.calls[1]?.[2];
+    await expect(pngDrop?.resolve()).resolves.toEqual(area);
+    expect(renderAreaImage).not.toHaveBeenCalled();
+    await expect(pngDrop?.renderArea?.(area)).resolves.toBe(png);
+    expect(renderAreaImage).toHaveBeenCalledWith(area, document);
+    expect(prepare({ id: 'area@0', pageIndex: 1 })?.(drag)).toBe(true);
+    await expect(deferDrop.mock.calls[2]?.[2].resolve()).rejects.toThrow(/Save the PDF/u);
+    await controller.close();
+    await expect(pngDrop?.renderArea?.(area)).rejects.toThrow(/PDF changed/u);
+    expect(start?.(drag)).toBe(false);
+  });
+
   it('copies a focused Area from the open PDF and clears a hidden drawing tool', async () => {
     const [pdf] = files('Books/Area.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
@@ -3781,6 +3883,8 @@ describe('ReaderController', () => {
     const shell = capturingShellFactory();
     const state = profileState();
     const transferAreaImage = vi.fn(async () => null);
+    const copyAnnotation = vi.fn(async () => undefined);
+    const build = vi.fn(() => ({ plain: 'test', markdown: 'test', href: 'ref' }));
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapterFor(pdf.path, source).value]),
       shell.createShell,
@@ -3788,7 +3892,8 @@ describe('ReaderController', () => {
       {
         annotationTransfer: {
           transferAreaImage,
-          build: vi.fn(),
+          copyAnnotation,
+          build,
           copyAnnotationQuote: vi.fn(),
           copyAnnotationLink: vi.fn(),
           insertAnnotationIntoActiveMarkdown: vi.fn(),
@@ -3810,6 +3915,7 @@ describe('ReaderController', () => {
       editable: true,
       position: { x: 20, y: 32 },
     });
+    expect(shell.created.root.querySelector('[data-action="copy-annotation"]')).toBeNull();
     shell.created.root.querySelector<HTMLButtonElement>('[data-action="copy-image"]')?.click();
     expect(transferAreaImage).toHaveBeenCalledWith(
       area,
@@ -5425,14 +5531,14 @@ describe('ReaderController', () => {
     await expect(controller.close()).rejects.toThrow('Unknown reader cleanup failure');
   });
 
-  it('restores a remembered reading profile after the fingerprint is known', async () => {
+  it('restores the reader profile', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
     const profiles = profileState({
-      profiles: { [pdf.path]: 'dark' },
+      profile: 'dark',
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -5448,7 +5554,7 @@ describe('ReaderController', () => {
     expect(profiles.updateProfile).not.toHaveBeenCalled();
   });
 
-  it('updates the fingerprint profile when the current profile changes', async () => {
+  it('saves the shared profile when the current profile changes', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const createdViewport = viewport();
@@ -5465,7 +5571,7 @@ describe('ReaderController', () => {
 
     shell.send({ type: 'set-profile', profile: 'light' });
 
-    expect(profiles.profiles[pdf.path]).toBe('light');
+    expect(profiles.updateProfile).toHaveBeenCalledWith('light');
     expect(createdViewport.setReadingColors).toHaveBeenLastCalledWith(
       resolved(BUILTIN_PROFILES.light),
     );
@@ -5496,7 +5602,7 @@ describe('ReaderController', () => {
     );
   });
 
-  it('restores a document layout and remembers later choices by fingerprint', async () => {
+  it('restores the reader layout and saves later choices', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const createdViewport = viewport(8);
@@ -5504,7 +5610,7 @@ describe('ReaderController', () => {
     const adapter = adapterFor(pdf.path, createdSession);
     const shell = capturingShellFactory();
     const state = profileState({
-      layouts: { [pdf.path]: { pages: 'facing', scrolling: 'continuous' } },
+      layout: { pages: 'facing', scrolling: 'continuous' },
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -5526,33 +5632,7 @@ describe('ReaderController', () => {
       pages: 'single',
       scrolling: 'page-by-page',
     });
-    expect(state.layouts[pdf.path]).toEqual({ pages: 'single', scrolling: 'page-by-page' });
-  });
-
-  it('only restores a saved layout for a matching fingerprint', async () => {
-    const [pdf] = files('Books/First.pdf');
-    if (pdf === undefined) throw new Error('Expected a PDF fixture.');
-    const remembered = { pages: 'facing', scrolling: 'page-by-page' } as const;
-    for (const matches of [true, false]) {
-      const createdViewport = viewport(8);
-      const createdSession = session(pdf.path, createdViewport);
-      const adapter = adapterFor(pdf.path, createdSession);
-      const state = profileState({
-        layouts: { [matches ? pdf.path : 'another']: remembered },
-      });
-      const controller = new ReaderController(
-        new DocumentAdapterRegistry([adapter.value]),
-        undefined,
-        state.value,
-      );
-
-      await controller.open(pdf, createDiv());
-
-      expect(createdViewport.setLayout).toHaveBeenCalledWith(
-        matches ? remembered : { pages: 'single', scrolling: 'continuous' },
-      );
-      await controller.close();
-    }
+    expect(state.updateLayout).toHaveBeenCalledWith({ pages: 'single', scrolling: 'page-by-page' });
   });
 
   it('steps between facing spreads while direct even-page entry stays exact', async () => {
@@ -5563,7 +5643,7 @@ describe('ReaderController', () => {
     const adapter = adapterFor(pdf.path, createdSession);
     const shell = capturingShellFactory();
     const state = profileState({
-      layouts: { [pdf.path]: { pages: 'facing', scrolling: 'page-by-page' } },
+      layout: { pages: 'facing', scrolling: 'page-by-page' },
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -5843,15 +5923,13 @@ describe('ReaderController', () => {
     });
   });
 
-  it('uses original document colors for an unknown fingerprint', async () => {
+  it('uses original document colors by default', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({
-      profiles: { 'another-fingerprint': 'dark' },
-    });
+    const profiles = profileState();
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
       undefined,
@@ -5883,7 +5961,7 @@ describe('ReaderController', () => {
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
     const profiles = profileState({
-      profiles: { [pdf.path]: 'follow-obsidian' },
+      profile: 'follow-obsidian',
     });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
@@ -5917,7 +5995,7 @@ describe('ReaderController', () => {
     });
 
     expect(shell.created.toolbar.imagesInverted).toBe(false);
-    expect(profiles.profiles[pdf.path]).toBe('follow-obsidian');
+    expect(profiles.value.profile).toBe('follow-obsidian');
     expect(profiles.updateProfile).not.toHaveBeenCalled();
   });
 
@@ -5927,7 +6005,7 @@ describe('ReaderController', () => {
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({ profiles: { [pdf.path]: 'custom' } });
+    const profiles = profileState({ profile: 'custom' });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
       undefined,
@@ -6379,7 +6457,6 @@ describe('ReaderController', () => {
       resolved(BUILTIN_PROFILES.dark),
     );
     expect(log).toHaveBeenCalledWith('[abyss-documents] Failed to remember PDF reading profile', {
-      fingerprint: pdf.path,
       profile: 'dark',
       cause,
     });
@@ -6415,7 +6492,6 @@ describe('ReaderController', () => {
 
     expect(createdViewport.setLayout).toHaveBeenLastCalledWith(layout);
     expect(log).toHaveBeenCalledWith('[abyss-documents] Failed to remember PDF page layout', {
-      fingerprint: pdf.path,
       layout,
       cause,
     });
@@ -6428,7 +6504,7 @@ describe('ReaderController', () => {
     const createdViewport = viewport();
     const createdSession = session(pdf.path, createdViewport);
     const adapter = adapterFor(pdf.path, createdSession);
-    const profiles = profileState({ profiles: { [pdf.path]: 'unknown' as ReadingProfileId } });
+    const profiles = profileState({ profile: 'unknown' as ReadingProfileId });
     const controller = new ReaderController(
       new DocumentAdapterRegistry([adapter.value]),
       undefined,
@@ -7770,7 +7846,6 @@ describe('ReaderController', () => {
     const navigation = controller.resolveAnnotationLink({
       id: 'committed-id',
       page: 1,
-      fingerprint: 'highlight:point:1,2',
     });
     expect(adapter.open).toHaveBeenCalledTimes(2);
     extractionGate.resolve();
@@ -9311,7 +9386,7 @@ describe('reader capabilities', () => {
     );
     await controller.open(file, createDiv());
     expect(createNativeEditableSession).not.toHaveBeenCalled();
-    await controller.resolveAnnotationLink({ id: 'disabled', page: 1, fingerprint: 'disabled' });
+    await controller.resolveAnnotationLink({ id: 'disabled', page: 1 });
     expect(listAnnotations).not.toHaveBeenCalled();
     controller.refreshReadingSettings();
     controller.showOutline();

@@ -4,7 +4,7 @@ import { DEFAULT_PALETTE, type WritableAnnotationTool } from '../settings.js';
 import { ReaderPreferencesModal } from './reader-preferences.js';
 
 function setup(
-  section: 'palette' | 'custom' | 'tools' = 'palette',
+  section: 'palette' | 'custom' | 'tools' | 'annotationFormat' = 'palette',
   tools: readonly WritableAnnotationTool[] = ['arrow', 'ink'],
   available?: readonly WritableAnnotationTool[],
 ) {
@@ -32,6 +32,32 @@ function setup(
   return { modal, save, click, field };
 }
 describe('reader preferences', () => {
+  it('shows the default template and keys, rejects invalid edits and resets the draft', async () => {
+    const { modal, field, click, save } = setup('annotationFormat');
+    const template = field('Markdown template');
+    expect(template.value).toContain('> > {{quote|unwrap}}');
+    const details = modal.contentEl.querySelector('details');
+    expect(details?.open).toBe(false);
+    details?.querySelector('summary')?.click();
+    expect(details?.open).toBe(true);
+    expect(details?.textContent).toContain('{{image}}');
+    expect(details?.textContent).toContain('{{comment|unwrap}}');
+    expect(details?.textContent).toContain('{{updated}}');
+    template.value = '';
+    modal.contentEl.querySelector<HTMLButtonElement>('[aria-label="Insert {{updated}}"]')?.click();
+    expect(template.value).toBe('{{updated}}');
+    template.value = '{% if comment %}';
+    click('save');
+    expect(modal.contentEl.querySelector('[role=alert]')?.textContent).toContain('endif');
+    expect(save).not.toHaveBeenCalled();
+    click('reset');
+    expect(field('Markdown template').value).toContain('{{title}}');
+    field('Markdown template').value = '{{page}} {{link}}';
+    click('save');
+    await expect(modal.waitForChoice()).resolves.toBe(true);
+    expect(save).toHaveBeenCalledWith({ annotationFormat: '{{page}} {{link}}' });
+  });
+
   it('edits named toolbar choices as one draft and permits hiding every optional tool', async () => {
     const { modal, save, click, field } = setup('tools');
     expect(field('Shapes').checked).toBe(true);

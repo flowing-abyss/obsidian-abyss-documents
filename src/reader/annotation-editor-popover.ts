@@ -1107,7 +1107,10 @@ export class AnnotationEditorPopover {
     this.actionsElement.append(button);
   }
 
-  private contextAction(label: string, icon: 'trash-2' | 'x' | 'copy'): HTMLButtonElement {
+  private contextAction(
+    label: string,
+    icon: 'trash-2' | 'x' | 'copy' | 'clipboard-copy',
+  ): HTMLButtonElement {
     const button = createIconButton(this.actionsElement, {
       label,
       icon,

@@ -2815,6 +2815,7 @@ describe('reader selection-first annotations', () => {
     await saved.waitForExist();
     await clickMarkCenter(await saved);
     await expect(underline).toHaveAttribute('aria-pressed', 'true');
+    await expect($('[data-action="copy-annotation"]')).not.toExist();
     const comment = $(`${selectionEditorSelector} [aria-label="Comment"]`);
     await comment.click();
     await browser.keys('2=-');
@@ -2823,6 +2824,91 @@ describe('reader selection-first annotations', () => {
     await waitForPdfBytesToChange(workingPath, underlineHash);
     await reopenPdf(workingPath);
     expect((await nativePageOneAnnotations()).map((item) => item.contents)).toContain('2=-');
+  });
+
+  it('drags a formatted reference from a saved mark directly on the page', async () => {
+    await closeReaders();
+    await resetWorkingPdf('Documents/annotation-qualification.pdf', workingPath);
+    const path = 'Documents/Drop target.md';
+    await browser.executeObsidian(
+      async ({ app }, input) => {
+        const note = await app.vault.create(input.note, 'Heading\n\n');
+        const leaf = app.workspace.getLeaf(false);
+        await leaf.setViewState({
+          type: 'markdown',
+          state: { file: note.path, mode: 'source', source: false },
+          active: true,
+        });
+        const pdf = app.vault.getFileByPath(input.pdf);
+        if (pdf === null) throw new Error('Missing drag fixture');
+        const right = app.workspace.getLeaf('split', 'vertical');
+        await right.openFile(pdf);
+        app.workspace.setActiveLeaf(right, { focus: true });
+      },
+      { pdf: workingPath, note: path },
+    );
+    try {
+      const saved = $('.annotationLayer [data-text-style="underline"]');
+      await saved.waitForDisplayed();
+      await waitForAnimationFrames(6);
+      const points = await browser.execute(
+        (node) => {
+          const target = document.querySelector(
+            '.workspace-leaf-content[data-type="markdown"] .markdown-source-view .cm-content .cm-line:last-child',
+          );
+          if (target === null) throw new Error('Missing drop target');
+          const from = node.getBoundingClientRect();
+          const to = target.getBoundingClientRect();
+          return {
+            x: Math.round(from.left + from.width / 2),
+            y: Math.round(from.top + from.height / 2),
+            left: Math.round(to.left + 8),
+            top: Math.round(to.top + to.height / 2),
+          };
+        },
+        await saved,
+      );
+      await browser
+        .action('pointer')
+        .move({ origin: 'viewport', x: points.x, y: points.y })
+        .down()
+        .move({ origin: 'viewport', x: points.x + 10, y: points.y, duration: 150 })
+        .move({ origin: 'viewport', x: points.left, y: points.top, duration: 500 })
+        .up()
+        .perform();
+      await browser.waitUntil(
+        async () =>
+          browser.executeObsidian(({ app }, note) => {
+            const view = app.workspace
+              .getLeavesOfType('markdown')
+              .find((l) => l.getViewState().state?.['file'] === note)?.view;
+            const editor = (
+              view as unknown as
+                { editor?: { getValue(): string; getCursor(): { line: number } } } | undefined
+            )?.editor;
+            const value = editor?.getValue() ?? '';
+            return (
+              value.startsWith('Heading\n\n> [!quote') &&
+              value.includes('#page=1&annotation=7R') &&
+              value.endsWith('> Existing underline\n') &&
+              editor?.getCursor().line === value.split('\n').length - 1 &&
+              view?.containerEl.querySelector('.cm-content .callout') != null
+            );
+          }, path),
+        {
+          timeout: 8000,
+          timeoutMsg:
+            'Direct drag did not render the saved callout and leave the cursor outside it.',
+        },
+      );
+    } finally {
+      await browser.executeObsidian(async ({ app }, note) => {
+        for (const leaf of app.workspace.getLeavesOfType('markdown'))
+          if (leaf.getViewState().state?.['file'] === note) leaf.detach();
+        const file = app.vault.getFileByPath(note);
+        if (file !== null) await app.fileManager.trashFile(file);
+      }, path);
+    }
   });
 
   it('converts an imported underline to strikeout and preserves the comment and new color', async () => {

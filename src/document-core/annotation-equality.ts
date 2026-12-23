@@ -39,7 +39,7 @@ function identitiesEqual(left: AnnotationIdentity, right: AnnotationIdentity): b
   if (left === right) return true;
   switch (left.kind) {
     case 'stable':
-      return right.kind === 'stable' && left.id === right.id;
+      return right.kind === 'stable' && left.id === right.id && left.linkId === right.linkId;
     case 'legacy':
       return right.kind === 'legacy' && left.fingerprint === right.fingerprint;
   }

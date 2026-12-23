@@ -1,3 +1,4 @@
+import { EditorView } from '@codemirror/view';
 import type { Command, PluginManifest, TFile } from 'obsidian';
 import {
   App,
@@ -19,6 +20,10 @@ import { DocumentSaveCoordinator } from './document-core/save-coordinator.js';
 import AbyssDocumentsPlugin from './main.js';
 import { DEFAULT_DATA, type PluginData } from './plugin-data.js';
 import { readerPerformanceSnapshot } from './reader-performance.js';
+import {
+  AnnotationTransferService,
+  applyAnnotationTransfer,
+} from './reader/annotation-transfer.js';
 import {
   AbyssDocumentView,
   DOCUMENT_VIEW_TYPE,
@@ -203,24 +208,59 @@ async function loadedReader(data: PluginData, createdSession: ReturnType<typeof 
   return { plugin, saveData, view };
 }
 
+function readerTransfer(view: AbyssDocumentView) {
+  const { annotationTransfer } = (
+    view as unknown as {
+      controller: { services: { annotationTransfer?: AnnotationTransferService } };
+    }
+  ).controller.services;
+  if (annotationTransfer === undefined || view.file === null)
+    throw new Error('Expected annotation transfer.');
+  return { transfer: annotationTransfer, file: view.file };
+}
+
 describe('AbyssDocumentsPlugin', () => {
+  it('explains why a deferred drop failed when the destination note closed', async () => {
+    const reader = await loadedReader(DEFAULT_DATA, documentSession('drop'));
+    const { transfer, file } = readerTransfer(reader.view);
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const view = new EditorView({ parent: document.body });
+    const data = new Map<string, string>();
+    const dataTransfer = {
+      setData: (key: string, value: string) => data.set(key, value),
+      getData: (key: string) => data.get(key) ?? '',
+    } as unknown as DataTransfer;
+    const resolve = vi.fn<() => Promise<DocumentAnnotation>>();
+    try {
+      vi.spyOn(view, 'posAtCoords').mockReturnValue(0);
+      transfer.deferDrop(dataTransfer, document, {
+        file,
+        resolve,
+        renderArea: undefined,
+      });
+      reader.plugin.app.workspace.trigger(
+        'editor-drop',
+        { target: view.contentDOM, dataTransfer, preventDefault: vi.fn(), clientX: 1, clientY: 2 },
+        {},
+        { file: null },
+      );
+      await vi.waitFor(() => {
+        expect(notice).toHaveBeenCalledWith(
+          'Could not insert annotation from Books/Guide.pdf. Open a Markdown note.',
+          undefined,
+        );
+      });
+      expect(resolve).not.toHaveBeenCalled();
+    } finally {
+      transfer.clearDrop();
+      view.destroy();
+    }
+  });
+
   it('contains annotation transfer failures without exposing card action buttons', async () => {
     const reader = await loadedReader(DEFAULT_DATA, documentSession('transfer'));
-    const controller = (
-      reader.view as unknown as {
-        controller: {
-          services: {
-            annotationTransfer?: {
-              build(annotation: DocumentAnnotation, file: TFile): unknown;
-              copyAnnotationLink(annotation: DocumentAnnotation, file: TFile): Promise<void>;
-            };
-          };
-        };
-      }
-    ).controller;
-    const transfer = controller.services.annotationTransfer;
-    const file = reader.view.file;
-    if (transfer === undefined || file === null) throw new Error('Expected annotation transfer.');
+    const { transfer, file } = readerTransfer(reader.view);
     const item = {
       ...({} as DocumentAnnotation),
       identity: { kind: 'stable' as const, id: 'committed-one' as never },
@@ -381,6 +421,7 @@ describe('AbyssDocumentsPlugin', () => {
     const register = vi.spyOn(plugin, 'register');
     const loadRuntime = vi.spyOn(PdfRuntimeLoader.prototype, 'load');
     const disposeRuntime = vi.spyOn(PdfRuntimeLoader.prototype, 'dispose');
+    const clearDrop = vi.spyOn(AnnotationTransferService.prototype, 'clearDrop');
 
     await plugin.onload();
 
@@ -393,10 +434,9 @@ describe('AbyssDocumentsPlugin', () => {
     expect(creator(leaf.asOriginalType3__())).toBeInstanceOf(AbyssDocumentView);
     expect(loadRuntime).not.toHaveBeenCalled();
 
-    const cleanup = register.mock.calls[register.mock.calls.length - 1]?.[0];
-    if (cleanup === undefined) throw new Error('Expected runtime cleanup registration.');
-    cleanup();
+    for (const [cleanup] of [...register.mock.calls].reverse()) cleanup();
     expect(disposeRuntime).toHaveBeenCalledOnce();
+    expect(clearDrop).toHaveBeenCalledOnce();
   });
 
   it('hands a PDF opened by the core view to the registered document view', async () => {
@@ -484,7 +524,7 @@ describe('AbyssDocumentsPlugin', () => {
     const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
     const leaf = app.workspace.getLeaf(false);
     const ephemeral = {
-      subpath: '#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4',
+      subpath: '#page=2&annotation=12R',
     };
     await leaf.setViewState({ type: 'pdf', state: { file: 'Books/Guide.pdf' } });
     vi.spyOn(leaf.view, 'getEphemeralState').mockReturnValue(ephemeral);
@@ -511,7 +551,7 @@ describe('AbyssDocumentsPlugin', () => {
     const leaf = app.workspace.getLeaf(false);
     await leaf.setViewState({ type: 'pdf', state: { file: 'Books/Guide.pdf' } });
     const setViewState = vi.spyOn(leaf, 'setViewState');
-    const subpath = '#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4';
+    const subpath = '#page=2&annotation=12R';
     const sourceContainer = leaf.view.containerEl;
     document.body.append(sourceContainer);
     const link = sourceContainer.createEl('a');
@@ -532,13 +572,124 @@ describe('AbyssDocumentsPlugin', () => {
     sourceContainer.remove();
   });
 
+  it.each([
+    ['cm-hmd-internal-link', '[[Моя книга (2023).pdf#page=2&annotation=9R|Книга, p. 2]]'],
+    ['cm-link', '[Книга, p. 2](Моя%20книга%20(2023).pdf#page=2&annotation=9R)'],
+  ])(
+    'retains the clicked %s destination even when the editor only shows its alias',
+    async (style, link) => {
+      const path = 'Моя книга (2023).pdf';
+      const app = App.createConfigured__({ files: { [path]: '' } });
+      const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+      const leaf = app.workspace.getLeaf(false);
+      await leaf.setViewState({ type: 'pdf', state: { file: path } });
+      const setState = vi.spyOn(leaf, 'setViewState');
+      document.body.append(leaf.view.containerEl);
+      const editor = new EditorView({
+        parent: leaf.view.containerEl,
+        doc: `[[Моя книга (2023).pdf#page=2&annotation=7R|Книга, p. 2]]\n${link}`,
+      });
+      const line = editor.contentDOM.querySelector<HTMLElement>('.cm-line:last-child');
+      if (line === null) throw new Error('Missing editor line');
+      line.classList.add(style);
+      try {
+        await plugin.onload();
+        line.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+        app.workspace.trigger('layout-change');
+        await vi.waitFor(() => {
+          expect(setState).toHaveBeenCalledWith({
+            type: DOCUMENT_VIEW_TYPE,
+            state: { file: path, subpath: '#page=2&annotation=9R' },
+          });
+        });
+      } finally {
+        editor.destroy();
+        leaf.view.containerEl.remove();
+      }
+    },
+  );
+
+  it('drops reader callouts at the pointer and leaves unrelated or handled drops alone', async () => {
+    const { app, plugin, createView } = readerStartup();
+    await plugin.onload();
+    createView();
+    const view = new EditorView({ parent: document.body, doc: 'Heading\n\nBody' });
+    try {
+      const coords = vi.spyOn(view, 'posAtCoords').mockReturnValue(9);
+      const replaceRange = vi.fn();
+      const lines = ['Heading', '', 'Body'];
+      const editor = {
+        offsetToPos: (pos: number) => ({ line: 2, ch: pos - 9 }),
+        getLine: (line: number) => lines[line] ?? '',
+        lineCount: () => lines.length,
+        replaceRange,
+      };
+      const markdown = '> [!quote]+ Idea\n> > Quote';
+      const data = new Map<string, string>([['text/plain', markdown]]);
+      const drop = (handled = false) => {
+        const event = {
+          clientX: 45,
+          clientY: 76,
+          target: view.contentDOM,
+          dataTransfer: { getData: (type: string) => data.get(type) ?? '' },
+          defaultPrevented: handled,
+          preventDefault: vi.fn(),
+        };
+        app.workspace.trigger('editor-drop', event, editor, {});
+        return event.preventDefault;
+      };
+      expect(drop()).not.toHaveBeenCalled();
+      applyAnnotationTransfer(
+        { setData: (type, value) => data.set(type, value) },
+        { plain: markdown, markdown, href: '#page=1&annotation=7R' },
+      );
+      expect(drop(true)).not.toHaveBeenCalled();
+      expect(replaceRange).not.toHaveBeenCalled();
+      expect(drop()).toHaveBeenCalledOnce();
+      expect(coords).toHaveBeenCalledWith({ x: 45, y: 76 }, false);
+      expect(replaceRange).toHaveBeenCalledWith(`${markdown}\n\n`, { line: 2, ch: 0 });
+      lines.splice(0, lines.length, '> [!quote]', '> previous', '', 'Body');
+      drop();
+      expect(replaceRange).toHaveBeenLastCalledWith(`\n${markdown}\n`, { line: 2, ch: 0 });
+      lines.splice(2, 2, '> final');
+      coords.mockReturnValue(16);
+      drop();
+      expect(replaceRange).toHaveBeenLastCalledWith(`\n\n${markdown}`, { line: 2, ch: 7 });
+    } finally {
+      view.destroy();
+    }
+  });
+
+  it('keeps the annotation destination when a modified click opens another tab', async () => {
+    const app = App.createConfigured__({ files: { 'Books/Guide.pdf': '', 'Source.md': '' } });
+    const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+    const source = app.workspace.getLeaf(false);
+    await source.setViewState({ type: 'markdown', state: { file: 'Source.md' } });
+    document.body.append(source.view.containerEl);
+    const link = source.view.containerEl.createEl('a', { cls: 'internal-link' });
+    link.dataset['href'] = 'Books/Guide.pdf#page=2&annotation=12R';
+    await plugin.onload();
+    link.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
+    const destination = app.workspace.getLeaf(true);
+    await destination.setViewState({ type: 'pdf', state: { file: 'Books/Guide.pdf' } });
+    const setState = vi.spyOn(destination, 'setViewState');
+    app.workspace.trigger('layout-change');
+    await vi.waitFor(() => {
+      expect(setState).toHaveBeenCalledWith({
+        type: DOCUMENT_VIEW_TYPE,
+        state: { file: 'Books/Guide.pdf', subpath: '#page=2&annotation=12R' },
+      });
+    });
+    source.view.containerEl.remove();
+  });
+
   it('consumes an exact annotation-link intent after the document view resolves it', async () => {
     const app = App.createConfigured__({ files: { 'Books/Guide.pdf': '' } });
     const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
     const leaf = app.workspace.getLeaf(false);
     await leaf.setViewState({ type: 'pdf', state: { file: 'Books/Guide.pdf' } });
     const setViewState = vi.spyOn(leaf, 'setViewState');
-    const subpath = '#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4';
+    const subpath = '#page=2&annotation=12R';
     const sourceContainer = leaf.view.containerEl;
     document.body.append(sourceContainer);
     const link = sourceContainer.createEl('a');
@@ -639,13 +790,12 @@ describe('AbyssDocumentsPlugin', () => {
     link.className = 'internal-link';
 
     await plugin.onload();
-    link.dataset['href'] =
-      'Books/Guide.pdf#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4';
+    link.dataset['href'] = 'Books/Guide.pdf#page=2&annotation=12R';
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 1 }));
     document.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    link.dataset['href'] = 'Books/Guide.pdf#annotation=&page=2&fingerprint=x';
+    link.dataset['href'] = 'Books/Guide.pdf#page=2&annotation=';
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-    link.dataset['href'] = 'Notes/Guide.md#annotation=12R&page=2&fingerprint=x';
+    link.dataset['href'] = 'Notes/Guide.md#page=2&annotation=12R';
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
     app.workspace.trigger('file-open', pdfFile(app));
 
@@ -676,8 +826,7 @@ describe('AbyssDocumentsPlugin', () => {
     document.body.append(sourceView.containerEl);
     const link = sourceView.containerEl.createEl('a');
     link.className = 'internal-link';
-    link.dataset['href'] =
-      '../Books/Guide.pdf#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4';
+    link.dataset['href'] = '../Books/Guide.pdf#page=2&annotation=12R';
     const resolve = vi.spyOn(app.metadataCache, 'getFirstLinkpathDest');
     await app.workspace.getLeaf(true).setViewState({
       type: 'markdown',
@@ -693,16 +842,8 @@ describe('AbyssDocumentsPlugin', () => {
 
   it.each([
     ['foreign fragment', 'Books/Guide.pdf#heading', false],
-    [
-      'missing target',
-      'Books/Missing.pdf#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4',
-      false,
-    ],
-    [
-      'stale intent',
-      'Books/Guide.pdf#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4',
-      true,
-    ],
+    ['missing target', 'Books/Missing.pdf#page=2&annotation=12R', false],
+    ['stale intent', 'Books/Guide.pdf#page=2&annotation=12R', true],
   ])('does not carry a %s into a later PDF handoff', async (_case, href, stale) => {
     const app = App.createConfigured__({ files: { 'Books/Guide.pdf': '' } });
     const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
@@ -736,8 +877,7 @@ describe('AbyssDocumentsPlugin', () => {
     const resolve = vi.spyOn(app.metadataCache, 'getFirstLinkpathDest');
     const link = document.body.createEl('a');
     link.className = 'internal-link';
-    link.dataset['href'] =
-      'Books/Guide.pdf#annotation=12R&page=2&fingerprint=rectangle%3A1%2C2%2C3%2C4';
+    link.dataset['href'] = 'Books/Guide.pdf#page=2&annotation=12R';
 
     await plugin.onload();
     const cleanups = (plugin as unknown as { cleanups__: Array<() => unknown> }).cleanups__;
@@ -1063,12 +1203,12 @@ describe('AbyssDocumentsPlugin', () => {
     ).toHaveLength(2);
     expect(mount).not.toHaveBeenCalled();
     const closing = first.onUnloadFile(pdfFile(app));
-    finish?.({ ...DEFAULT_DATA, profileByFingerprint: { one: 'dark' } });
+    finish?.({ ...DEFAULT_DATA, profile: 'dark' });
     await Promise.all([...pending, closing]);
     expect(mount).toHaveBeenCalledOnce();
     expect(first.contentEl.querySelector('[data-region="document"]')).toBeNull();
     expect(second.contentEl.querySelector('[data-region="document"]')).not.toBeNull();
-    expect(plugin.data.profileByFingerprint).toEqual({ one: 'dark' });
+    expect(plugin.data.profile).toBe('dark');
     await open(createView());
     expect(load).toHaveBeenCalledOnce();
   });
@@ -1087,7 +1227,7 @@ describe('AbyssDocumentsPlugin', () => {
     load.mockRejectedValueOnce(new Error('Read failed'));
     const view = createView();
     await view.setState(
-      { file: 'Books/Guide.pdf', subpath: '#annotation=12R&page=2&fingerprint=note' },
+      { file: 'Books/Guide.pdf', subpath: '#page=2&annotation=12R' },
       { history: false },
     );
     expect(mount).not.toHaveBeenCalled();
@@ -1096,7 +1236,7 @@ describe('AbyssDocumentsPlugin', () => {
     expect(view.contentEl.textContent).toContain('Could not read the reader settings.');
     view.contentEl.querySelector<HTMLButtonElement>('[data-action="retry"]')?.click();
     await vi.waitFor(() => {
-      expect(resolve).toHaveBeenCalledExactlyOnceWith({ id: '12R', page: 2, fingerprint: 'note' });
+      expect(resolve).toHaveBeenCalledExactlyOnceWith({ id: '12R', page: 2 });
     });
     expect(mount).toHaveBeenCalledOnce();
     expect(load).toHaveBeenCalledTimes(2);
@@ -1215,37 +1355,117 @@ describe('AbyssDocumentsPlugin', () => {
       .querySelector<HTMLButtonElement>('.abyss-documents-settings [data-action="save"]')
       ?.click();
     await vi.waitFor(() => {
-      expect(reader.plugin.data.profileByFingerprint['theme']).toBe('custom');
+      expect(reader.plugin.data.profile).toBe('custom');
     });
     expect(reader.plugin.data.custom.background).toBe('#abcdef');
-    expect(refresh).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledWith();
+    expect(refresh).toHaveBeenCalledWith('profile');
     expect(session.setReadingColors).toHaveBeenLastCalledWith(
       expect.objectContaining({ pageColors: reader.plugin.data.custom }),
     );
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
 
+  it('shares profile, layout and image inversion across open and new readers without echoing writes', async () => {
+    const { app, plugin, createView, open } = readerStartup();
+    const [first, second, third] = [
+      documentSession('a'),
+      documentSession('b'),
+      documentSession('c'),
+    ] as const;
+    vi.spyOn(PdfDocumentAdapter.prototype, 'open')
+      .mockResolvedValueOnce(first.session)
+      .mockResolvedValueOnce(second.session)
+      .mockResolvedValueOnce(third.session);
+    const save = vi.spyOn(plugin, 'saveData');
+    const menus = capturedMenuItems();
+    await plugin.onload();
+    const source = createView();
+    const peer = createView();
+    await open(source);
+    await open(peer);
+    vi.spyOn(app.workspace, 'getLeavesOfType').mockReturnValue([
+      { view: source },
+      { view: peer },
+    ] as unknown as ReturnType<typeof app.workspace.getLeavesOfType>);
+    source.contentEl.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    for (const choice of ['Sepia', 'Two pages', 'Invert images']) {
+      const item = menus.find((entry) => entry.title === choice);
+      if (item === undefined) throw new Error(`Missing reader choice ${choice}`);
+      item.click();
+    }
+    await vi.waitFor(() => {
+      expect(second.viewport.imagesInverted).toBe(true);
+    });
+    const fresh = createView();
+    await open(fresh);
+    for (const reader of [first, second, third]) {
+      expect(reader.setReadingColors).toHaveBeenLastCalledWith(resolved(BUILTIN_PROFILES.sepia));
+      expect(reader.setLayout).toHaveBeenLastCalledWith({
+        pages: 'facing',
+        scrolling: 'continuous',
+      });
+      expect(reader.viewport.imagesInverted).toBe(true);
+    }
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(JSON.stringify(save.mock.calls)).not.toContain('ByFingerprint');
+    for (const view of [source, peer, fresh])
+      if (view.file !== null) await view.onUnloadFile(view.file);
+  });
+
+  it('resynchronizes tabs with the last saved choice if a rapid second change fails', async () => {
+    const { app, plugin, createView, open } = readerStartup();
+    const first = documentSession('first');
+    const second = documentSession('second');
+    vi.spyOn(PdfDocumentAdapter.prototype, 'open')
+      .mockResolvedValueOnce(first.session)
+      .mockResolvedValueOnce(second.session);
+    const save = vi
+      .spyOn(plugin, 'saveData')
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('disk full'));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const menus = capturedMenuItems();
+    await plugin.onload();
+    const source = createView();
+    const peer = createView();
+    await open(source);
+    await open(peer);
+    vi.spyOn(app.workspace, 'getLeavesOfType').mockReturnValue([
+      { view: source },
+      { view: peer },
+    ] as unknown as ReturnType<typeof app.workspace.getLeavesOfType>);
+    source.contentEl.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    menus.find((entry) => entry.title === 'Sepia')?.click();
+    menus.find((entry) => entry.title === 'Dark')?.click();
+    await vi.waitFor(() => {
+      expect(log).toHaveBeenCalledOnce();
+    });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(plugin.data.profile).toBe('sepia');
+    for (const reader of [first, second])
+      expect(reader.setReadingColors).toHaveBeenLastCalledWith(resolved(BUILTIN_PROFILES.sepia));
+    for (const view of [source, peer]) if (view.file !== null) await view.onUnloadFile(view.file);
+  });
+
   it('restores image inversion and saves an explicit off choice separately from document colors', async () => {
     const session = documentSession('book');
     const menus = capturedMenuItems();
-    const reader = await loadedReader(
-      { ...DEFAULT_DATA, imageInversionByFingerprint: { book: true, other: true } },
-      session,
-    );
+    const reader = await loadedReader({ ...DEFAULT_DATA, invertImages: true }, session);
     expect(session.viewport.imagesInverted).toBe(true);
     reader.view.contentEl.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
     menus.find((item) => item.title === 'Invert images')?.click();
     expect(session.viewport.imagesInverted).toBe(false);
     await vi.waitFor(() => {
-      expect(reader.plugin.data.imageInversionByFingerprint).toEqual({ book: false, other: true });
+      expect(reader.plugin.data.invertImages).toBe(false);
     });
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
-  it('restores and saves per-document profiles through the loaded plugin data store', async () => {
+  it('restores and saves shared profiles through the loaded plugin data store', async () => {
     const fingerprint = 'stable-fingerprint';
     const data: PluginData = {
       ...DEFAULT_DATA,
-      profileByFingerprint: { [fingerprint]: 'dark' },
+      profile: 'dark',
     };
     const session = documentSession(fingerprint);
     const entries = capturedMenuItems();
@@ -1262,9 +1482,9 @@ describe('AbyssDocumentsPlugin', () => {
       expect(reader.saveData).toHaveBeenCalledOnce();
     });
 
-    expect(reader.plugin.data.profileByFingerprint).toEqual({ [fingerprint]: 'light' });
+    expect(reader.plugin.data.profile).toBe('light');
     expect(reader.saveData.mock.calls[0]?.[0]).toMatchObject({
-      profileByFingerprint: { [fingerprint]: 'light' },
+      profile: 'light',
     });
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
@@ -1286,12 +1506,12 @@ describe('AbyssDocumentsPlugin', () => {
     expect(save).not.toHaveBeenCalled();
   });
 
-  it('restores and saves per-document layouts through the loaded plugin data store', async () => {
+  it('restores and saves shared layouts through the loaded plugin data store', async () => {
     const fingerprint = 'layout-fingerprint';
     const remembered = { pages: 'facing', scrolling: 'page-by-page' } as const;
     const data: PluginData = {
       ...DEFAULT_DATA,
-      layoutByFingerprint: { [fingerprint]: remembered },
+      layout: remembered,
     };
     const session = documentSession(fingerprint);
     const entries = capturedMenuItems();
@@ -1308,12 +1528,12 @@ describe('AbyssDocumentsPlugin', () => {
       expect(reader.saveData).toHaveBeenCalledOnce();
     });
 
-    expect(reader.plugin.data.layoutByFingerprint[fingerprint]).toEqual({
+    expect(reader.plugin.data.layout).toEqual({
       pages: 'single',
       scrolling: 'page-by-page',
     });
     expect(reader.saveData.mock.calls[0]?.[0]).toMatchObject({
-      layoutByFingerprint: { [fingerprint]: { pages: 'single', scrolling: 'page-by-page' } },
+      layout: { pages: 'single', scrolling: 'page-by-page' },
     });
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });

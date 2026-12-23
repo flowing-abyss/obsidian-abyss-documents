@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE, DEFAULT_PALETTE, validPalette } from './settings.js';
 describe('reader defaults', () => {
   it('keeps the annotation template and eight semantic slots', () => {
-    expect(DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE).toBe('> {{quote}}\n\n{{comment}}\n\n{{link}}');
+    expect(DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE).toContain('> [!quote');
+    expect(DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE).toContain('> > - {{link}}');
     expect({ palette: DEFAULT_PALETTE }).toEqual({
       palette: [
         { name: 'Yellow', color: '#ffd400', meaning: '' },

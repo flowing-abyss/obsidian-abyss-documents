@@ -87,7 +87,9 @@ function canStart(event: PointerEvent, target: EventTarget | null): target is El
     return false;
   return (
     event.shiftKey ||
-    element.closest('.textLayer span,.annotationLayer,.annotationEditorLayer') === null
+    element.closest(
+      '.textLayer span,.annotationLayer,.annotationEditorLayer,[data-abyss-markup]',
+    ) === null
   );
 }
 

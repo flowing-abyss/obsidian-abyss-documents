@@ -1,12 +1,15 @@
 import {
+  DEFAULT_READER_LAYOUT,
   isReaderLayout,
   isReadingProfileId,
   type ReaderLayout,
-  type ReadingProfileId,
+  type ReadingPreferences,
 } from './document-core/reading.js';
+import { annotationTemplateError } from './reader/annotation-template.js';
 import { DEFAULT_CUSTOM_PROFILE } from './reader/reading-profiles.js';
 import {
   ANNOTATION_TOOLS,
+  DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
   DEFAULT_PALETTE,
   DEFAULT_TOOLS,
   isColor,
@@ -16,27 +19,26 @@ import {
   type WritableAnnotationTool,
 } from './settings.js';
 
-export interface PluginData {
+export interface PluginData extends ReadingPreferences {
   readonly schemaVersion: 3;
+  readonly annotationFormat: string;
   readonly tools: readonly WritableAnnotationTool[];
   readonly palette: readonly AnnotationPaletteEntry[];
   readonly custom: PageColors;
-  readonly profileByFingerprint: Readonly<Record<string, ReadingProfileId>>;
-  readonly imageInversionByFingerprint: Readonly<Record<string, boolean>>;
-  readonly layoutByFingerprint: Readonly<Record<string, ReaderLayout>>;
 }
 
 export const DEFAULT_DATA: PluginData = {
   schemaVersion: 3,
+  annotationFormat: DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
   tools: DEFAULT_TOOLS,
   palette: DEFAULT_PALETTE,
   custom: {
     background: DEFAULT_CUSTOM_PROFILE.background,
     foreground: DEFAULT_CUSTOM_PROFILE.foreground,
   },
-  profileByFingerprint: {},
-  imageInversionByFingerprint: {},
-  layoutByFingerprint: {},
+  profile: 'default',
+  invertImages: 'auto',
+  layout: DEFAULT_READER_LAYOUT,
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -45,25 +47,81 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function documentChoices(
-  data: Record<string, unknown>,
-): Pick<PluginData, 'layoutByFingerprint' | 'profileByFingerprint'> {
-  const layoutByFingerprint: Record<string, ReaderLayout> = {};
-  for (const [key, layout] of Object.entries(record(data['layoutByFingerprint']))) {
-    if (isReaderLayout(layout) && key !== '__proto__')
-      layoutByFingerprint[key] = { pages: layout.pages, scrolling: layout.scrolling };
+// Earlier schema 3 snapshots stored preferences per PDF without timestamps.
+// Only carry a choice forward if all valid entries agree.
+function sharedChoice<T>(
+  [current, previous]: [unknown, unknown],
+  valid: (value: unknown) => value is T,
+  fallback: T,
+  equal: (a: T, b: T) => boolean = (a, b) => a === b,
+): T {
+  if (current !== undefined) return valid(current) ? current : fallback;
+  let choice: T | undefined;
+  for (const [id, value] of Object.entries(record(previous))) {
+    if (id === '__proto__' || !valid(value)) continue;
+    if (choice !== undefined && !equal(choice, value)) return fallback;
+    choice = value;
   }
-  const profileByFingerprint: Record<string, ReadingProfileId> = {};
-  for (const [key, profile] of Object.entries(record(data['profileByFingerprint']))) {
-    if (isReadingProfileId(profile) && key !== '__proto__') profileByFingerprint[key] = profile;
-  }
-  return { layoutByFingerprint, profileByFingerprint };
+  return choice ?? fallback;
+}
+
+function readingPreferences(data: Record<string, unknown>): ReadingPreferences {
+  const { pages, scrolling } = sharedChoice<ReaderLayout>(
+    [data['layout'], data['layoutByFingerprint']],
+    isReaderLayout,
+    DEFAULT_READER_LAYOUT,
+    (left, right) => left.pages === right.pages && left.scrolling === right.scrolling,
+  );
+  return {
+    layout: { pages, scrolling },
+    profile: sharedChoice(
+      [data['profile'], data['profileByFingerprint']],
+      isReadingProfileId,
+      DEFAULT_DATA.profile,
+    ),
+    invertImages: sharedChoice(
+      [data['invertImages'], data['imageInversionByFingerprint']],
+      (value): value is ReadingPreferences['invertImages'] =>
+        typeof value === 'boolean' || value === 'auto',
+      DEFAULT_DATA.invertImages,
+    ),
+  };
 }
 
 function readTools(value: unknown): readonly WritableAnnotationTool[] {
   if (!Array.isArray(value)) return DEFAULT_TOOLS;
   const tools = ANNOTATION_TOOLS.map(({ tool }) => tool).filter((tool) => value.includes(tool));
   return tools.length === value.length ? tools : DEFAULT_TOOLS;
+}
+
+// The previous default was persisted even when only unrelated preferences changed.
+const INITIAL_ANNOTATION_TEMPLATE = `> [!quote{% if color %}|{{color}}{% endif %}]+ {{title}}{% if created %} · {{created}}{% endif %}
+{% if quote %}
+> > {{quote}}
+{% endif %}
+> > - {{link}}
+{% if comment %}
+>
+> {{comment}}
+{% endif %}`;
+
+const DASH_ANNOTATION_TEMPLATE = `${INITIAL_ANNOTATION_TEMPLATE.replace(
+  '> > - {{link}}',
+  '{% if image %}\n> > {{image}}\n{% endif %}\n> > – {{link}}',
+)}\n`;
+
+function readAnnotationFormat(data: Record<string, unknown>): string {
+  const value = data['annotationFormat'];
+  const useDefault = data['useDefaultAnnotationFormat'];
+  const previousDefault =
+    value === INITIAL_ANNOTATION_TEMPLATE ||
+    value === `${INITIAL_ANNOTATION_TEMPLATE}\n` ||
+    value === DASH_ANNOTATION_TEMPLATE;
+  if (useDefault === true || (useDefault === undefined && previousDefault))
+    return DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE;
+  return typeof value === 'string' && annotationTemplateError(value) === null
+    ? value
+    : DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE;
 }
 
 function readData(value: unknown): PluginData {
@@ -73,25 +131,20 @@ function readData(value: unknown): PluginData {
   const { background, foreground } = record(data['custom']);
   return {
     schemaVersion: DEFAULT_DATA.schemaVersion,
+    annotationFormat: readAnnotationFormat(data),
     tools: readTools(data['tools']),
     custom:
       isColor(background) && isColor(foreground) ? { background, foreground } : DEFAULT_DATA.custom,
     palette: validPalette(palette)
       ? palette.map(({ name, color, meaning }) => ({ name, color, meaning }))
       : DEFAULT_PALETTE,
-    imageInversionByFingerprint: Object.fromEntries(
-      Object.entries(record(data['imageInversionByFingerprint'])).filter(
-        (entry): entry is [string, boolean] =>
-          typeof entry[1] === 'boolean' && entry[0] !== '__proto__',
-      ),
-    ),
-    ...documentChoices(data),
+    ...readingPreferences(data),
   };
 }
 
 interface PluginDataPersistence {
   loadData(): Promise<unknown>;
-  saveData(data: PluginData): Promise<void>;
+  saveData(data: PluginData & { useDefaultAnnotationFormat: boolean }): Promise<void>;
 }
 
 export class PluginDataStore {
@@ -113,7 +166,10 @@ export class PluginDataStore {
   update(mutator: (data: PluginData) => PluginData): Promise<void> {
     const update = this.writeQueue.then(async () => {
       const next = mutator(this.snapshot);
-      await this.persistence.saveData(next);
+      await this.persistence.saveData({
+        ...next,
+        useDefaultAnnotationFormat: next.annotationFormat === DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
+      });
       this.currentSnapshot = next;
     });
     this.writeQueue = update.catch(() => undefined);

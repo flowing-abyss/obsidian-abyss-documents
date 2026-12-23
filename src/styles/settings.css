@@ -88,6 +88,7 @@
   --icon-size: var(--icon-m);
 }
 
+.abyss-documents .abyss-option-preview[data-preview='format'],
 .abyss-documents .abyss-option-preview[data-preview='tools'],
 .abyss-documents .abyss-option-preview[data-preview='export'] {
   --icon-size: var(--icon-s);
@@ -415,4 +416,68 @@
   .abyss-documents .abyss-color-row [type='text'] {
     font-size: max(16px, var(--abyss-label));
   }
+}
+
+@supports (color: attr(data-callout-metadata type(<color>))) and (color: revert-rule) {
+  /* stylelint-disable plugin/no-unsupported-browser-features -- Guarded above. Older engines keep the theme's quote color. */
+  .callout[data-callout='quote']:where([data-callout-metadata^='#']) {
+    --callout-color: attr(data-callout-metadata type(<color>), revert-rule);
+  }
+  /* stylelint-enable plugin/no-unsupported-browser-features */
+}
+
+.abyss-documents .abyss-format-template {
+  width: 100%;
+  min-height: 10em;
+  resize: vertical;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-small);
+  line-height: 1.5;
+  padding: var(--size-4-3);
+}
+
+.abyss-documents .abyss-format-summary {
+  margin-block-start: var(--size-4-3);
+  cursor: pointer;
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.abyss-documents .abyss-format-keys {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  align-items: center;
+  gap: var(--size-4-1) var(--size-4-3);
+  margin-block: var(--size-4-3);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.abyss-documents .abyss-format-key {
+  min-height: var(--abyss-field);
+  justify-self: start;
+  height: auto;
+  font-family: var(--font-monospace);
+  font-size: var(--font-ui-smaller);
+  padding: var(--size-2-2) var(--size-4-2);
+  background: var(--background-secondary);
+  box-shadow: none;
+  color: var(--text-normal);
+}
+
+.abyss-documents .abyss-format-key:hover {
+  background: var(--background-modifier-hover);
+}
+
+.abyss-documents .abyss-format-help {
+  display: grid;
+  gap: var(--size-4-2);
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.abyss-documents .abyss-format-example {
+  color: var(--text-normal);
+  white-space: pre-wrap;
 }

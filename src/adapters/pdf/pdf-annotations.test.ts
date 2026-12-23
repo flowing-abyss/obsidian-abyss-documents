@@ -5,13 +5,48 @@ import {
   endPluginActivation,
   readerPerformanceSnapshot,
 } from '../../reader-performance.js';
-import { extractAnnotations } from './pdf-annotations.js';
+import { extractAnnotations, mapPdfAnnotation } from './pdf-annotations.js';
 
 function page(annotations: Array<Record<string, unknown>>) {
   return { getAnnotations: vi.fn(async () => annotations), view: [0, 0, 600, 800] };
 }
 
 describe('extractAnnotations', () => {
+  it('reads PDF.js timestamps and links only to saved object references', () => {
+    const raw = {
+      annotationType: 9,
+      creationDate: 'D:20261223165000',
+      modificationDate: 'D:20261223185100Z',
+    };
+    const mark = mapPdfAnnotation({ ...raw, id: 'annot_p0_1' }, page([]), 0, 0);
+    expect(mark.identity).toMatchObject({ linkId: null });
+    expect(mark.createdAt).toBe('2026-12-23T16:50:00.000Z');
+    expect(mark.modifiedAt).toBe('2026-12-23T18:51:00.000Z');
+    expect(mapPdfAnnotation({ ...raw, id: '23R1' }, page([]), 0, 0).identity).toEqual({
+      kind: 'stable',
+      id: '23R1',
+    });
+  });
+
+  it('keeps the PDF object reference separate from the page-scoped editor identity', () => {
+    const raw = {
+      annotationType: 10,
+      abyssId: 'abc',
+      abyssKind: 'underline',
+      rect: [0, 0, 20, 10],
+    };
+    expect(mapPdfAnnotation({ ...raw, id: '127R' }, page([]), 2, 0).identity).toEqual({
+      kind: 'stable',
+      id: 'abc@2',
+      linkId: '127R',
+    });
+    expect(mapPdfAnnotation(raw, page([]), 2, 0).identity).toEqual({
+      kind: 'stable',
+      id: 'abc@2',
+      linkId: null,
+    });
+  });
+
   it('keeps the FreeText caption separate and protects a distinct popup from edits', async () => {
     const result: DocumentAnnotation[] = [];
     const label = {
@@ -158,7 +193,7 @@ describe('extractAnnotations', () => {
     );
 
     expect(batches.flat().map(({ identity }) => identity)).toEqual([
-      { kind: 'stable', id: 'highlight-with-comment' },
+      { kind: 'stable', id: 'highlight-with-comment', linkId: null },
     ]);
   });
 
@@ -195,7 +230,7 @@ describe('extractAnnotations', () => {
 
     const annotations = batches.flat();
     expect(annotations.map(({ identity }) => identity)).toEqual(
-      fixtures.slice(6).map(({ id }) => ({ kind: 'stable', id })),
+      fixtures.slice(6).map(({ id }) => ({ kind: 'stable', id, linkId: null })),
     );
     expect(annotations.map(({ type, externalType }) => ({ type, externalType }))).toEqual([
       { type: 'highlight', externalType: undefined },
