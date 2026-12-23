@@ -388,6 +388,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private mountedAnnotationSnapshots = new Map<string, ViewportAnnotationSnapshot>();
   private lastQuery = '';
   private readonly failedPages = new Set<number>();
+  private initialLayoutPending = false;
   private pagesInitialized = false;
   private imageInversion?: boolean;
   private requestedPageColors: ResolvedReadingProfile['pageColors'] = null;
@@ -1046,16 +1047,27 @@ export class PdfDocumentViewport implements DocumentViewport {
       }) ?? null;
   }
 
+  private initializePageLayout(): void {
+    const viewer = this.requireMounted(this.viewer);
+    this.initialLayoutPending = false;
+    this.pagesInitialized = true;
+    this.applyPageColors(viewer);
+    this.applyLayout(viewer, this.requestedLayout);
+    this.applyScale(viewer, this.requestedScale, this.scaleRequestRevision);
+    this.flushPendingLocation();
+    this.applyOpeningAnchor();
+  }
+
   private bindEvents(): void {
     this.bind('pagesinit', () => {
-      this.pagesInitialized = true;
-      if (this.viewer !== null) {
-        this.applyPageColors(this.viewer);
-        this.applyLayout(this.viewer, this.requestedLayout);
-        this.applyScale(this.viewer, this.requestedScale, this.scaleRequestRevision);
+      const root = this.requireMounted(this.root);
+      // A verified save may remount a background tab with zero width. PDF.js
+      // would compute a negative fit scale and try to scroll a hidden page.
+      if (this.resizeObserver !== null && (root.clientWidth <= 0 || root.clientHeight <= 0)) {
+        this.initialLayoutPending = true;
+        return;
       }
-      this.flushPendingLocation();
-      this.applyOpeningAnchor();
+      this.initializePageLayout();
     });
     this.bind('pagesloaded', () => {
       // Earlier pages can change size when PDF.js replaces first-page placeholders.
@@ -1937,6 +1949,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private readonly onResize: ResizeObserverCallback = (entries): void => {
     const root = this.root;
     if (root === null) return;
+    const showing = !this.resizeTargetHasArea;
     const rootEntry = entries.find((entry) => entry.target === root);
     if (rootEntry !== undefined) {
       this.resizeTargetHasArea =
@@ -1956,23 +1969,28 @@ export class PdfDocumentViewport implements DocumentViewport {
         currentRoot === null ||
         currentRoot.clientWidth <= 0 ||
         currentRoot.clientHeight <= 0 ||
-        !this.pagesInitialized ||
         this.destroyPromise !== null
       )
         return;
-      const viewer = this.viewer;
-      if (viewer === null) return;
-      this.onRootScroll();
-      const fitScale = this.fitScaleForResize(viewer);
-      if (fitScale !== null) {
-        this.requestedScale = fitScale;
-        this.scaleRequestRevision += 1;
-        this.applyScale(viewer, fitScale, this.scaleRequestRevision);
-        this.events.emit({ type: 'geometry-change', reason: 'refit' });
-      }
-      this.applyOpeningAnchor();
+      if (this.initialLayoutPending) this.initializePageLayout();
+      else if (this.pagesInitialized) this.refitAfterResize(showing);
     });
   };
+
+  private refitAfterResize(showing: boolean): void {
+    const viewer = this.requireMounted(this.viewer);
+    this.onRootScroll();
+    const fitScale = this.fitScaleForResize(viewer);
+    if (fitScale !== null) {
+      this.requestedScale = fitScale;
+      this.scaleRequestRevision += 1;
+      this.applyScale(viewer, fitScale, this.scaleRequestRevision);
+      this.events.emit({ type: 'geometry-change', reason: 'refit' });
+    }
+    this.applyOpeningAnchor();
+    // PDF.js can miss the last scroll frame when the tab is hidden.
+    if (showing) viewer.update();
+  }
 
   private fitScaleForResize(viewer: PdfViewer): ScaleRequest | null {
     let result: ScaleRequest | null = null;

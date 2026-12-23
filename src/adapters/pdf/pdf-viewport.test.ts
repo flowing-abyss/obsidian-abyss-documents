@@ -4135,6 +4135,41 @@ describe('PdfDocumentViewport', () => {
     expect(viewer.currentScale).toBeCloseTo(0.1, 5);
   });
 
+  it('waits for a hidden peer tab to become measurable before fitting and restoring', async () => {
+    let resize!: (width: number) => void;
+    class Resize {
+      constructor(callback: ResizeObserverCallback) {
+        this.observe = (target: Element) => {
+          resize = (width) => {
+            callback(
+              [{ target, contentRect: { width, height: 600 } } as ResizeObserverEntry],
+              this as unknown as ResizeObserver,
+            );
+          };
+        };
+      }
+      readonly observe: (target: Element) => void;
+      readonly disconnect = vi.fn();
+    }
+    vi.stubGlobal('ResizeObserver', Resize);
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const { viewport, root, eventBus, viewer, linkService } = await readingViewport();
+    const width = vi.spyOn(root, 'clientWidth', 'get').mockReturnValue(0);
+    viewport.restoreReadingAnchor({ pageIndex: 1, coordinateSpace: 'page-points-top-left', y: 60 });
+    eventBus.dispatch('pagesinit', {});
+    expect(viewer.currentScaleValue).toBe('auto');
+    expect(linkService.positions).toEqual([]);
+    resize(0);
+    width.mockReturnValue(800);
+    resize(800);
+    await nextFrame();
+    expect(viewer.currentScaleValue).toBe('page-width');
+    expect(linkService.positions).toEqual([[2, 70, 20]]);
+    expect(viewport.readingAnchor).toBeNull();
+  });
+
   it('recomputes fit presets only while the host has area and disconnects on destroy', async () => {
     let resize: ((width?: number, height?: number) => void) | undefined;
     let observedTarget: Element | undefined;
@@ -4232,8 +4267,10 @@ describe('PdfDocumentViewport', () => {
       hostHidden = false;
       hostWidth = 900;
       hostHeight = 700;
+      viewer.update.mockClear();
       resize(900, 700);
       scheduledFrame?.(3);
+      expect(viewer.update).toHaveBeenCalledOnce();
       expect(assignScale).toHaveBeenCalledExactlyOnceWith('page-fit');
       expect(error).not.toHaveBeenCalled();
       resize();

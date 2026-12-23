@@ -979,11 +979,20 @@ describe('PDF reader foundation', () => {
     await browser.keys(Key.Enter);
     await waitForTargetPageCanvas('6');
     const offset = (scroll = false) =>
-      browser.execute((move) => {
+      browser.execute(async (move) => {
         const viewport = document.querySelector<HTMLElement>('[data-document-viewport]');
         const page = viewport?.querySelector<HTMLElement>('.page[data-page-number="6"]');
         if (viewport === null || page == null) throw new Error('Expected the sixth page');
-        if (move) viewport.scrollTop += 170;
+        if (move) {
+          // Deliver the synthetic scroll before detaching its DOM. Close on
+          // the first visible frame, without waiting for any save to finish.
+          viewport.scrollTop += 170;
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+              resolve();
+            });
+          });
+        }
         return viewport.getBoundingClientRect().top - page.getBoundingClientRect().top;
       }, scroll);
     const expected = await offset(true);
