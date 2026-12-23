@@ -1402,49 +1402,73 @@ describe('reader compact toolbar', () => {
       );
       return file.path;
     });
-    await openPdf(workingPath);
-    await expect($(note)).toBeDisplayed();
-    await expect($(area)).not.toExist();
-    await $(note).click();
-    await expect($(note)).toHaveAttribute('aria-pressed', 'true');
-    await browser.keys('1');
-    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
-    await $('[data-annotation-tool="ink"]').click();
-    await expect($('[data-annotation-tool="ink"]')).toHaveAttribute('aria-pressed', 'true');
-    await browser.keys('2');
-    await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'true');
-    await browser.keys('1');
-    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
-    const offset = await browser.execute(() => {
-      const viewport = document.querySelector<HTMLElement>('[data-document-viewport]');
-      if (viewport === null) throw new Error('Missing document viewport');
-      viewport.scrollTop = 90;
-      return viewport.scrollTop;
-    });
-    expect(offset).toBeGreaterThan(0);
-    await $(note).click();
-    await expect($(note)).toHaveAttribute('aria-pressed', 'true');
-    await $('.pdfViewer .page[data-page-number="1"]').click();
-    await $('[data-abyss-markup="text-note"]').waitForExist();
-    const editor = $('[data-annotation-editor-popover]:not([hidden])');
-    await expect(editor).toBeDisplayed();
-    await browser.keys('1');
-    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
-    await expect(editor).not.toBeDisplayed();
-    const after = await browser.execute(
-      () => document.querySelector('[data-document-viewport]')?.scrollTop,
-    );
-    expect(after).toBe(offset);
-    await chooseMenuOption('Customize tools…');
-    await $('.modal [data-action="reset"]').click();
-    await $(save).click();
-    await expect($(area)).toBeDisplayed();
-    await expect($(note)).not.toExist();
-    await closeReaders();
-    await browser.executeObsidian(async ({ app }, path) => {
-      const file = app.vault.getFileByPath(path);
-      if (file !== null) await app.fileManager.trashFile(file);
-    }, workingPath);
+    try {
+      await openPdf(workingPath);
+      await expect($(note)).toBeDisplayed();
+      await expect($(area)).not.toExist();
+      await $(note).click();
+      await expect($(note)).toHaveAttribute('aria-pressed', 'true');
+      await browser.keys('1');
+      await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+      await $('[data-annotation-tool="ink"]').click();
+      await expect($('[data-annotation-tool="ink"]')).toHaveAttribute('aria-pressed', 'true');
+      await browser.keys('2');
+      await expect($('[data-annotation-tool="highlight"]')).toHaveAttribute('aria-pressed', 'true');
+      await browser.keys('1');
+      await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+      const offset = await browser.execute(() => {
+        const viewport = document.querySelector<HTMLElement>('[data-document-viewport]');
+        if (viewport === null) throw new Error('Missing document viewport');
+        viewport.scrollTop = 90;
+        return viewport.scrollTop;
+      });
+      expect(offset).toBeGreaterThan(0);
+      await $(note).click();
+      await expect($(note)).toHaveAttribute('aria-pressed', 'true');
+      const point = await browser.execute(() => {
+        const viewport = document.querySelector<HTMLElement>('[data-document-viewport]');
+        if (viewport === null) throw new Error('Missing document viewport');
+        const bounds = viewport.getBoundingClientRect();
+        return {
+          scroll: viewport.scrollTop,
+          x: Math.round(bounds.left + bounds.width / 2),
+          y: Math.round(bounds.top + bounds.height / 3),
+        };
+      });
+      expect(point.scroll).toBe(offset);
+      // Clicking an entire partially visible page makes WebDriver scroll it into view.
+      await browser
+        .action('pointer')
+        .move({ origin: 'viewport', x: point.x, y: point.y })
+        .down()
+        .up()
+        .perform();
+      await $('[data-abyss-markup="text-note"]').waitForExist();
+      const editor = $('[data-annotation-editor-popover]:not([hidden])');
+      await expect(editor).toBeDisplayed();
+      const placed = await browser.execute(
+        () => document.querySelector('[data-document-viewport]')?.scrollTop,
+      );
+      expect(placed).toBe(offset);
+      await browser.keys('1');
+      await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+      await expect(editor).not.toBeDisplayed();
+      const after = await browser.execute(
+        () => document.querySelector('[data-document-viewport]')?.scrollTop,
+      );
+      expect(after).toBe(offset);
+    } finally {
+      await chooseMenuOption('Customize tools…');
+      await $('.modal [data-action="reset"]').click();
+      await $(save).click();
+      await expect($(area)).toBeDisplayed();
+      await expect($(note)).not.toExist();
+      await closeReaders();
+      await browser.executeObsidian(async ({ app }, path) => {
+        const file = app.vault.getFileByPath(path);
+        if (file !== null) await app.fileManager.trashFile(file);
+      }, workingPath);
+    }
   });
 
   it('wraps the desktop tools before clipping the overflow menu in a narrow split', async () => {

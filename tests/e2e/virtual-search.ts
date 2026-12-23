@@ -1,14 +1,16 @@
 import { $, $$, browser, expect } from '@wdio/globals';
 
-export async function checkVirtualSearch(): Promise<void> {
+export async function checkVirtualSearch(tap?: (selector: string) => Promise<void>): Promise<void> {
   await $('[data-control="sidebar"]').click();
   await $('[data-tab="search"]').click();
-  await browser.execute(() => {
+  await browser.execute((mobile) => {
     const input = document.querySelector<HTMLInputElement>('[data-document-search]');
     if (input === null) throw new Error('Missing document search.');
     input.value = 'marker';
     input.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+    // Dismiss the soft keyboard before measuring the final virtual row.
+    if (mobile) input.blur();
+  }, browser.isAndroid);
   await browser.waitUntil(
     async () => (await $('[data-search-count]').getText()) === '700 results',
     {
@@ -22,12 +24,17 @@ export async function checkVirtualSearch(): Promise<void> {
     if (list === null) throw new Error('Missing result list.');
     list.scrollTop = list.scrollHeight;
   });
-  const last = $('[data-search-result="page-699-match-0"]');
+  const selector = '[data-search-result="page-699-match-0"]';
+  const last = $(selector);
   await last.waitForDisplayed({ timeout: 10_000 });
   await expect(last.parentElement()).toHaveAttribute('aria-posinset', '700');
   await expect(last.parentElement()).toHaveAttribute('aria-setsize', '700');
   await expect($$('[data-search-result]')).toBeElementsArrayOfSize({ lte: 32 });
   await expect($('[data-search-result="page-0-match-0"]')).not.toExist();
-  await last.click();
+  if (tap === undefined) await last.click();
+  else {
+    await tap(selector);
+    await expect($('[data-region="sidebar"]')).not.toBeDisplayed();
+  }
   await expect($('[data-control="page-field"]')).toHaveValue('700', { wait: 15_000 });
 }

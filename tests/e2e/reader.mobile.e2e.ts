@@ -42,12 +42,53 @@ async function waitForFirstPage(): Promise<void> {
   await $('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)').waitForExist({
     timeout: 20_000,
   });
-  await waitForPdfPageReady();
+  try {
+    await waitForPdfPageReady();
+  } catch (cause) {
+    const state = await browser.executeObsidian(({ app }) => {
+      const leaf = app.workspace.getMostRecentLeaf();
+      const readers = app.workspace.getLeavesOfType('abyss-document-view');
+      return readers.map((reader) => {
+        const view = reader.view as unknown as {
+          controller?: {
+            viewport?: {
+              pagesInitialized?: boolean;
+              resizeFrame?: number | null;
+              viewer?: {
+                getPageView(
+                  index: number,
+                ): { renderingState: number; div: HTMLElement } | undefined;
+              };
+            };
+          };
+        };
+        const viewport = view.controller?.viewport;
+        const page = viewport?.viewer?.getPageView(0);
+        const canvas = page?.div.querySelector<HTMLCanvasElement>('canvas:not(.detailView)');
+        return {
+          recent: reader === leaf,
+          initialized: viewport?.pagesInitialized,
+          resize: viewport?.resizeFrame,
+          rendered: page?.renderingState,
+          size: [canvas?.width, canvas?.height],
+          connected: canvas?.isConnected,
+          page: reader.view.containerEl.querySelector<HTMLInputElement>(
+            '[data-control="page-field"]',
+          )?.value,
+        };
+      });
+    });
+    console.error('Android reader not ready', JSON.stringify(state));
+    throw cause;
+  }
 }
 
 async function closeReaderLeaves(): Promise<void> {
   await browser.executeObsidian(async ({ app }) => {
     for (const leaf of app.workspace.getLeavesOfType('abyss-document-view')) {
+      const controller = (leaf.view as unknown as { controller?: { close(): Promise<void> } })
+        .controller;
+      await controller?.close();
       await leaf.setViewState({ type: 'empty', state: {} });
     }
   });
@@ -421,7 +462,9 @@ describe('PDF reader foundation on Android', () => {
   it('scrolls to the last of 700 search results in a bounded window', async () => {
     await openPdf('Documents/text-700-pages.pdf');
     await waitForFirstPage();
-    await checkVirtualSearch();
+    await checkVirtualSearch(async (selector) => {
+      await browser.execute('mobile: clickGesture', await nativeCenter(selector));
+    });
   });
 
   it('keeps the ten-thousand-annotation mobile panel bounded', async () => {
