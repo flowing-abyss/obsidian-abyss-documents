@@ -137,6 +137,9 @@ export type NavigationTarget = { readonly label: string };
 export interface DocumentViewport {
   /** Exact re-entry point when the reading line includes a tolerance for outline tracking. */
   readonly resumeLocation?: DocumentLocation | null;
+  /** Last position reached by the reader. Passive layout and restoration leave it unchanged. */
+  readonly readingAnchor?: DocumentLocation | null;
+  restoreReadingAnchor?(location: DocumentLocation): void;
   indicateAnnotation?(id: string): boolean;
   indicateLocation?(location: DocumentLocation, target: NavigationTarget): void;
   readonly annotationTargets?: AnnotationTargets;
@@ -144,7 +147,7 @@ export interface DocumentViewport {
   readonly annotationInteraction?: AnnotationInteraction | null;
   readonly pageCount: number;
   mount(host: HTMLElement): Promise<void>;
-  goTo(location: DocumentLocation): Promise<void>;
+  goTo(location: DocumentLocation, options?: { readonly passive: boolean }): Promise<void>;
   setScale?(scale: ReaderScale): void;
   stepScale?(direction: -1 | 1): void;
   setLayout?(layout: ReaderLayout): void;
@@ -160,6 +163,7 @@ export interface DocumentViewport {
 }
 
 export interface DocumentSession {
+  readonly initialReadingPosition?: DocumentLocation | null;
   /** Revision of derived annotations. Reading preferences use the stable descriptor fingerprint. */
   readonly annotationCacheKey?: string;
   readonly annotationCapabilities?: {

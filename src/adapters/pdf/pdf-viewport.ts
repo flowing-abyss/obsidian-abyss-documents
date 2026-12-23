@@ -118,6 +118,28 @@ interface PdfPageViewGeometry {
   };
 }
 
+interface ReadingPage {
+  readonly pdfPage: PDFPageProxy | null;
+  setPdfPage(page: PDFPageProxy): void;
+  readonly viewport: {
+    readonly height: number;
+    readonly scale: number;
+    convertToPdfPoint(x: number, y: number): readonly [number, number];
+  };
+}
+
+interface VisiblePage {
+  readonly id: number;
+  readonly x: number;
+  readonly y: number;
+  readonly view: ReadingPage;
+}
+
+interface NavigationRequest {
+  readonly location: DocumentLocation;
+  readonly passive: boolean;
+}
+
 interface PdfPageViewAnnotationState {
   hasEditableAnnotations?(): boolean;
 }
@@ -367,8 +389,13 @@ export class PdfDocumentViewport implements DocumentViewport {
   private resizeObserver: ResizeObserver | null = null;
   private resizeFrame: number | null = null;
   private resizeTargetHasArea = true;
-  private pendingLocation: DocumentLocation | null = null;
+  private pendingLocation: NavigationRequest | null = null;
   private lastReadingPosition: DocumentLocation | null = null;
+  private movedAnchor: DocumentLocation | null = null;
+  private publishedAnchor: DocumentLocation | null = null;
+  private openingAnchor: { readonly location: DocumentLocation; loading: boolean } | null = null;
+  private passiveNavigation = false;
+  private scrollBaseline = { top: 0, page: 1, height: 0, width: 0 };
   private navigationRequestRevision = 0;
   private navigationLifecycleRevision = 0;
   private requestedLayout: ReaderLayout = { pages: 'single', scrolling: 'continuous' };
@@ -527,10 +554,16 @@ export class PdfDocumentViewport implements DocumentViewport {
     return point === undefined ? undefined : Math.max(0, point[1]);
   }
 
-  async goTo(location: DocumentLocation): Promise<void> {
-    this.arrival?.clear();
+  private beginNavigation(): number {
     this.selectionAbort?.abort();
-    const revision = ++this.navigationRequestRevision;
+    this.openingAnchor = null;
+    this.pendingLocation = null;
+    return ++this.navigationRequestRevision;
+  }
+
+  async goTo(location: DocumentLocation, options?: { readonly passive: boolean }): Promise<void> {
+    this.arrival?.clear();
+    const revision = this.beginNavigation();
     const lifecycleRevision = this.navigationLifecycleRevision;
     this.requireMounted(this.linkService);
     await this.annotationEditorInstance?.abortInteraction(
@@ -538,11 +571,12 @@ export class PdfDocumentViewport implements DocumentViewport {
     );
     if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return;
     this.selectionObserverInstance?.invalidate();
+    const request = { location, passive: options?.passive ?? false };
     if (!this.pagesInitialized) {
-      this.pendingLocation = { ...location };
+      this.pendingLocation = request;
       return;
     }
-    await this.navigateTo(location, revision, lifecycleRevision);
+    await this.navigateTo(request, revision, lifecycleRevision);
     if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return;
     const viewer = this.requireMounted(this.viewer);
     this.refitPageHeight(viewer);
@@ -660,7 +694,7 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   searchAgain(direction: 'next' | 'previous'): void {
     if (this.lastQuery.length === 0 || this.eventBus === null) return;
-    this.selectionAbort?.abort();
+    this.beginNavigation();
     this.dispatchFind(this.lastQuery, direction === 'previous', 'again');
   }
 
@@ -671,9 +705,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     }
     const eventBus = this.requireMounted(this.eventBus);
     const findController = this.requireMounted(this.findController);
-    this.selectionAbort?.abort();
-    this.navigationRequestRevision += 1;
-    this.pendingLocation = null;
+    this.beginNavigation();
     const abortController = new AbortController();
     this.selectionAbort = abortController;
     try {
@@ -954,6 +986,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private registerRootListeners(root: HTMLElement): void {
+    root.addEventListener('scroll', this.onRootScroll);
     root.addEventListener('pointerdown', this.onRootPointerDown, { capture: true });
     root.addEventListener('mousedown', this.onRootMouseDown, { capture: true });
     root.addEventListener('click', this.onRootClick, { capture: true });
@@ -961,6 +994,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private unregisterRootListeners(root: HTMLElement): void {
+    root.removeEventListener('scroll', this.onRootScroll);
     root.removeEventListener('pointerdown', this.onRootPointerDown, { capture: true });
     root.removeEventListener('mousedown', this.onRootMouseDown, { capture: true });
     root.removeEventListener('click', this.onRootClick, { capture: true });
@@ -1008,6 +1042,12 @@ export class PdfDocumentViewport implements DocumentViewport {
         this.applyScale(this.viewer, this.requestedScale, this.scaleRequestRevision);
       }
       this.flushPendingLocation();
+      this.applyOpeningAnchor();
+    });
+    this.bind('pagesloaded', () => {
+      // Earlier pages can change size when PDF.js replaces first-page placeholders.
+      this.onRootScroll();
+      this.applyOpeningAnchor();
     });
     this.bind('pagechanging', (event) => {
       this.onPageChanging(event);
@@ -1394,16 +1434,106 @@ export class PdfDocumentViewport implements DocumentViewport {
     return { ...location, y: location.y + SCROLL_ROUNDING_TOLERANCE_POINTS };
   }
 
+  get readingAnchor(): DocumentLocation | null {
+    // Closing a leaf can run before the browser delivers its next scroll event.
+    this.captureMotion();
+    return this.movedAnchor;
+  }
+
+  private visibleRoot(): HTMLElement | null {
+    const root = this.root;
+    if (
+      !this.pagesInitialized ||
+      root?.isConnected !== true ||
+      root.clientWidth <= 0 ||
+      root.clientHeight <= 0
+    )
+      return null;
+    return root;
+  }
+
+  private resetScrollBaseline(): void {
+    const root = this.root;
+    if (root === null) return;
+    this.scrollBaseline = {
+      top: root.scrollTop,
+      page: this.viewer?.currentPageNumber ?? 1,
+      height: root.clientHeight,
+      width: root.clientWidth,
+    };
+  }
+
+  private movedSinceLayout(root: HTMLElement, viewer: PdfViewer): boolean {
+    const previous = this.scrollBaseline;
+    if (root.clientHeight !== previous.height || root.clientWidth !== previous.width) {
+      this.resetScrollBaseline();
+      return false;
+    }
+    return (
+      root.scrollTop !== previous.top ||
+      (this.requestedLayout.scrolling === 'page-by-page' &&
+        viewer.currentPageNumber !== previous.page)
+    );
+  }
+
+  private atOpeningAnchor(first: VisiblePage, offset: number): boolean {
+    const restored = this.openingAnchor?.location;
+    if (restored?.pageIndex !== first.id - 1) return false;
+    // Browser scroll anchoring can move scrollTop with the page as earlier crops load.
+    return Math.abs(offset - (restored.y ?? 0) * first.view.viewport.scale) < 1;
+  }
+
+  private captureMotion(): VisiblePage | null {
+    if (this.applyingLayout || this.applyingScale !== null || this.passiveNavigation) return null;
+    const root = this.visibleRoot();
+    const viewer = this.viewer;
+    if (root === null || viewer === null) return null;
+    if (!this.movedSinceLayout(root, viewer)) return null;
+    // Match PDF.js _updateLocation: first in document order, before sorting by visibility.
+    const { first } = viewer._getVisiblePages() as { first?: VisiblePage };
+    if (first === undefined) return null;
+    this.resetScrollBaseline();
+    const offset = Math.max(0, root.scrollTop - first.y);
+    if (this.atOpeningAnchor(first, offset)) return null;
+    this.openingAnchor = null;
+    this.movedAnchor = {
+      coordinateSpace: 'page-points-top-left',
+      pageIndex: first.id - 1,
+      y: offset / first.view.viewport.scale,
+    };
+    return first;
+  }
+
+  private readonly onRootScroll = (): void => {
+    const first = this.captureMotion();
+    if (first === null) return;
+    const root = this.requireMounted(this.root);
+    const [, top] = first.view.viewport.convertToPdfPoint(
+      root.scrollLeft - first.x,
+      root.scrollTop - first.y,
+    );
+    this.publishReadingPosition(first.id - 1, top);
+  };
+
   private onViewAreaChanged(event: unknown): void {
     const location = record(record(event)?.['location']);
     const pageNumber = positiveInteger(location?.['pageNumber']);
     const top = location?.['top'];
     if (pageNumber === null || typeof top !== 'number' || !Number.isFinite(top)) return;
-    const pageIndex = pageNumber - 1;
+    this.captureMotion();
+    this.publishReadingPosition(pageNumber - 1, top);
+  }
+
+  private publishReadingPosition(pageIndex: number, top: number): void {
     // PDF.js reports the top of the first visible page in bottom-left PDF coordinates.
     const y = top - this.navigationMargin() - SCROLL_ROUNDING_TOLERANCE_POINTS;
-    if (this.lastReadingPosition?.pageIndex === pageIndex && this.lastReadingPosition.y === y)
+    if (
+      this.lastReadingPosition?.pageIndex === pageIndex &&
+      this.lastReadingPosition.y === y &&
+      this.publishedAnchor === this.movedAnchor
+    )
       return;
+    this.publishedAnchor = this.movedAnchor;
     this.lastReadingPosition = { pageIndex, coordinateSpace: 'pdf-points-bottom-left', y };
     this.events.emit({ type: 'reading-position', location: this.lastReadingPosition });
   }
@@ -1426,6 +1556,7 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   private onScaleChanging(event: unknown): void {
     if (this.applyingLayout) return;
+    this.resetScrollBaseline();
     const data = record(event);
     if (data === null) return;
     const eventScale = this.scaleFromEvent(data);
@@ -1566,11 +1697,15 @@ export class PdfDocumentViewport implements DocumentViewport {
       else viewer.currentScaleValue = scale;
     } finally {
       this.applyingScale = null;
+      this.resetScrollBaseline();
     }
   }
 
   private async applyPageHeight(viewer: PdfViewer, revision: number): Promise<void> {
-    const pageNumber = this.pendingLocation?.pageIndex ?? viewer.currentPageNumber - 1;
+    const pageNumber =
+      this.pendingLocation?.location.pageIndex ??
+      this.openingAnchor?.location.pageIndex ??
+      viewer.currentPageNumber - 1;
     const page = await this.pdf.getPage(pageNumber + 1);
     if (!this.isCurrentScaleRequest(viewer, revision)) return;
     const rotation = (page.rotate + viewer.pagesRotation) % 360;
@@ -1587,7 +1722,9 @@ export class PdfDocumentViewport implements DocumentViewport {
       viewer.currentScale = availableHeight / viewport.height;
     } finally {
       this.applyingScale = null;
+      this.resetScrollBaseline();
     }
+    this.applyOpeningAnchor();
   }
 
   private isCurrentScaleRequest(viewer: PdfViewer, revision: number): boolean {
@@ -1619,12 +1756,67 @@ export class PdfDocumentViewport implements DocumentViewport {
       viewer.currentPageNumber = pageNumber;
     } finally {
       this.applyingLayout = false;
+      this.resetScrollBaseline();
     }
     this.events.emit({ type: 'geometry-change', reason: 'layout' });
   }
 
+  restoreReadingAnchor(location: DocumentLocation): void {
+    if (this.destroyPromise !== null) return;
+    this.beginNavigation();
+    this.openingAnchor = { location, loading: false };
+    this.applyOpeningAnchor();
+  }
+
+  private applyOpeningAnchor(): void {
+    const target = this.openingAnchor;
+    if (target === null || target.loading || this.visibleRoot() === null) return;
+    const { location } = target;
+    const view = this.viewer?.getPageView(location.pageIndex) as ReadingPage | undefined;
+    if (view === undefined) return;
+    if (view.pdfPage !== null) {
+      this.scrollToAnchor(view, location);
+      return;
+    }
+    // At pagesinit the target can still have the first page's crop and rotation.
+    target.loading = true;
+    const pageNumber = location.pageIndex + 1;
+    void this.pdf
+      .getPage(pageNumber)
+      .then((page) => {
+        if (target !== this.openingAnchor || this.captureMotion() !== null) return;
+        target.loading = false;
+        if (view.pdfPage === null) view.setPdfPage(page);
+        if (this.visibleRoot() !== null) this.scrollToAnchor(view, location);
+      })
+      .catch((cause: unknown) => {
+        if (target !== this.openingAnchor) return;
+        this.openingAnchor = null;
+        this.handleRenderError(pageNumber, cause);
+      });
+  }
+
+  private scrollToAnchor({ viewport }: ReadingPage, location: DocumentLocation): void {
+    const offset = Math.min(viewport.height, Math.max(0, location.y ?? 0) * viewport.scale);
+    const [x, y] = viewport.convertToPdfPoint(0, offset);
+    this.withNavigation(true, () => {
+      this.requireMounted(this.linkService).goToXY(location.pageIndex + 1, x, y);
+    });
+  }
+
+  private withNavigation(passive: boolean, navigate: () => void): void {
+    this.passiveNavigation = passive;
+    try {
+      navigate();
+    } finally {
+      this.passiveNavigation = false;
+      if (passive) this.resetScrollBaseline();
+      else this.onRootScroll();
+    }
+  }
+
   private async navigateTo(
-    location: DocumentLocation,
+    { location, passive }: NavigationRequest,
     revision: number,
     lifecycleRevision: number,
   ): Promise<void> {
@@ -1632,7 +1824,9 @@ export class PdfDocumentViewport implements DocumentViewport {
     const pageNumber = location.pageIndex + 1;
     if (location.coordinateSpace === undefined) {
       if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return;
-      linkService.goToPage(pageNumber);
+      this.withNavigation(passive, () => {
+        linkService.goToPage(pageNumber);
+      });
       return;
     }
     let y = location.y ?? 0;
@@ -1649,7 +1843,9 @@ export class PdfDocumentViewport implements DocumentViewport {
       y = Math.min(top, y + margin);
     }
     if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return;
-    linkService.goToXY(pageNumber, location.x ?? 0, y);
+    this.withNavigation(passive, () => {
+      linkService.goToXY(pageNumber, location.x ?? 0, y);
+    });
   }
 
   private isCurrentNavigationRequest(revision: number, lifecycleRevision: number): boolean {
@@ -1681,12 +1877,12 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   private flushPendingLocation(): void {
     if (this.pendingLocation === null || !this.pagesInitialized) return;
-    const location = this.pendingLocation;
+    const request = this.pendingLocation;
     this.pendingLocation = null;
     const revision = ++this.navigationRequestRevision;
     const lifecycleRevision = this.navigationLifecycleRevision;
-    void this.navigateTo(location, revision, lifecycleRevision).catch((cause: unknown) => {
-      this.handleRenderError(location.pageIndex + 1, cause);
+    void this.navigateTo(request, revision, lifecycleRevision).catch((cause: unknown) => {
+      this.handleRenderError(request.location.pageIndex + 1, cause);
     });
   }
 
@@ -1694,6 +1890,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.navigationRequestRevision += 1;
     this.navigationLifecycleRevision += 1;
     this.pendingLocation = null;
+    this.openingAnchor = null;
   }
 
   private readonly onResize: ResizeObserverCallback = (entries): void => {
@@ -1724,6 +1921,7 @@ export class PdfDocumentViewport implements DocumentViewport {
         return;
       const viewer = this.viewer;
       if (viewer === null) return;
+      this.onRootScroll();
       const fitScale = this.fitScaleForResize(viewer);
       if (fitScale !== null) {
         this.requestedScale = fitScale;
@@ -1731,6 +1929,7 @@ export class PdfDocumentViewport implements DocumentViewport {
         this.applyScale(viewer, fitScale, this.scaleRequestRevision);
         this.events.emit({ type: 'geometry-change', reason: 'refit' });
       }
+      this.applyOpeningAnchor();
     });
   };
 

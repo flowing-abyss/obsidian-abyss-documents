@@ -1,7 +1,7 @@
 import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { asAnnotationId, type DocumentAnnotation } from '../../document-core/annotations.js';
-import type { ViewportEvent } from '../../document-core/document.js';
+import type { DocumentLocation, ViewportEvent } from '../../document-core/document.js';
 import {
   beginPluginActivation,
   endPluginActivation,
@@ -524,6 +524,47 @@ async function mountedViewport(pageCount = 700, options: ViewerRuntimeOptions = 
   host.setCssProps({ '--background-primary': '#fafafa', '--text-normal': '#202020' });
   await viewport.mount(host);
   return { documentProxy, host, runtime, search, viewport };
+}
+
+async function readingViewport() {
+  const fixture = await mountedViewport(3);
+  const { eventBus, viewer, linkService } = fixture.runtime.state;
+  const view = viewer?.getPageView(1);
+  if (
+    eventBus === undefined ||
+    viewer === undefined ||
+    linkService === undefined ||
+    view === undefined
+  )
+    throw new Error('Expected PDF components.');
+  document.body.append(fixture.host);
+  onTestFinished(async () => {
+    await fixture.viewport.destroy();
+    fixture.host.remove();
+  });
+  const root = viewer.options.container;
+  vi.spyOn(root, 'clientHeight', 'get').mockReturnValue(600);
+  vi.spyOn(root, 'clientWidth', 'get').mockReturnValue(800);
+  // PDF.js reports the content origin including the page border. The current
+  // page can be the more visible third page while the second is still on top.
+  const first = { id: 2, x: 0, y: 1027, view };
+  Object.assign(viewer, { _getVisiblePages: () => ({ first, views: [{ id: 3 }, first] }) });
+  const page: FakePageView & { pdfPage: object | null } = Object.assign(view, {
+    pdfPage: {},
+    setPdfPage(loaded: object) {
+      page.pdfPage = loaded;
+    },
+  });
+  const geometry = Object.assign(view.viewport, {
+    scale: 2,
+    height: 1200,
+    rawDims: { pageHeight: 800, pageWidth: 600, pageX: 10, pageY: 20 },
+    // Rotation 90, crop [10, 20, 610, 820].
+    convertToPdfPoint(x: number, y: number) {
+      return [10 + y / this.scale, 20 + x / this.scale] as const;
+    },
+  });
+  return { ...fixture, eventBus, viewer, linkService, root, first, page, geometry };
 }
 
 function mountAnnotationIds(host: HTMLElement, pageNumber: number, ids: readonly string[]): void {
@@ -3467,6 +3508,210 @@ describe('PdfDocumentViewport', () => {
     await fixture.viewport.goTo(location);
     expect(fixture.runtime.state.linkService?.positions).toEqual([[2, 0, 210]]);
   });
+
+  it('tracks the first visible page in points and signals motion even when PDF top is unchanged', async () => {
+    const { viewport, root, viewer, eventBus, host } = await readingViewport();
+    eventBus.dispatch('pagesinit', {});
+    viewer.currentPageNumber = 3;
+    const anchors: Array<DocumentLocation | null> = [];
+    viewport.onEvent((event) => {
+      if (event.type === 'reading-position') anchors.push(viewport.readingAnchor);
+    });
+    for (const top of [1396, 1396, 1416]) {
+      root.scrollTop = top;
+      root.dispatchEvent(new Event('scroll'));
+      eventBus.dispatch('updateviewarea', { location: { pageNumber: 2, top: 20 } });
+    }
+    expect(anchors).toEqual([
+      { coordinateSpace: 'page-points-top-left', pageIndex: 1, y: 184.5 },
+      { coordinateSpace: 'page-points-top-left', pageIndex: 1, y: 194.5 },
+    ]);
+    host.remove();
+    expect(viewport.readingAnchor).toEqual(anchors[1]);
+  });
+
+  it('reads scrollTop before the queued scroll event and keeps the last offset while hidden', async () => {
+    const { viewport, root, eventBus } = await readingViewport();
+    eventBus.dispatch('pagesinit', {});
+    root.scrollTop = 1396;
+    const expected = { coordinateSpace: 'page-points-top-left', pageIndex: 1, y: 184.5 };
+    expect(viewport.readingAnchor).toEqual(expected);
+    vi.spyOn(root, 'clientHeight', 'get').mockReturnValue(0);
+    root.scrollTop = 0;
+    root.dispatchEvent(new Event('scroll'));
+    expect(viewport.readingAnchor).toEqual(expected);
+  });
+
+  it('does not mark initial layout, scale changes, live refresh or hidden views as movement', async () => {
+    const { viewport, eventBus, root, linkService } = await readingViewport();
+    root.scrollTop = 1027;
+    eventBus.dispatch('pagesinit', {});
+    eventBus.dispatch('updateviewarea', { location: { pageNumber: 2, top: 700 } });
+    expect(viewport.readingAnchor).toBeNull();
+    root.scrollTop = 1230;
+    eventBus.dispatch('scalechanging', { scale: 1.5 });
+    root.dispatchEvent(new Event('scroll'));
+    expect(viewport.readingAnchor).toBeNull();
+    vi.spyOn(linkService, 'goToXY').mockImplementation(() => {
+      root.scrollTop = 1400;
+    });
+    await viewport.goTo(
+      { coordinateSpace: 'pdf-points-bottom-left', pageIndex: 1, y: 50 },
+      { passive: true },
+    );
+    root.dispatchEvent(new Event('scroll'));
+    expect(viewport.readingAnchor).toBeNull();
+    vi.spyOn(root, 'clientWidth', 'get').mockReturnValue(0);
+    root.scrollTop = 0;
+    expect(viewport.readingAnchor).toBeNull();
+  });
+
+  it('ignores a scroll clamped by a taller pane before its resize callback runs', async () => {
+    const { viewport, root, eventBus } = await readingViewport();
+    root.scrollTop = 1700;
+    eventBus.dispatch('pagesinit', {});
+    vi.spyOn(root, 'clientHeight', 'get').mockReturnValue(800);
+    root.scrollTop = 1500;
+    root.dispatchEvent(new Event('scroll'));
+    expect(viewport.readingAnchor).toBeNull();
+    root.scrollTop = 1400;
+    expect(viewport.readingAnchor?.y).toBe(186.5);
+  });
+
+  it('keeps the restored offset passive as earlier pages acquire their actual heights', async () => {
+    const { viewport, root, eventBus, first, linkService } = await readingViewport();
+    vi.spyOn(root, 'scrollHeight', 'get').mockReturnValue(3000);
+    vi.spyOn(linkService, 'goToXY').mockImplementation(() => {
+      root.scrollTop = first.y + 120;
+    });
+    eventBus.dispatch('pagesinit', {});
+    viewport.restoreReadingAnchor({ coordinateSpace: 'page-points-top-left', pageIndex: 1, y: 60 });
+    expect(root.scrollTop).toBe(1147);
+    first.y += 400;
+    vi.spyOn(root, 'scrollHeight', 'get').mockReturnValue(3400);
+    root.scrollTop += 400;
+    eventBus.dispatch('pagesloaded', {});
+    expect(viewport.readingAnchor).toBeNull();
+    root.scrollTop += 100;
+    expect(viewport.readingAnchor?.y).toBe(110);
+  });
+
+  it('loads the target geometry before restoring a page with a different crop from page one', async () => {
+    const { viewport, eventBus, root, page, geometry, linkService } = await readingViewport();
+    page.pdfPage = null;
+    Object.assign(page, {
+      setPdfPage(loaded: object) {
+        page.pdfPage = loaded;
+        Object.assign(geometry, {
+          scale: 1.5,
+          convertToPdfPoint: (x: number, y: number) => [10 + x / 1.5, 820 - y / 1.5],
+        });
+      },
+    });
+    eventBus.dispatch('pagesinit', {});
+    viewport.restoreReadingAnchor({
+      coordinateSpace: 'page-points-top-left',
+      pageIndex: 1,
+      y: 180,
+    });
+    await vi.waitFor(() => {
+      expect(linkService.positions).toEqual([[2, 10, 640]]);
+    });
+    root.scrollTop = 1387;
+    eventBus.dispatch('pagesloaded', {});
+    expect(linkService.positions).toHaveLength(1);
+    expect(viewport.readingAnchor?.y).toBe(240);
+  });
+
+  it('restores a rotated crop after pagesinit at a new scale without applying the outline margin', async () => {
+    const { viewport, geometry, eventBus, linkService, root } = await readingViewport();
+    viewport.restoreReadingAnchor({
+      coordinateSpace: 'page-points-top-left',
+      pageIndex: 1,
+      y: 184.5,
+    });
+    expect(linkService.positions).toEqual([]);
+    geometry.scale = 3;
+    const navigate = linkService.goToXY.bind(linkService);
+    vi.spyOn(linkService, 'goToXY').mockImplementation((number, x, y) => {
+      navigate(number, x, y);
+      root.scrollTop = 1581;
+    });
+    eventBus.dispatch('pagesinit', {});
+    await vi.waitFor(() => {
+      expect(linkService.positions).toEqual([[2, 194.5, 20]]);
+    });
+    root.dispatchEvent(new Event('scroll'));
+    expect(viewport.readingAnchor).toBeNull();
+    root.scrollTop = 1627;
+    root.dispatchEvent(new Event('scroll'));
+    eventBus.dispatch('pagesloaded', {});
+    expect(linkService.positions).toHaveLength(1);
+    expect(viewport.readingAnchor?.y).toBe(200);
+  });
+
+  it('keeps an explicit page turn in paged mode even if scrollTop stays zero', async () => {
+    const { viewport, eventBus, first } = await readingViewport();
+    first.id = 1;
+    first.y = 0;
+    viewport.setLayout({ pages: 'single', scrolling: 'page-by-page' });
+    eventBus.dispatch('pagesinit', {});
+    first.id = 2;
+    await viewport.goTo({ pageIndex: 1 });
+    eventBus.dispatch('updateviewarea', { location: { pageNumber: 2, top: 820 } });
+    expect(viewport.readingAnchor).toEqual({
+      coordinateSpace: 'page-points-top-left',
+      pageIndex: 1,
+      y: 0,
+    });
+  });
+
+  it('cancels a pending restore before explicit navigation awaits editor cleanup', async () => {
+    const { viewport, eventBus, linkService } = await readingViewport();
+    viewport.restoreReadingAnchor({ coordinateSpace: 'page-points-top-left', pageIndex: 1, y: 42 });
+    const navigation = viewport.goTo({ pageIndex: 2 });
+    eventBus.dispatch('pagesinit', {});
+    await navigation;
+    expect(linkService.positions).toEqual([]);
+    expect(linkService.pages).toEqual([3]);
+  });
+
+  it('lets an explicit search step supersede a queued restore', async () => {
+    const { viewport, eventBus, linkService } = await readingViewport();
+    viewport.restoreReadingAnchor({ pageIndex: 1 });
+    viewport.search('needle');
+    viewport.searchAgain('next');
+    eventBus.dispatch('pagesinit', {});
+    expect(linkService.positions).toEqual([]);
+  });
+
+  it.each(['navigation', 'scroll', 'queued scroll', 'destroy'])(
+    'drops late restore geometry after %s',
+    async (action) => {
+      const { viewport, eventBus, linkService, page, root, documentProxy } =
+        await readingViewport();
+      const loading = deferred<Awaited<ReturnType<PDFDocumentProxy['getPage']>>>();
+      const getPage = vi.spyOn(documentProxy, 'getPage').mockReturnValue(loading.promise);
+      page.pdfPage = null;
+      eventBus.dispatch('pagesinit', {});
+      viewport.restoreReadingAnchor({
+        coordinateSpace: 'page-points-top-left',
+        pageIndex: 1,
+        y: 42,
+      });
+      expect(getPage).toHaveBeenCalledWith(2);
+      if (action === 'navigation') await viewport.goTo({ pageIndex: 2 });
+      if (action === 'destroy') await viewport.destroy();
+      if (action === 'queued scroll') root.scrollTop = 1416;
+      if (action === 'scroll') {
+        root.scrollTop = 1416;
+        root.dispatchEvent(new Event('scroll'));
+      }
+      loading.resolve({} as Awaited<ReturnType<PDFDocumentProxy['getPage']>>);
+      await nextFrame();
+      expect(linkService.positions).toEqual([]);
+    },
+  );
 
   it('lets only the latest deferred top-left navigation reach PDF.js', async () => {
     const fixture = await mountedViewport(3);
