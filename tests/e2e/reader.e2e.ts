@@ -1001,6 +1001,50 @@ describe('PDF reader foundation', () => {
     expect(Math.abs((await offset()) - expected)).toBeLessThan(3);
   });
 
+  it('saves before closing when switching to a note and skips unchanged tab switches', async () => {
+    const path = 'Documents/reader-switch.pdf';
+    const copy = 'Documents/reader-switch-copy.pdf';
+    await resetWorkingPdf('Documents/text-12-pages.pdf', path);
+    await openPdf(path);
+    await waitForFirstPage();
+    const baseline = await captureAnnotationSaveBaseline();
+    await $('[data-control="page-field"]').setValue('5');
+    await browser.keys(Key.Enter);
+    await waitForTargetPageCanvas('5');
+    const tabs = await browser.executeObsidian(async ({ app }) => {
+      const pdf = app.workspace.getMostRecentLeaf();
+      if (pdf === null) throw new Error('Missing PDF leaf');
+      const path = 'Documents/reader-switch.md';
+      const note = app.vault.getFileByPath(path) ?? (await app.vault.create(path, 'Reading notes'));
+      const other = app.workspace.getLeaf('tab');
+      await other.openFile(note, { active: true });
+      return {
+        pdf: (pdf as unknown as { id: string }).id,
+        note: (other as unknown as { id: string }).id,
+      };
+    });
+    try {
+      await waitForAnnotationSave(baseline, tabs.pdf);
+      const stat = () =>
+        browser.executeObsidian(({ app }, file) => app.vault.adapter.stat(file), path);
+      const saved = await stat();
+      // Copy the bytes before closing the original. A close-only save cannot pass.
+      await resetWorkingPdf(path, copy);
+      await activateLeaf(tabs.pdf);
+      await waitForTargetPageCanvas('5');
+      await activateLeaf(tabs.note);
+      await closeReaderLeaves();
+      expect(await stat()).toMatchObject({ size: saved?.size, mtime: saved?.mtime });
+    } finally {
+      await browser.executeObsidian(
+        ({ app }, id) => app.workspace.getLeafById(id)?.detach(),
+        tabs.note,
+      );
+    }
+    await openPdf(copy);
+    await waitForTargetPageCanvas('5');
+  });
+
   it('accepts bounded direct page entry', async () => {
     await openNavigationCopy('text-12-pages');
     await waitForFirstPage();

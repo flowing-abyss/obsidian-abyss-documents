@@ -67,6 +67,7 @@ export class AbyssDocumentView extends FileView {
     this.registerDomEvent(owner, 'visibilitychange', () => {
       if (owner.hidden) this.controller.checkpointReadingPosition?.();
     });
+    this.watchTabChanges();
     this.watchFileChanges();
     this.scope = new Scope(this.app.scope);
     this.scope.register(['Mod'], 'f', () => {
@@ -99,6 +100,18 @@ export class AbyssDocumentView extends FileView {
         });
       }
     });
+  }
+
+  private watchTabChanges(): void {
+    const workspace = this.app.workspace;
+    let active = workspace.getMostRecentLeaf() === this.leaf;
+    this.registerEvent(
+      workspace.on('active-leaf-change', (leaf) => {
+        const wasActive = active;
+        active = leaf === this.leaf;
+        if (wasActive && !active) this.controller.checkpointReadingPosition?.();
+      }),
+    );
   }
 
   private watchFileChanges(): void {

@@ -317,6 +317,43 @@ describe('AbyssDocumentView', () => {
     expect(fixture.view.contentEl.querySelector('[data-action="retry"]')).toBeNull();
   });
 
+  it('checkpoints only the PDF that just lost focus and stops observing on unload', () => {
+    const checkpointReadingPosition = vi.fn();
+    const { view, leaf } = viewFixture({ ...controller().reader, checkpointReadingPosition });
+    const workspace = view.app.workspace;
+    const note = workspace.getLeaf('tab');
+    view.load();
+    workspace.trigger('active-leaf-change', leaf);
+    workspace.trigger('active-leaf-change', leaf);
+    expect(checkpointReadingPosition).not.toHaveBeenCalled();
+    workspace.trigger('active-leaf-change', note);
+    workspace.trigger('active-leaf-change', note);
+    workspace.trigger('active-leaf-change', null);
+    expect(checkpointReadingPosition).toHaveBeenCalledOnce();
+    workspace.trigger('active-leaf-change', leaf);
+    workspace.trigger('active-leaf-change', null);
+    expect(checkpointReadingPosition).toHaveBeenCalledTimes(2);
+    workspace.trigger('active-leaf-change', leaf);
+    view.unload();
+    workspace.trigger('active-leaf-change', note);
+    expect(checkpointReadingPosition).toHaveBeenCalledTimes(2);
+  });
+
+  it('recognizes a leaf already active when the PDF view is constructed', () => {
+    const app = App.createConfigured__({ files: {} });
+    const workspace = app.workspace.asOriginalType2__();
+    const leaf = workspace.getLeaf('tab');
+    const checkpointReadingPosition = vi.fn();
+    vi.spyOn(workspace, 'getMostRecentLeaf').mockReturnValue(leaf);
+    const view = new AbyssDocumentView(leaf, {
+      createController: () => ({ ...controller().reader, checkpointReadingPosition }),
+    });
+    view.load();
+    workspace.trigger('active-leaf-change', null);
+    expect(checkpointReadingPosition).toHaveBeenCalledOnce();
+    view.unload();
+  });
+
   it('requests a reading position checkpoint only when moving to the background', () => {
     const checkpointReadingPosition = vi.fn();
     const { view } = viewFixture({ ...controller().reader, checkpointReadingPosition });
