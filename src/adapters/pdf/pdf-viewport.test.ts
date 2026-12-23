@@ -3578,23 +3578,73 @@ describe('PdfDocumentViewport', () => {
     expect(viewport.readingAnchor?.y).toBe(186.5);
   });
 
-  it('keeps the restored offset passive as earlier pages acquire their actual heights', async () => {
-    const { viewport, root, eventBus, first, linkService } = await readingViewport();
-    vi.spyOn(root, 'scrollHeight', 'get').mockReturnValue(3000);
-    vi.spyOn(linkService, 'goToXY').mockImplementation(() => {
-      root.scrollTop = first.y + 120;
-    });
-    eventBus.dispatch('pagesinit', {});
-    viewport.restoreReadingAnchor({ coordinateSpace: 'page-points-top-left', pageIndex: 1, y: 60 });
-    expect(root.scrollTop).toBe(1147);
-    first.y += 400;
-    vi.spyOn(root, 'scrollHeight', 'get').mockReturnValue(3400);
-    root.scrollTop += 400;
-    eventBus.dispatch('pagesloaded', {});
-    expect(viewport.readingAnchor).toBeNull();
-    root.scrollTop += 100;
-    expect(viewport.readingAnchor?.y).toBe(110);
-  });
+  it.each([
+    { settled: 120, initialTop: 1147, afterScroll: 50 },
+    { settled: 40, initialTop: 1067, afterScroll: 10 },
+  ])(
+    'keeps a 120px restore settled at $settled px passive as earlier pages change height',
+    async ({ settled, initialTop, afterScroll }) => {
+      const { viewport, root, eventBus, first, linkService } = await readingViewport();
+      vi.spyOn(root, 'scrollHeight', 'get').mockReturnValue(initialTop + 600);
+      vi.spyOn(linkService, 'goToXY').mockImplementation((_page, x) => {
+        root.scrollTop = Math.min(first.y + (x - 10) * 2, root.scrollHeight - root.clientHeight);
+      });
+      eventBus.dispatch('pagesinit', {});
+      viewport.restoreReadingAnchor({
+        coordinateSpace: 'page-points-top-left',
+        pageIndex: 1,
+        y: 60,
+      });
+      expect(root.scrollTop).toBe(initialTop);
+      first.y += 400;
+      vi.spyOn(root, 'scrollHeight', 'get').mockReturnValue(initialTop + 1000);
+      root.scrollTop += 400;
+      eventBus.dispatch('pagesloaded', {});
+      expect(viewport.readingAnchor).toBeNull();
+      expect(root.scrollTop - first.y).toBe(settled);
+      root.scrollTop -= 20;
+      expect(viewport.readingAnchor?.y).toBe(afterScroll);
+    },
+  );
+
+  it.each(['dispatched', 'queued'])(
+    'keeps a %s scroll when a resize follows the opening restore',
+    async (delivery) => {
+      let resize!: () => void;
+      class Resize {
+        constructor(callback: ResizeObserverCallback) {
+          resize = () => {
+            callback([], this as unknown as ResizeObserver);
+          };
+        }
+
+        readonly observe = vi.fn();
+        readonly disconnect = vi.fn();
+      }
+      vi.stubGlobal('ResizeObserver', Resize);
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const { viewport, root, eventBus, linkService } = await readingViewport();
+      vi.spyOn(root, 'scrollHeight', 'get').mockReturnValue(3000);
+      vi.spyOn(linkService, 'goToXY').mockImplementation(() => {
+        root.scrollTop = 1147;
+      });
+      eventBus.dispatch('pagesinit', {});
+      viewport.restoreReadingAnchor({
+        coordinateSpace: 'page-points-top-left',
+        pageIndex: 1,
+        y: 60,
+      });
+      root.scrollTop = 1347;
+      if (delivery === 'dispatched') root.dispatchEvent(new Event('scroll'));
+      vi.spyOn(root, 'clientWidth', 'get').mockReturnValue(720);
+      resize();
+      await nextFrame();
+      expect(root.scrollTop).toBe(1347);
+      expect(viewport.readingAnchor?.y).toBe(160);
+    },
+  );
 
   it('loads the target geometry before restoring a page with a different crop from page one', async () => {
     const { viewport, eventBus, root, page, geometry, linkService } = await readingViewport();

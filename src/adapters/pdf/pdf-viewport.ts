@@ -135,6 +135,12 @@ interface VisiblePage {
   readonly view: ReadingPage;
 }
 
+interface OpeningAnchor {
+  readonly location: DocumentLocation;
+  settled: DocumentLocation | null;
+  loading: boolean;
+}
+
 interface NavigationRequest {
   readonly location: DocumentLocation;
   readonly passive: boolean;
@@ -393,7 +399,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private lastReadingPosition: DocumentLocation | null = null;
   private movedAnchor: DocumentLocation | null = null;
   private publishedAnchor: DocumentLocation | null = null;
-  private openingAnchor: { readonly location: DocumentLocation; loading: boolean } | null = null;
+  private openingAnchor: OpeningAnchor | null = null;
   private passiveNavigation = false;
   private scrollBaseline = { top: 0, page: 1, height: 0, width: 0 };
   private navigationRequestRevision = 0;
@@ -1467,7 +1473,11 @@ export class PdfDocumentViewport implements DocumentViewport {
     const previous = this.scrollBaseline;
     if (root.clientHeight !== previous.height || root.clientWidth !== previous.width) {
       this.resetScrollBaseline();
-      return false;
+      // A resize may clamp the bottom of the document or race an undelivered scroll.
+      const clamped =
+        root.scrollTop < previous.top &&
+        root.scrollTop + root.clientHeight >= root.scrollHeight - 1;
+      return root.scrollTop !== previous.top && !clamped;
     }
     return (
       root.scrollTop !== previous.top ||
@@ -1476,11 +1486,32 @@ export class PdfDocumentViewport implements DocumentViewport {
     );
   }
 
-  private atOpeningAnchor(first: VisiblePage, offset: number): boolean {
-    const restored = this.openingAnchor?.location;
-    if (restored?.pageIndex !== first.id - 1) return false;
-    // Browser scroll anchoring can move scrollTop with the page as earlier crops load.
-    return Math.abs(offset - (restored.y ?? 0) * first.view.viewport.scale) < 1;
+  private visiblePosition(
+    root: HTMLElement,
+    viewer: PdfViewer,
+  ): { first: VisiblePage; location: DocumentLocation } | null {
+    // Match PDF.js _updateLocation: first in document order, before sorting by visibility.
+    const { first } = viewer._getVisiblePages() as { first?: VisiblePage };
+    if (first === undefined) return null;
+    return {
+      first,
+      location: {
+        coordinateSpace: 'page-points-top-left',
+        pageIndex: first.id - 1,
+        y: Math.max(0, root.scrollTop - first.y) / first.view.viewport.scale,
+      },
+    };
+  }
+
+  private atOpeningAnchor(location: DocumentLocation, scale: number): boolean {
+    const opening = this.openingAnchor;
+    if (opening === null) return false;
+    // A tall pane can clamp the destination before browser scroll anchoring
+    // moves the same passage with the page as earlier crops load.
+    const matches = (anchor: DocumentLocation | null): boolean =>
+      anchor?.pageIndex === location.pageIndex &&
+      Math.abs((anchor.y ?? 0) - (location.y ?? 0)) * scale < 1;
+    return matches(opening.location) || matches(opening.settled);
   }
 
   private captureMotion(): VisiblePage | null {
@@ -1489,19 +1520,13 @@ export class PdfDocumentViewport implements DocumentViewport {
     const viewer = this.viewer;
     if (root === null || viewer === null) return null;
     if (!this.movedSinceLayout(root, viewer)) return null;
-    // Match PDF.js _updateLocation: first in document order, before sorting by visibility.
-    const { first } = viewer._getVisiblePages() as { first?: VisiblePage };
-    if (first === undefined) return null;
+    const position = this.visiblePosition(root, viewer);
+    if (position === null) return null;
     this.resetScrollBaseline();
-    const offset = Math.max(0, root.scrollTop - first.y);
-    if (this.atOpeningAnchor(first, offset)) return null;
+    if (this.atOpeningAnchor(position.location, position.first.view.viewport.scale)) return null;
     this.openingAnchor = null;
-    this.movedAnchor = {
-      coordinateSpace: 'page-points-top-left',
-      pageIndex: first.id - 1,
-      y: offset / first.view.viewport.scale,
-    };
-    return first;
+    this.movedAnchor = position.location;
+    return position.first;
   }
 
   private readonly onRootScroll = (): void => {
@@ -1764,7 +1789,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   restoreReadingAnchor(location: DocumentLocation): void {
     if (this.destroyPromise !== null) return;
     this.beginNavigation();
-    this.openingAnchor = { location, loading: false };
+    this.openingAnchor = { location, loading: false, settled: null };
     this.applyOpeningAnchor();
   }
 
@@ -1775,7 +1800,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     const view = this.viewer?.getPageView(location.pageIndex) as ReadingPage | undefined;
     if (view === undefined) return;
     if (view.pdfPage !== null) {
-      this.scrollToAnchor(view, location);
+      this.scrollToAnchor(view, target);
       return;
     }
     // At pagesinit the target can still have the first page's crop and rotation.
@@ -1787,7 +1812,7 @@ export class PdfDocumentViewport implements DocumentViewport {
         if (target !== this.openingAnchor || this.captureMotion() !== null) return;
         target.loading = false;
         if (view.pdfPage === null) view.setPdfPage(page);
-        if (this.visibleRoot() !== null) this.scrollToAnchor(view, location);
+        if (this.visibleRoot() !== null) this.scrollToAnchor(view, target);
       })
       .catch((cause: unknown) => {
         if (target !== this.openingAnchor) return;
@@ -1796,12 +1821,17 @@ export class PdfDocumentViewport implements DocumentViewport {
       });
   }
 
-  private scrollToAnchor({ viewport }: ReadingPage, location: DocumentLocation): void {
+  private scrollToAnchor({ viewport }: ReadingPage, target: OpeningAnchor): void {
+    const { location } = target;
     const offset = Math.min(viewport.height, Math.max(0, location.y ?? 0) * viewport.scale);
     const [x, y] = viewport.convertToPdfPoint(0, offset);
     this.withNavigation(true, () => {
       this.requireMounted(this.linkService).goToXY(location.pageIndex + 1, x, y);
     });
+    const root = this.visibleRoot();
+    if (root !== null && this.viewer !== null) {
+      target.settled = this.visiblePosition(root, this.viewer)?.location ?? null;
+    }
   }
 
   private withNavigation(passive: boolean, navigate: () => void): void {
