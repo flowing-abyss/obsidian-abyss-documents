@@ -1344,6 +1344,32 @@
   outline-offset: 3px;
 }
 
+/* Only the frame needs its coordinates. Inheriting them into every text run
+   and SVG forces a full page style update on selection and deletion. */
+@property --abyss-frame-left {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --abyss-frame-top {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --abyss-frame-width {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+@property --abyss-frame-height {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
 .abyss-documents .page[data-framed]::before,
 .abyss-documents .abyss-annotation-frame {
   --frame-color: var(--color-blue, #5688ed);
@@ -1352,6 +1378,11 @@
 }
 
 .abyss-documents .page[data-framed]::before {
+  --abyss-frame-left: inherit;
+  --abyss-frame-top: inherit;
+  --abyss-frame-width: inherit;
+  --abyss-frame-height: inherit;
+
   content: '';
   position: absolute;
   left: var(--abyss-frame-left);

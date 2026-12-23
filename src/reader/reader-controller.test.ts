@@ -6240,6 +6240,59 @@ describe('ReaderController', () => {
     }
   });
 
+  it('does not let a selection clear during deletion force autosave before the editor closes', async () => {
+    const [pdf] = files('Books/Delete-paint.pdf');
+    if (pdf === undefined) throw new Error('Expected a PDF fixture.');
+    const vp = interactiveViewport();
+    const closing = deferred<undefined>();
+    vp.abortInteraction.mockReturnValueOnce(closing.promise);
+    const doc = session(pdf.path, vp);
+    const token = { sha256: 'a'.repeat(64), byteSize: 4, mtime: 10 };
+    let markDirty: ((dirty: boolean) => void) | undefined;
+    vp.editor.onDirty = (listener) => {
+      markDirty = listener;
+      return () => undefined;
+    };
+    Object.assign(doc.value, {
+      createNativeEditableSession: (revision: (value: number) => void) =>
+        retainedNativeSession(token, vp.editor, revision),
+    });
+    const save = vi.fn(async () => ({
+      verified: true as const,
+      generation: 1,
+      ...token,
+      committedAt: '2026-08-31T00:00:00.000Z' as never,
+    }));
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, doc).value]),
+      undefined,
+      undefined,
+      { saveCoordinator: { save } },
+    );
+    const host = createDiv();
+    await controller.open(pdf, host);
+    vp.emitAnnotationFocus({
+      annotations: [annotationRecord('delete', 0, { kind: 'point', point: { x: 1, y: 2 } })],
+      editable: true,
+      position: { x: 10, y: 20 },
+    });
+    vp.deleteAnnotations.mockImplementationOnce(() => {
+      vp.emitAnnotationFocus(null);
+      markDirty?.(true);
+      vp.emit({ type: 'annotation-select', nativeId: null });
+      return true;
+    });
+    host.querySelector<HTMLElement>('[data-action="delete-annotation"]')?.click();
+    expect(vp.abortInteraction).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    expect(save).not.toHaveBeenCalled();
+    closing.resolve(undefined);
+    await vi.waitFor(() => {
+      expect(save).toHaveBeenCalledOnce();
+    });
+    await controller.close();
+  });
+
   it('keeps automatic saving queued while an annotation activation owns the interaction', async () => {
     vi.useFakeTimers();
     try {

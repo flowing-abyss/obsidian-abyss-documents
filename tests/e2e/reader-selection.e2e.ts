@@ -27,7 +27,16 @@ async function computedOutline(
     const page = target.closest('.page[data-framed]');
     if (page === null) throw new Error('The selected annotation has no page frame.');
     const style = getComputedStyle(page, '::before');
-    return { style: style.outlineStyle, visible: parseFloat(style.outlineWidth) > 0 };
+    const inherited = getComputedStyle(target).getPropertyValue('--abyss-frame-width');
+    if (parseFloat(inherited) > 0)
+      throw new Error('Frame geometry leaked into the PDF annotation layer.');
+    return {
+      style: style.outlineStyle,
+      visible:
+        parseFloat(style.outlineWidth) > 0 &&
+        parseFloat(style.width) > 0 &&
+        parseFloat(style.height) > 0,
+    };
   }, selector);
 }
 const task4AutocompletePath = 'Task 4 autocomplete.md';

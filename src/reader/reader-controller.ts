@@ -3043,7 +3043,10 @@ export class ReaderController {
   }
 
   private cancelAnnotationActivation(resumeAutomaticSave = true): void {
-    this.annotationActivationAbort?.abort();
+    // A native delete also clears selection. Only a pending activation owns a save
+    // barrier here. Otherwise editor close resumes saving after its paint frames.
+    if (this.annotationActivationAbort === null) return;
+    this.annotationActivationAbort.abort();
     this.annotationActivationAbort = null;
     if (resumeAutomaticSave) this.resumeAutomaticSaveAfterInteraction();
   }
