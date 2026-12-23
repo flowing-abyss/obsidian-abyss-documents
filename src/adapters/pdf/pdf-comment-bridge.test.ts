@@ -176,16 +176,59 @@ describe('PdfCommentBridge exact PDF.js comment-manager seam', () => {
     expect(bridge.synchronizeAnnotationSelection(node.id)).toBe(true);
     expect(page.hasAttribute('data-framed')).toBe(true);
     expect(page.style.getPropertyValue('--abyss-frame-width')).toBe('53%');
+    page.getBoundingClientRect = () => new DOMRect(30, 40, 800, 1000);
+    node.getBoundingClientRect = () => new DOMRect();
+    // Both layers may be hidden for the first resize callback after a new mark.
+    expect(bridge.resolveAnnotationAnchor(node.id)).toMatchObject({
+      left: 150,
+      top: 200,
+      width: 424,
+      height: 120,
+    });
     layer.dataset['mainRotation'] = '90';
     bridge.synchronizeAnnotationSelection(node.id);
     expect(page.style.getPropertyValue('--abyss-frame-left')).toBe('72%');
     expect(page.style.getPropertyValue('--abyss-frame-width')).toBe('12%');
+    expect(bridge.resolveAnnotationAnchor(node.id)).toMatchObject({
+      left: 606,
+      top: 190,
+      width: 96,
+      height: 530,
+    });
     layer.dataset['mainRotation'] = '180';
     bridge.synchronizeAnnotationSelection(node.id);
     expect(page.style.getPropertyValue('--abyss-frame-left')).toBe('32%');
     layer.dataset['mainRotation'] = '270';
     bridge.synchronizeAnnotationSelection(node.id);
     expect(page.style.getPropertyValue('--abyss-frame-top')).toBe('32%');
+    bridge.dispose();
+    host.remove();
+  });
+
+  it('anchors an imported note while its layer is hidden but not when the page is detached', () => {
+    const host = document.body.createDiv();
+    const page = host.createDiv({ cls: 'page', attr: { 'data-page-number': '1' } });
+    const layer = page.createDiv({ cls: 'annotationLayer' });
+    layer.hidden = true;
+    const note = layer.createDiv({ cls: 'textAnnotation', attr: { 'data-annotation-id': '8R' } });
+    const bridge = new PdfCommentBridge(host);
+    page.getBoundingClientRect = () => new DOMRect(70, 80, 600, 800);
+    note.getBoundingClientRect = () => new DOMRect();
+    expect(bridge.resolveAnnotationAnchor('8R')).toBeNull();
+    note.setCssProps({ left: '25%', top: '10%', width: '5%', height: '4%' });
+    expect(bridge.resolveAnnotationAnchor('8R')).toMatchObject({
+      left: 220,
+      top: 160,
+      width: 30,
+      height: 32,
+    });
+    note.style.width = '0%';
+    expect(bridge.resolveAnnotationAnchor('8R')).toBeNull();
+    note.style.width = '5%';
+    page.getBoundingClientRect = () => new DOMRect();
+    expect(bridge.resolveAnnotationAnchor('8R')).toBeNull();
+    page.remove();
+    expect(bridge.resolveAnnotationAnchor('8R')).toBeNull();
     bridge.dispose();
     host.remove();
   });

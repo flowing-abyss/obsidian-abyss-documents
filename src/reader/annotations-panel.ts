@@ -322,8 +322,15 @@ export class AnnotationsPanel {
     incoming: readonly AnnotationProjectionRow[],
   ): readonly AnnotationProjectionRow[] {
     const previous = this.incomingRows;
-    if (previous === null || this.projectionRows === null || previous.length !== incoming.length)
+    if (previous === null || this.projectionRows === null)
       return readingOrder(incoming, (row) => row.annotation);
+    if (previous.length !== incoming.length) {
+      // Removing one row preserves the visual order of every surviving card.
+      const removed = singleRemovedRow(previous, incoming);
+      return removed === undefined
+        ? readingOrder(incoming, (row) => row.annotation)
+        : this.projectionRows.filter((row) => row !== removed);
+    }
     // Edits to metadata leave geometry intact. Do not rescan every ink path on each keystroke.
     const changed = new Map<string, AnnotationProjectionRow>();
     for (const [index, row] of incoming.entries()) {
@@ -1655,6 +1662,17 @@ function firstTextLine(
     y = top;
   }
   return { x, y };
+}
+
+function singleRemovedRow(
+  previous: readonly AnnotationProjectionRow[],
+  incoming: readonly AnnotationProjectionRow[],
+): AnnotationProjectionRow | undefined {
+  if (previous.length !== incoming.length + 1) return undefined;
+  const index = previous.findIndex((row, i) => row !== incoming[i]);
+  for (let i = index; i < incoming.length; i++)
+    if (previous[i + 1] !== incoming[i]) return undefined;
+  return previous[index];
 }
 
 function sameProjectionRows(

@@ -155,6 +155,9 @@ describe('AnnotationsPanel', () => {
     );
     expect(inkY).not.toHaveBeenCalled();
     expect(panel.visibleIds()).toEqual(expected);
+    panel.setProjectedAnnotations(rows.slice(1));
+    expect(inkY).not.toHaveBeenCalled();
+    expect(panel.visibleIds()).toEqual(expected.slice(0, -1));
     expect(source[0]?.selectedText).toBe('Concept 4');
     panel.destroy();
   });

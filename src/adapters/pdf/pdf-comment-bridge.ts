@@ -11,7 +11,7 @@ import {
 } from '../../document-core/annotations.js';
 import { ownerWindow } from '../../reader/owner-dom.js';
 import { NO_FREE_TEXT_COMMENT } from './pdf-annotations.js';
-import { frameAnnotation } from './pdf-frame.js';
+import { annotationClientRect, frameAnnotation } from './pdf-frame.js';
 import { PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE } from './pdf-runtime.js';
 export type {
   AnnotationFocus as PdfAnnotationFocus,
@@ -417,8 +417,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
       ).find((candidate) => candidate.dataset['annotationId'] === id) ??
       null;
     if (node?.isConnected !== true) return null;
-    const rect = node.getBoundingClientRect();
-    return rect.width === 0 && rect.height === 0 ? null : DOMRect.fromRect(rect);
+    return annotationClientRect(node);
   }
 
   synchronizeAnnotationSelection(nativeId: string, editorUid?: string): boolean {

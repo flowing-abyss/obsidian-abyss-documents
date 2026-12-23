@@ -2,6 +2,7 @@ import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, beforeEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
 import { chooseCardAction } from './annotation-menu.js';
+import { waitForAnimationFrames } from './annotation-performance-oracle.js';
 import {
   captureAnnotationSaveBaseline,
   isVerifiedAnnotationSaveSettled,
@@ -1661,6 +1662,12 @@ describe('PDF reader foundation', () => {
       timeoutMsg: 'Supported Highlight was not created beside imported annotations.',
     });
     await expect($(nativeEditorSelector)).toBeDisplayed();
+    // The editor must survive the first layout pass as PDF.js returns to read mode.
+    await waitForAnimationFrames(5);
+    await expect($(`${nativeEditorSelector} [data-text-style="highlight"]`)).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
     await browser.keys(Key.Escape);
     await waitForAnnotationSave(saveBaseline);
     await closeReaderLeaves();
