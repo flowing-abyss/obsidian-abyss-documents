@@ -10,7 +10,7 @@ import {
   readerPerformanceSnapshot,
 } from '../../reader-performance.js';
 import { PdfDocumentAdapter } from './pdf-adapter.js';
-import { type PdfRuntime, PdfRuntimeLoader } from './pdf-runtime.js';
+import { PdfBinaryDataFactory, type PdfRuntime, PdfRuntimeLoader } from './pdf-runtime.js';
 import { PdfDocumentSession, type PdfViewportFactory } from './pdf-session.js';
 
 function file(path: string): TFile {
@@ -232,7 +232,11 @@ describe('PdfDocumentAdapter', () => {
     await fixture.adapter.open(source, AbortSignal.timeout(1_000));
 
     expect(fixture.vault.readBinary).toHaveBeenCalledWith(source);
-    expect(fixture.getDocument).toHaveBeenCalledWith({ data: fixture.bytes });
+    expect(fixture.getDocument).toHaveBeenCalledWith({
+      data: fixture.bytes,
+      BinaryDataFactory: PdfBinaryDataFactory,
+      useWorkerFetch: false,
+    });
     expect(fixture.destroy).not.toHaveBeenCalled();
   });
 

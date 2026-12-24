@@ -8,7 +8,7 @@ import {
 } from './pdf-annotation-capabilities.js';
 import { mapPdfOpenFailure } from './pdf-mappers.js';
 import { readPdfReadingPosition, type PdfReadingPosition } from './pdf-reading-position.js';
-import type { PdfRuntimeLoader } from './pdf-runtime.js';
+import { PdfBinaryDataFactory, type PdfRuntimeLoader } from './pdf-runtime.js';
 import { PdfDocumentSession, type PdfViewportFactory } from './pdf-session.js';
 import { baseTokenFor } from './pdf-write-boundary.js';
 
@@ -107,7 +107,11 @@ export class PdfDocumentAdapter implements DocumentAdapter {
       signal.throwIfAborted();
       incrementReaderCounter('workersStarted');
       markReaderPerformance('worker-start');
-      const loadingTask = runtime.pdfjsLib.getDocument({ data: bytes });
+      const loadingTask = runtime.pdfjsLib.getDocument({
+        data: bytes,
+        useWorkerFetch: false,
+        BinaryDataFactory: PdfBinaryDataFactory,
+      });
       ownedLoadingTask = loadingTask;
       const [baseToken, pdf] = await Promise.all([
         baseTokenFor(new Uint8Array(bytes), file.stat.mtime),

@@ -406,9 +406,11 @@ function contentTokensEqual(left: BaseToken, right: BaseToken): boolean {
 }
 
 export async function baseTokenFor(bytes: Uint8Array, mtime: number): Promise<BaseToken> {
+  // PDF.js can transfer the buffer to its worker while the digest is pending.
+  const byteSize = bytes.byteLength;
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', digestInput(bytes)));
   const sha256 = [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('');
-  return Object.freeze({ sha256, byteSize: bytes.byteLength, mtime });
+  return Object.freeze({ sha256, byteSize, mtime });
 }
 
 function digestInput(bytes: Uint8Array): ArrayBuffer {

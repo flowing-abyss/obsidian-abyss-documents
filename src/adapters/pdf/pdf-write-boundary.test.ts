@@ -62,6 +62,14 @@ describe('PdfWriteBoundary', () => {
     expect(digest.mock.calls[0]?.[1]).toBe(bytes.buffer);
   });
 
+  it('keeps the original size when the PDF worker takes the buffer during hashing', async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const pending = baseTokenFor(bytes, 10);
+    structuredClone(bytes.buffer, { transfer: [bytes.buffer] });
+    expect(bytes.byteLength).toBe(0);
+    await expect(pending).resolves.toMatchObject({ byteSize: 4 });
+  });
+
   it('hashes a subarray from only its exact byte span', async () => {
     const backing = new Uint8Array([9, 1, 2, 3, 4, 9]);
     const bytes = backing.subarray(1, 5);

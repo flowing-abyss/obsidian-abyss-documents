@@ -1,17 +1,29 @@
+import { gzipSync } from 'fflate';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   beginPluginActivation,
   endPluginActivation,
   readerPerformanceSnapshot,
 } from '../../reader-performance.js';
-import { installPdfEditorDocumentMetrics, PdfRuntimeLoader } from './pdf-runtime.js';
+import {
+  installPdfEditorDocumentMetrics,
+  PdfBinaryDataFactory,
+  PdfRuntimeLoader,
+} from './pdf-runtime.js';
 
 const PDFJS_VERSION = '6.5.438';
-const WORKER_PAYLOAD = btoa('compressed worker');
+function compressed(text: string): string {
+  return btoa(String.fromCharCode(...gzipSync(new TextEncoder().encode(text))));
+}
+
+const WORKER_PAYLOAD = compressed('worker source');
 const WORKER_BYTES = new TextEncoder().encode('worker source');
 
-vi.mock('fflate', () => ({ gunzipSync: () => WORKER_BYTES }));
-vi.mock('pdfjs-dist/legacy/build/pdf.worker.mjs?gzip-base64', () => ({ default: WORKER_PAYLOAD }));
+vi.mock('pdfjs-dist/legacy/build/pdf.worker.mjs?gzip-base64', () => ({
+  default: WORKER_PAYLOAD,
+  jbig2: compressed('jbig2'),
+  openjpeg: compressed('openjpeg'),
+}));
 vi.mock('pdfjs-dist/legacy/build/pdf.mjs', () => ({
   GlobalWorkerOptions: { workerSrc: '' },
   version: PDFJS_VERSION,
@@ -60,10 +72,7 @@ function stubWorkerUrls(): {
     return url;
   });
   const revokeObjectURL = vi.fn((url: string) => activeUrls.delete(url));
-  vi.stubGlobal('URL', {
-    createObjectURL,
-    revokeObjectURL,
-  });
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL, revokeObjectURL }));
   return { activeUrls, createObjectURL, revokeObjectURL };
 }
 
@@ -88,6 +97,25 @@ describe('PDF.js document editor metrics', () => {
     expect(root.style.getPropertyPriority('--outline-width')).toBe('');
     expect(root.style.getPropertyValue('--freetext-padding')).toBe('');
     root.setCssProps({ '--outline-width': '' });
+  });
+});
+
+describe('PDF.js binary data', () => {
+  it.each(['openjpeg', 'jbig2'])('decompresses the bundled %s decoder', async (name) => {
+    const bytes = await new PdfBinaryDataFactory().fetch({
+      kind: 'wasmUrl',
+      filename: `${name}.wasm`,
+    });
+    expect(new TextDecoder().decode(bytes)).toBe(name);
+  });
+
+  it.each([
+    ['cMapUrl', 'openjpeg.wasm'],
+    ['wasmUrl', '../jbig2.wasm'],
+  ])('rejects unbundled %s resources such as %s', async (kind, filename) => {
+    await expect(new PdfBinaryDataFactory().fetch({ kind, filename })).rejects.toThrow(
+      /No bundled/u,
+    );
   });
 });
 

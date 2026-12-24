@@ -103,9 +103,19 @@ export function adaptPdfjsWorkerSource(source) {
 
 export function compactPdfjsWorker(source, transformSync) {
   return transformSync(adaptPdfjsWorkerSource(source), {
-    minifyWhitespace: true,
+    minify: true,
+    // PDF.js checks this.constructor.name when applying the Invisible flag.
+    keepNames: true,
     legalComments: 'inline',
   }).code;
+}
+
+function compress(data) {
+  return JSON.stringify(gzipSync(data, { level: 9 }).toString('base64'));
+}
+
+function decoderAsset(filename) {
+  return readFileSync(new URL(import.meta.resolve(`pdfjs-dist/wasm/${filename}`)));
 }
 
 export function createPdfjsWorkerPlugin() {
@@ -124,9 +134,22 @@ export function createPdfjsWorkerPlugin() {
           readFileSync(new URL(path), 'utf8'),
           build.esbuild.transformSync,
         );
-        const compressedWorker = gzipSync(workerSource, { level: 9 });
+        const licenses = [
+          'LICENSE_OPENJPEG',
+          'LICENSE_PDFJS_OPENJPEG',
+          'LICENSE_JBIG2',
+          'LICENSE_PDFJS_JBIG2',
+        ]
+          .map(
+            (name) =>
+              `/*! ${name}\n${decoderAsset(name).toString('utf8').replaceAll('*/', '* /')} */`,
+          )
+          .join('\n');
         return {
-          contents: `export default ${JSON.stringify(compressedWorker.toString('base64'))};`,
+          contents: `${licenses}
+            export default ${compress(workerSource)};
+            export const openjpeg = ${compress(decoderAsset('openjpeg.wasm'))};
+            export const jbig2 = ${compress(decoderAsset('jbig2.wasm'))};`,
           loader: 'js',
         };
       });

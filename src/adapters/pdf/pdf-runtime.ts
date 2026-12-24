@@ -83,14 +83,25 @@ type ImportRuntime = () => Promise<RuntimeDependencies>;
 async function importRuntime(): Promise<RuntimeDependencies> {
   // The legacy core, viewer and worker supply APIs missing from older Electron
   // installers and Android WebViews, even when the Obsidian app is up to date.
-  const [{ gunzipSync }, workerPayload, pdfjsLib, pdfjsViewer] = await Promise.all([
-    import('fflate'),
-    import('pdfjs-dist/legacy/build/pdf.worker.mjs?gzip-base64'),
+  const [{ gunzipSync, workerPayload }, pdfjsLib, pdfjsViewer] = await Promise.all([
+    import('./pdf-payload.js'),
     import('pdfjs-dist/legacy/build/pdf.mjs'),
     import('pdfjs-dist/legacy/web/pdf_viewer.mjs'),
   ]);
 
   return { gunzipSync, workerPayload, pdfjsLib, pdfjsViewer };
+}
+
+// PDF.js requests each decoder on first use and retains its bytes in the worker.
+export class PdfBinaryDataFactory {
+  async fetch({ kind, filename }: { kind: string; filename: string }): Promise<Uint8Array> {
+    if (kind !== 'wasmUrl' || (filename !== 'openjpeg.wasm' && filename !== 'jbig2.wasm')) {
+      throw new Error(`No bundled PDF.js resource for ${kind}: ${filename}`);
+    }
+    const { gunzipSync, workerPayload } = await import('./pdf-payload.js');
+    const compressed = filename === 'openjpeg.wasm' ? workerPayload.openjpeg : workerPayload.jbig2;
+    return gunzipSync(decodeBase64(compressed));
+  }
 }
 
 export class PdfRuntimeLoader {
@@ -139,7 +150,7 @@ export class PdfRuntimeLoader {
     markReaderPerformance('pdf-imports-start');
     const { gunzipSync, workerPayload, pdfjsLib, pdfjsViewer } = await this.importDependencies();
     markReaderPerformance('pdf-imports-end');
-    const compressed = decodeWorker(workerPayload.default);
+    const compressed = decodeBase64(workerPayload.default);
     incrementReaderCounter('gzipDecodes');
     markReaderPerformance('gzip-decode-start');
     const workerSource = gunzipSync(compressed);
@@ -178,7 +189,7 @@ export class PdfRuntimeLoader {
   }
 }
 
-function decodeWorker(payload: string): Uint8Array<ArrayBuffer> {
+function decodeBase64(payload: string): Uint8Array<ArrayBuffer> {
   const binary = atob(payload);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);

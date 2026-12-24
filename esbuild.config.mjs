@@ -69,7 +69,8 @@ const context = await esbuild.context({
     ...builtinModules,
   ],
   format: 'cjs',
-  target: 'es2021',
+  // Native private fields keep PDF.js within the bundle budget.
+  target: 'es2022',
   logLevel: analyze ? 'silent' : 'info',
   sourcemap: prod ? false : 'inline',
   drop: ['debugger'],
