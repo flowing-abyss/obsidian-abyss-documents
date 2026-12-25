@@ -223,7 +223,10 @@ describe('ReaderSidebar', () => {
     sidebar.annotationsPanel?.root
       .querySelector<HTMLButtonElement>('.abyss-annotation-card')
       ?.click();
+    expect(sidebar.isOpen).toBe(true);
+    sidebar.root.parentElement?.querySelector<HTMLElement>('.abyss-sidebar-dismiss')?.click();
     expect(sidebar.isOpen).toBe(false);
+    sidebar.destroy();
   });
   it('forwards the optional drag callback into annotation cards', () => {
     const onAnnotationTransfer = vi.fn();
@@ -531,7 +534,7 @@ it.each(['outline', 'annotations'] as const)(
   },
 );
 
-it('dismisses only an overlay after an explicit result choice and keeps the query', () => {
+it('keeps the mobile overlay and query while navigating through results', () => {
   const handlers = callbacks();
   const sidebar = new ReaderSidebar(createDiv(), handlers, { mobile: true });
   sidebar.open('search');
@@ -549,8 +552,7 @@ it('dismisses only an overlay after an explicit result choice and keeps the quer
   expect(sidebar.isOpen).toBe(true);
   panel.root.querySelector<HTMLButtonElement>('[data-search-result]')?.click();
   expect(handlers.onSearchNavigate).toHaveBeenCalled();
-  expect(sidebar.isOpen).toBe(false);
-  sidebar.open('search');
+  expect(sidebar.isOpen).toBe(true);
   expect(panel.input.value).toBe('a');
   sidebar.destroy();
 });

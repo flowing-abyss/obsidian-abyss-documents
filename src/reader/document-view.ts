@@ -1,4 +1,4 @@
-import { FileView, Notice, Scope, type TFile, type WorkspaceLeaf } from 'obsidian';
+import { FileView, Notice, Scope, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian';
 import type { ReadingPreferences } from '../document-core/reading.js';
 import { createTextButton } from '../ui/text-button.js';
 import { parseAnnotationHref, type AnnotationHrefReference } from './annotation-transfer.js';
@@ -33,6 +33,7 @@ export interface ReaderViewController {
   searchDocument(): void;
   refreshReadingSettings(field?: keyof ReadingPreferences): void;
   resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean>;
+  setReadingMode?(enabled: boolean): void;
   checkpointReadingPosition?(): void;
   canSaveDocument?(): boolean;
   saveDocument(): Promise<void>;
@@ -65,6 +66,7 @@ export class AbyssDocumentView extends FileView {
     super(leaf);
     this.controller = services.createController();
     const owner = this.contentEl.doc;
+    this.contentEl.addClass('abyss-documents');
     this.registerDomEvent(owner, 'visibilitychange', () => {
       if (owner.hidden) this.controller.checkpointReadingPosition?.();
     });
@@ -110,7 +112,10 @@ export class AbyssDocumentView extends FileView {
       workspace.on('active-leaf-change', (leaf) => {
         const wasActive = active;
         active = leaf === this.leaf;
-        if (wasActive && !active) this.controller.checkpointReadingPosition?.();
+        if (wasActive && !active) {
+          this.controller.setReadingMode?.(false);
+          this.controller.checkpointReadingPosition?.();
+        }
       }),
     );
   }
@@ -145,6 +150,47 @@ export class AbyssDocumentView extends FileView {
 
   override getViewType(): string {
     return DOCUMENT_VIEW_TYPE;
+  }
+
+  override onPaneMenu(menu: Menu, source: string): void {
+    super.onPaneMenu(menu, source);
+    if (source !== 'more-options' || this.file === null) return;
+    if (this.supportsTab('search'))
+      menu.addItem((item) =>
+        item
+          .setTitle('Search PDF')
+          .setIcon('search')
+          .onClick(() => {
+            this.searchDocument();
+          }),
+      );
+    if (this.supportsTab('outline'))
+      menu.addItem((item) =>
+        item
+          .setTitle('Show outline')
+          .setIcon('list-tree')
+          .onClick(() => {
+            this.showOutline();
+          }),
+      );
+    if (this.controller.canSaveDocument?.() === true)
+      menu.addItem((item) =>
+        item
+          .setTitle('Save PDF')
+          .setIcon('save')
+          .onClick(() => this.saveAtBoundary()),
+      );
+    if (
+      this.contentEl.doc.body.hasClass('is-mobile') &&
+      typeof this.contentEl.showPopover === 'function'
+    )
+      menu.addItem((item) =>
+        item
+          .setTitle('Reading mode')
+          .setIcon('book-open')
+          .onClick(() => this.controller.setReadingMode?.(true)),
+      );
+    this.app.workspace.trigger('file-menu', menu, this.file, source, this.leaf);
   }
 
   override getDisplayText(): string {

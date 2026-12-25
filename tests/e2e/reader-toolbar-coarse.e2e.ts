@@ -300,21 +300,10 @@ describe('reader toolbar under a 390px coarse pointer', () => {
       const toolbarContentRight =
         toolbarBounds.right - Number.parseFloat(toolbarStyle.paddingRight);
       const navigationBounds = navigation.getBoundingClientRect();
-      const midpoint = (toolbarContentLeft + toolbarContentRight) / 2;
-      const stacked =
-        toolbarBounds.width <
-        Math.max(
-          376,
-          23.5 * Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
-        );
-      const idealCenter = stacked
-        ? midpoint
-        : Math.min(
-            midpoint,
-            mainBounds.left -
-              Number.parseFloat(toolbarStyle.columnGap) -
-              navigationBounds.width / 2,
-          );
+      const requiredWidth =
+        zones.reduce((width, zone) => width + zone.getBoundingClientRect().width, 0) +
+        (zones.length - 1) * Number.parseFloat(toolbarStyle.columnGap);
+      const fitsOneRow = requiredWidth <= toolbarContentRight - toolbarContentLeft;
       const directNavigation = ['previous-page', 'page-field', 'next-page'].map((control) => {
         const element = toolbar.querySelector<HTMLElement>(`[data-control="${control}"]`);
         if (element === null) throw new Error(`Direct navigation control unavailable: ${control}`);
@@ -329,14 +318,18 @@ describe('reader toolbar under a 390px coarse pointer', () => {
       return {
         coarse: matchMedia('(pointer: coarse)').matches,
         allTouchSized: visible.every((bounds) => bounds.width >= 44 && bounds.height >= 44),
-        correctRow: stacked
-          ? mainBounds.top >= navigationBounds.bottom
-          : visible.every((bounds) => Math.abs(bounds.top - navigationBounds.top) < 1),
+        fitsOneRow,
+        singleRow: visible.every((bounds) => Math.abs(bounds.top - navigationBounds.top) < 1),
         directNavigation,
         innerWidth: window.innerWidth,
-        navigationCenterDelta: Math.abs(
-          navigationBounds.left + navigationBounds.width / 2 - idealCenter,
-        ),
+        navigationGap: navigationBounds.left - (zones[0]?.getBoundingClientRect().right ?? 0),
+        toolsOnRight: Array.from(toolbar.querySelectorAll<HTMLElement>('[data-annotation-tool]'))
+          .filter((tool) => tool.offsetParent !== null)
+          .every(
+            (tool) =>
+              tool.getBoundingClientRect().left >=
+              (zones[2]?.getBoundingClientRect().left ?? Infinity),
+          ),
         noOverlap: visible.every((a, index) =>
           visible
             .slice(index + 1)
@@ -354,9 +347,11 @@ describe('reader toolbar under a 390px coarse pointer', () => {
     expect(geometry.coarse).toBe(true);
     expect(geometry.innerWidth).toBe(390);
     expect(geometry.overflow).toBeLessThanOrEqual(0);
-    expect(geometry.navigationCenterDelta).toBeLessThanOrEqual(2);
+    expect(geometry.navigationGap).toBeGreaterThanOrEqual(0);
+    expect(geometry.navigationGap).toBeLessThanOrEqual(4);
+    expect(geometry.toolsOnRight).toBe(true);
     expect(geometry.allTouchSized).toBe(true);
-    expect(geometry.correctRow).toBe(true);
+    expect(geometry.singleRow).toBe(geometry.fitsOneRow);
     expect(geometry.noOverlap).toBe(true);
     expect(geometry.menu).toBe('menu');
     expect(geometry.size).toEqual([44, 44]);

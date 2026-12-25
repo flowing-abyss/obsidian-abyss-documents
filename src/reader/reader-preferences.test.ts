@@ -7,13 +7,15 @@ function setup(
   section: 'palette' | 'custom' | 'tools' | 'annotationFormat' = 'palette',
   tools: readonly WritableAnnotationTool[] = ['arrow', 'ink'],
   available?: readonly WritableAnnotationTool[],
+  toolOrder?: readonly WritableAnnotationTool[],
 ) {
-  const save = vi.fn(async (_change: unknown) => {});
+  const save = vi.fn<ConstructorParameters<typeof ReaderPreferencesModal>[3]>(async () => {});
   const modal = new ReaderPreferencesModal(
     App.createConfigured__().asOriginalType__(),
     section,
     {
       tools,
+      toolOrder,
       available,
       custom: { background: '#cccccc', foreground: '#222222' },
       palette: DEFAULT_PALETTE,
@@ -28,7 +30,7 @@ function setup(
     return el;
   };
   const click = (action: string) =>
-    modal.contentEl.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)?.click();
+    modal.modalEl.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)?.click();
   return { modal, save, click, field };
 }
 describe('reader preferences', () => {
@@ -58,56 +60,91 @@ describe('reader preferences', () => {
     expect(save).toHaveBeenCalledWith({ annotationFormat: '{{page}} {{link}}' });
   });
 
-  it('edits named toolbar choices as one draft and permits hiding every optional tool', async () => {
-    const { modal, save, click, field } = setup('tools');
-    expect(field('Shapes').checked).toBe(true);
-    expect(field('Ink').checked).toBe(true);
-    expect(field('Sticky Highlight').checked).toBe(false);
+  it('saves tool toggles immediately without closing and permits an empty toolbar', () => {
+    const { modal, save, field } = setup('tools');
+    expect(modal.contentEl.querySelector('[data-action="cancel"],[data-action="save"]')).toBeNull();
     expect(modal.contentEl.querySelectorAll('input[type="checkbox"]')).toHaveLength(8);
+    expect(field('Shapes').checked).toBe(true);
     field('Shapes').click();
     field('Ink').click();
-    expect(save).not.toHaveBeenCalled();
-    click('save');
-    await expect(modal.waitForChoice()).resolves.toBe(true);
-    expect(save).toHaveBeenCalledExactlyOnceWith({ tools: [] });
+    expect(save.mock.calls).toMatchObject([[{ tools: ['ink'] }], [{ tools: [] }]]);
+    field('Shapes').click();
+    expect(save.mock.calls[2]?.[0]).toMatchObject({ tools: ['rectangle', 'ellipse', 'arrow'] });
+    modal.onClose();
   });
 
-  it('resets only supported tools and keeps other formats’ pins', async () => {
+  it('saves only dropped tool orders, retains grip focus and respects Escape', () => {
+    const { save, field, modal } = setup('tools', ['highlight', 'ink', 'freetext']);
+    const handle = field('Reorder Ink');
+    handle.focus();
+    for (const key of [' ', 'ArrowUp', 'Escape', ' ', 'ArrowUp', ' '])
+      handle.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(handle);
+    expect(save.mock.calls).toMatchObject([[{ tools: ['ink', 'highlight', 'freetext'] }]]);
+    field('Sticky Highlight').click();
+    expect(save.mock.calls[1]?.[0]).toMatchObject({ tools: ['ink', 'freetext'] });
+    modal.onClose();
+  });
+
+  it('remembers where an unchecked tool was dropped after reopening', () => {
+    const tools = ['ink', 'highlight'] as const;
+    const first = setup('tools', tools);
+    const handle = first.field('Reorder Text');
+    handle.focus();
+    for (const key of [' ', 'ArrowUp', ' '])
+      handle.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    const change = first.save.mock.calls[0]?.[0];
+    if (change === undefined || !('tools' in change)) throw new Error('Missing tool preferences');
+    first.modal.onClose();
+    const second = setup('tools', change.tools, undefined, change.toolOrder);
+    second.field('Text').click();
+    expect(second.save.mock.calls[0]?.[0]).toMatchObject({
+      tools: ['ink', 'freetext', 'highlight'],
+    });
+    second.modal.onClose();
+  });
+
+  it('keeps unsupported pins in place when editing only supported rows', () => {
+    const { modal, save, field } = setup('tools', ['text-note', 'ink', 'area'], ['ink', 'area']);
+    field('Area').click();
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ tools: ['text-note', 'ink'] });
+    modal.onClose();
+  });
+
+  it('resets from the header and keeps unsupported pins', () => {
     const { modal, save, click, field } = setup(
       'tools',
       ['text-note', 'arrow'],
       ['ink', 'ellipse'],
     );
     expect(modal.contentEl.querySelectorAll('input[type="checkbox"]')).toHaveLength(2);
+    expect(modal.titleEl.querySelector('[data-action="reset"]')).not.toBeNull();
     click('reset');
     expect(field('Ink').checked).toBe(true);
+    expect(save.mock.calls[0]?.[0]).toMatchObject({ tools: ['text-note', 'arrow', 'ink'] });
     field('Shapes').click();
-    click('save');
-    await expect(modal.waitForChoice()).resolves.toBe(true);
-    expect(save).toHaveBeenCalledWith({ tools: ['ink', 'ellipse', 'text-note', 'arrow'] });
-  });
-
-  it('pins the three drawing variants together without enabling Area', async () => {
-    const { save, click, field, modal } = setup('tools', []);
-    field('Shapes').click();
-    click('save');
-    await expect(modal.waitForChoice()).resolves.toBe(true);
-    expect(save).toHaveBeenCalledWith({ tools: ['rectangle', 'ellipse', 'arrow'] });
-  });
-
-  it('resets the toolbar draft without saving until confirmed', async () => {
-    const { modal, save, click, field } = setup('tools', []);
-    expect(field('Area').checked).toBe(false);
-    click('reset');
-    expect(field('Area').checked).toBe(true);
-    expect(field('Sticky Note').checked).toBe(false);
-    field('Sticky Note').click();
-    expect(save).not.toHaveBeenCalled();
-    click('save');
-    await expect(modal.waitForChoice()).resolves.toBe(true);
-    expect(save).toHaveBeenCalledWith({
-      tools: ['highlight', 'ink', 'freetext', 'area', 'text-note'],
+    expect(save.mock.calls[1]?.[0]).toMatchObject({
+      tools: ['text-note', 'arrow', 'ink', 'ellipse'],
     });
+    modal.onClose();
+  });
+
+  it('restores saved checkboxes on the latest failed write and allows retry', async () => {
+    const { modal, save, field } = setup('tools', ['ink']);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      save.mockRejectedValueOnce(new Error('offline'));
+      field('Ink').click();
+      await vi.waitFor(() => {
+        expect(field('Ink').checked).toBe(true);
+      });
+      expect(error).toHaveBeenCalled();
+      field('Ink').click();
+      expect(save).toHaveBeenCalledTimes(2);
+    } finally {
+      error.mockRestore();
+      modal.onClose();
+    }
   });
 
   it('adds, reorders and removes colors without losing unsaved input or focus', async () => {

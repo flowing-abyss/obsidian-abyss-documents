@@ -31,6 +31,26 @@ export function adaptInk(source) {
     'static startDrawing(parent, uiManager, isLTR, event) {',
     '$&\n    if (this === InkEditor) InkEditor.usePen(uiManager);',
   );
+  // PDF.js ignores a second press during a stroke. Finish this reader's
+  // finger stroke before the pen starts, even if the finger is still down.
+  replace(
+    '    if (this.#hadPointerDown) {',
+    `    if (this.#currentEditorType === InkEditor && this.abyssInk) {
+      if (event.button !== 0 || event.target !== this.div || event.ctrlKey && FeatureTest.platform.isMac ||
+          !this.abyssInk.acceptsPointer(event.pointerType)) return;
+      const active = InkEditor._currentParent;
+      if (event.pointerType === "pen" && active?.abyssInk === this.abyssInk && CurrentPointers.isSamePointerType("touch")) {
+        active.#hadPointerDown = false;
+        active.endDrawingSession();
+      }
+    }
+$&`,
+  );
+  replace(
+    '    if (CurrentPointers.isInitializedAndDifferentPointerType(pointerType)) {',
+    `    if (this === InkEditor && parent.abyssInk && !DrawingEditor.#currentDrawingAC) CurrentPointers.clearPointerType();
+$&`,
+  );
   const start = source.indexOf('class DrawingEditor extends AnnotationEditor {');
   const end = source.indexOf('static _drawMove(event)', start);
   const draw = source.slice(start, end);

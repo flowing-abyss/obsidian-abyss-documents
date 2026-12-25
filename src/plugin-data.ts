@@ -23,6 +23,7 @@ export interface PluginData extends ReadingPreferences {
   readonly schemaVersion: 3;
   readonly annotationFormat: string;
   readonly tools: readonly WritableAnnotationTool[];
+  readonly toolOrder?: readonly WritableAnnotationTool[];
   readonly palette: readonly AnnotationPaletteEntry[];
   readonly custom: PageColors;
 }
@@ -88,10 +89,12 @@ function readingPreferences(data: Record<string, unknown>): ReadingPreferences {
   };
 }
 
-function readTools(value: unknown): readonly WritableAnnotationTool[] {
-  if (!Array.isArray(value)) return DEFAULT_TOOLS;
+function readTools(value: unknown): readonly WritableAnnotationTool[] | undefined {
+  if (!Array.isArray(value)) return undefined;
   const tools = ANNOTATION_TOOLS.map(({ tool }) => tool).filter((tool) => value.includes(tool));
-  return tools.length === value.length ? tools : DEFAULT_TOOLS;
+  return tools.length === value.length
+    ? tools.sort((a, b) => value.indexOf(a) - value.indexOf(b))
+    : undefined;
 }
 
 // The previous default was persisted even when only unrelated preferences changed.
@@ -128,11 +131,13 @@ function readData(value: unknown): PluginData {
   const data = record(value);
   if (data['schemaVersion'] !== DEFAULT_DATA.schemaVersion) return DEFAULT_DATA;
   const palette = data['palette'];
+  const toolOrder = readTools(data['toolOrder']);
   const { background, foreground } = record(data['custom']);
   return {
     schemaVersion: DEFAULT_DATA.schemaVersion,
     annotationFormat: readAnnotationFormat(data),
-    tools: readTools(data['tools']),
+    tools: readTools(data['tools']) ?? DEFAULT_TOOLS,
+    ...(toolOrder === undefined ? {} : { toolOrder }),
     custom:
       isColor(background) && isColor(foreground) ? { background, foreground } : DEFAULT_DATA.custom,
     palette: validPalette(palette)
@@ -156,6 +161,10 @@ export class PluginDataStore {
 
   get snapshot(): PluginData {
     return this.currentSnapshot;
+  }
+
+  waitForWrites(): Promise<void> {
+    return this.writeQueue;
   }
 
   async load(): Promise<PluginData> {

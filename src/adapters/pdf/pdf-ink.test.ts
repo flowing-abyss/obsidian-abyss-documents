@@ -61,6 +61,20 @@ function setup() {
 }
 
 describe('PDF ink', () => {
+  it('lets a pen take over from a finger and reserves touch for panning until leaving Ink', () => {
+    const { ink } = setup();
+    expect(ink.acceptsPointer('touch')).toBe(true);
+    expect(ink.acceptsPointer('pen')).toBe(true);
+    expect(ink.acceptsPointer('touch')).toBe(false);
+    expect(ink.acceptsPointer('mouse')).toBe(true);
+    expect(ink.acceptsPointer('pen')).toBe(true);
+    expect(setup().ink.acceptsPointer('touch')).toBe(true);
+    ink.reset();
+    expect(ink.acceptsPointer('touch')).toBe(false);
+    ink.leave();
+    expect(ink.acceptsPointer('touch')).toBe(true);
+  });
+
   it('holds a save until the drawing scope finishes and releases it on teardown', async () => {
     const { ink } = setup();
     const ac = new AbortController();

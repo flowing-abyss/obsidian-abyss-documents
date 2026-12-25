@@ -346,6 +346,10 @@ export class AnnotationInteractionController {
 
   private commitStickySelection(selection: TextSelection, color = this.activeColor): void {
     if (selection.token === this.lastStickySelectionToken) return;
+    if (selection.adjustable === true) {
+      this.openSelectionEditor(selection);
+      return;
+    }
     this.lastStickySelectionToken = selection.token;
     const revision = this.activeSelectionRevision + 1;
     this.activeSelectionRevision = revision;
@@ -358,7 +362,8 @@ export class AnnotationInteractionController {
   }
 
   private openSelectionEditor(selection: TextSelection): void {
-    this.interaction.clearAnnotationSelection?.();
+    // Clearing the previous sheet also removes the native range being extended.
+    if (this.activeEditorKind !== 'selection') this.interaction.clearAnnotationSelection?.();
     const revision = this.activeSelectionRevision + 1;
     const opened = this.host.openAnnotationEditor({
       color: this.activeColor,

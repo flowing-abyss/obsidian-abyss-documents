@@ -48,7 +48,7 @@ describe('reader UI SDK contracts', () => {
       Array.from(root.querySelectorAll('[data-annotation-tool]'), (button) =>
         button.getAttribute('data-annotation-tool'),
       ),
-    ).toEqual(['select', 'underline', 'arrow']);
+    ).toEqual(['select', 'arrow', 'underline']);
     expect(root.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
     expect(toolbar.hasTool('arrow')).toBe(true);
     expect(toolbar.hasTool('highlight')).toBe(false);
@@ -60,7 +60,7 @@ describe('reader UI SDK contracts', () => {
     const select = root.querySelector<HTMLButtonElement>('[data-annotation-tool=select]');
     select?.focus();
     select?.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
-    expect(document.activeElement?.getAttribute('data-annotation-tool')).toBe('underline');
+    expect(document.activeElement?.getAttribute('data-annotation-tool')).toBe('arrow');
     shell.configureAnnotationToolbar([], null, false, []);
     expect(root.querySelectorAll('[data-annotation-tool]')).toHaveLength(1);
     expect(root.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
@@ -76,7 +76,7 @@ describe('reader UI SDK contracts', () => {
       entries
         .filter((entry) => entry.section === 'abyss-documents-tools' && !entry.disabled)
         .map((entry) => entry.title),
-    ).toEqual(['Arrow']);
+    ).toEqual(['Underline']);
   });
 
   it('offers tools collapsed by the layout even on a wide pane', () => {
@@ -101,13 +101,13 @@ describe('reader UI SDK contracts', () => {
         .filter((entry) => entry.section === 'abyss-documents-tools' && !entry.disabled)
         .map((entry) => entry.title),
     ).toEqual([
+      'Underline',
+      'Sticky Note',
       'Sticky Highlight',
       'Ink',
       'Area',
-      'Underline',
-      'Sticky Note',
-      'Rectangle',
       'Ellipse',
+      'Rectangle',
     ]);
   });
 

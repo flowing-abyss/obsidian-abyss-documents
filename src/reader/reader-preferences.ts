@@ -23,10 +23,14 @@ interface Preferences {
   readonly custom: PageColors;
   readonly tools: readonly WritableAnnotationTool[];
 }
+interface ToolPreferences {
+  readonly tools: readonly WritableAnnotationTool[];
+  readonly toolOrder: readonly WritableAnnotationTool[];
+}
 type Change =
   | Pick<Preferences, 'custom'>
   | Pick<Preferences, 'palette'>
-  | Pick<Preferences, 'tools'>
+  | ToolPreferences
   | { readonly annotationFormat: string };
 type Draft = () => Change | { error: string };
 
@@ -164,42 +168,70 @@ function paletteDraft(
   return () => paletteChange(rows);
 }
 
-function toolsDraft(
+function toolRows(
   host: HTMLElement,
-  tools: readonly WritableAnnotationTool[],
+  { tools, toolOrder }: ToolPreferences,
   available: readonly WritableAnnotationTool[],
-  initial: readonly WritableAnnotationTool[],
-): Draft {
+  save: (tools: WritableAnnotationTool[], order: WritableAnnotationTool[]) => void,
+): SortableRows {
   host.createDiv({
     cls: 'abyss-tool-hint',
-    text: 'Choose which tools to show. In a narrow pane, open More options to switch tools.',
+    text: 'Check tools to show them. Drag the handles to change their order.',
   });
-  const grid = host.createDiv({ cls: 'abyss-tool-grid' });
+  const grid = host.createDiv({
+    cls: 'abyss-tool-grid',
+    attr: { role: 'list', 'aria-label': 'Annotation tools' },
+  });
   const pins = [
     ...ANNOTATION_TOOLS.filter(({ tool }) => !isShape(tool)),
     { label: 'Shapes', icon: 'shapes', tool: 'shapes' } as const,
   ];
-  const controls = pins.flatMap(({ icon, label, tool }) => {
-    const variants = (tool === 'shapes' ? SHAPES.map((shape) => shape.tool) : [tool]).filter(
-      (variant) => available.includes(variant),
+  const controls = pins
+    .flatMap(({ icon, label, tool }) => {
+      const variants = (tool === 'shapes' ? SHAPES.map((shape) => shape.tool) : [tool]).filter(
+        (variant) => available.includes(variant),
+      );
+      if (variants.length === 0) return [];
+      const element = grid.createDiv({
+        cls: 'abyss-documents abyss-tool-entry',
+        attr: { role: 'listitem' },
+      });
+      const handle = createIconButton(element, {
+        icon: 'grip-vertical',
+        label: `Reorder ${label}`,
+        control: 'reorder-tool',
+      });
+      handle.setAttribute('aria-keyshortcuts', 'Space Enter ArrowUp ArrowDown Home End Escape');
+      const row = element.createEl('label', { cls: 'abyss-tool-option' });
+      const input = row.createEl('input', {
+        type: 'checkbox',
+        attr: { 'aria-label': label, 'data-tool': tool },
+      });
+      input.value = label;
+      const index = toolOrder.findIndex((variant) => variants.some((v) => v === variant));
+      input.checked = variants.some((variant) => tools.includes(variant));
+      const mark = row.createSpan({ cls: 'abyss-tool-icon', attr: { 'aria-hidden': 'true' } });
+      setIcon(mark, icon);
+      row.createSpan({ text: label });
+      return [{ variants, name: input, element, handle, index }];
+    })
+    .sort((a, b) => a.index - b.index);
+  let rows = controls;
+  const changed = (): void => {
+    save(
+      rows.flatMap(({ variants, name }) => (name.checked ? variants : [])),
+      rows.flatMap(({ variants }) => variants),
     );
-    if (variants.length === 0) return [];
-    const row = grid.createEl('label', { cls: 'abyss-tool-option' });
-    const input = row.createEl('input', {
-      type: 'checkbox',
-      attr: { 'aria-label': label, 'data-tool': tool },
-    });
-    input.checked = variants.some((variant) => tools.includes(variant));
-    const mark = row.createSpan({ cls: 'abyss-tool-icon', attr: { 'aria-hidden': 'true' } });
-    setIcon(mark, icon);
-    row.createSpan({ text: label });
-    return [{ variants, input }];
-  });
-  return () => ({
-    tools: [
-      ...controls.filter(({ input }) => input.checked).flatMap(({ variants }) => variants),
-      ...initial.filter((tool) => !available.includes(tool)),
-    ],
+  };
+  for (const row of rows) {
+    grid.append(row.element);
+    row.name.onchange = changed;
+  }
+  return new SortableRows(grid, controls, (indices) => {
+    const next = indices.flatMap((i) => controls[i] ?? []);
+    if (next.every((row, i) => row === rows[i])) return;
+    rows = next;
+    changed();
   });
 }
 
@@ -286,6 +318,7 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
     private readonly section: keyof Preferences,
     private readonly initial: Preferences & {
       readonly available?: readonly WritableAnnotationTool[] | undefined;
+      readonly toolOrder?: readonly WritableAnnotationTool[] | undefined;
     },
     private readonly persist: (change: Change) => Promise<void>,
   ) {
@@ -326,7 +359,55 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
         custom: 'Custom theme',
       }[this.section],
     );
-    this.render(this.initial);
+    if (this.section === 'tools') this.openTools();
+    else this.render(this.initial);
+  }
+
+  private openTools(): void {
+    const all = ANNOTATION_TOOLS.map(({ tool }) => tool);
+    const available = all.filter((tool) => this.initial.available?.includes(tool) ?? true);
+    let saved: ToolPreferences = {
+      tools: this.initial.tools,
+      toolOrder: [...new Set([...(this.initial.toolOrder ?? this.initial.tools), ...all])],
+    };
+    let revision = 0;
+    const render = (data: ToolPreferences): void => {
+      this.order?.unload();
+      this.contentEl.empty();
+      this.order = toolRows(this.contentEl, data, available, save);
+    };
+    const save = (
+      selected: readonly WritableAnnotationTool[],
+      order: readonly WritableAnnotationTool[],
+      redraw = false,
+    ): void => {
+      let next = 0;
+      const toolOrder = saved.toolOrder.map((tool) =>
+        available.includes(tool) ? (order[next++] ?? tool) : tool,
+      );
+      const tools = toolOrder.filter((tool) =>
+        (available.includes(tool) ? selected : saved.tools).includes(tool),
+      );
+      const change = { tools, toolOrder };
+      if (redraw) render(change);
+      const request = ++revision;
+      void this.persist(change)
+        .then(() => {
+          saved = change;
+        })
+        .catch((cause: unknown) => {
+          if (request === revision && this.contentEl.isConnected) render(saved);
+          new Notice('Could not save annotation tools. Try again.');
+          console.error('[abyss-documents] Failed to save annotation tools', { tools, cause });
+        });
+    };
+    this.titleEl.addClass('abyss-documents', 'abyss-tools-title');
+    const reset = createIconButton(this.titleEl, { icon: 'rotate-ccw', label: 'Reset tools' });
+    reset.dataset['action'] = 'reset';
+    reset.onclick = () => {
+      save(DEFAULT_TOOLS, available, true);
+    };
+    render(saved);
   }
 
   private render(data: Preferences): void {
@@ -341,14 +422,7 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
         this.order?.unload();
         this.order = order;
       });
-    } else if (this.section === 'tools')
-      draft = toolsDraft(
-        host,
-        data.tools,
-        this.initial.available ?? ANNOTATION_TOOLS.map(({ tool }) => tool),
-        this.initial.tools,
-      );
-    else draft = customDraft(host, data.custom);
+    } else draft = customDraft(host, data.custom);
     const error = host.createDiv({ cls: 'abyss-preference-error', attr: { role: 'alert' } });
     const reset = this.button('Reset', 'reset', () => {
       this.render({

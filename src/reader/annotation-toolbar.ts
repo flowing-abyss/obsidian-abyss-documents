@@ -72,7 +72,7 @@ export class AnnotationToolbar {
   ) {
     const { tools = DEFAULT_TOOLS, readOnlyReason = null } = options;
     this.style = options.penStyle ?? { thickness: 1, opacity: 100 };
-    this.choices = ANNOTATION_TOOLS.filter(({ tool }) => tools.includes(tool));
+    this.choices = tools.flatMap((id) => ANNOTATION_TOOLS.filter(({ tool }) => tool === id));
     this.shapes = SHAPES.filter(({ tool }) => tools.includes(tool));
     this.selectedShape =
       this.shapes.find(({ tool }) => tool === options.shape)?.tool ?? this.shapes[0]?.tool;
@@ -90,19 +90,34 @@ export class AnnotationToolbar {
     this.menus = new ReaderMenus(this.root);
     this.createSelectControl();
     this.addToolControls(readOnlyReason);
-    if (readOnlyReason === null) this.numberTools();
     this.setTool('select');
   }
 
-  private numberTools(): void {
-    this.toolButtons().forEach((button, index) => {
-      const previous = button.getAttribute('aria-keyshortcuts') ?? '';
-      button.dataset['toolShortcut'] = String(index + 1);
-      button.setAttribute('aria-keyshortcuts', `${index + 1} ${previous}`.trim());
-    });
-    const select = this.root.querySelector<HTMLButtonElement>('[data-annotation-tool=select]');
-    if (select !== null) updateIconButtonLabel(select, 'Select');
+  get compact(): boolean {
+    return (
+      this.root.win
+        .getComputedStyle(this.root)
+        .getPropertyValue('--abyss-inactive-tool-display')
+        .trim() === 'none'
+    );
   }
+
+  refreshShortcuts(): void {
+    if (this.options.readOnlyReason != null || this.destroyed) return;
+    const compact = this.compact;
+    let slot = 0;
+    for (const button of this.toolButtons()) {
+      const shortcut =
+        compact && button.hasAttribute('data-inactive-tool') ? undefined : String(++slot);
+      if (button.dataset['toolShortcut'] === shortcut) continue;
+      const keys = (button.getAttribute('aria-keyshortcuts') ?? '').replace(/^\d+\s*/u, '');
+      if (shortcut === undefined) delete button.dataset['toolShortcut'];
+      else button.dataset['toolShortcut'] = shortcut;
+      button.setAttribute('aria-keyshortcuts', [shortcut, keys].join(' ').trim());
+      updateIconButtonLabel(button, button.getAttribute('aria-label') ?? '');
+    }
+  }
+
   private toolButtons(): HTMLButtonElement[] {
     return Array.from(this.root.querySelectorAll<HTMLButtonElement>('[data-annotation-tool]'));
   }
@@ -264,6 +279,7 @@ export class AnnotationToolbar {
       button.setAttribute('aria-pressed', String(key === tool));
       button.toggleAttribute('data-inactive-tool', key !== 'select' && key !== this.compactTool);
     }
+    this.refreshShortcuts();
     this.refreshToolPresentations();
     this.onToolChange?.();
   }

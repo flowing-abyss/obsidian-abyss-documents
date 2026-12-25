@@ -15,6 +15,7 @@ export interface TextSelection {
   readonly clientRect: SelectionRect;
   readonly clientRects: readonly SelectionRect[];
   readonly input: 'pointer' | 'touch' | 'keyboard';
+  readonly adjustable?: boolean;
 }
 
 export interface AnnotationFocusActivation {

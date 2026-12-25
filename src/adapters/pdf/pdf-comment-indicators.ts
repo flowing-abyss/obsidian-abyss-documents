@@ -1,4 +1,4 @@
-import { setIcon } from 'obsidian';
+import { Platform, setIcon } from 'obsidian';
 import { commentedAnnotationIds } from './pdf-annotations.js';
 import type { Mark, MarkupView } from './pdf-markup-geometry.js';
 
@@ -20,7 +20,9 @@ function draw({ page, x, y }: Position, previous?: HTMLElement): HTMLElement {
     icon.setAttribute('role', 'img');
     icon.setAttribute('aria-label', 'Has comment');
     icon.setAttribute('data-no-tooltip', '');
-    setIcon(icon, 'message-square-text');
+    // On dense pages a nested SVG per comment adds thousands of DOM nodes.
+    // Mobile uses a single CSS speech bubble with the same accessible label.
+    if (!Platform.isMobile) setIcon(icon, 'message-square-text');
   }
   icon.style.setProperty('--abyss-comment-x', `${100 * x}%`);
   icon.style.setProperty('--abyss-comment-y', `${100 * y}%`);
@@ -98,16 +100,22 @@ export class PdfCommentIndicators {
     });
   }
 
-  flush(): void {
-    for (const [id, icon] of this.visible) {
-      if (this.pending.get(id) != null) continue;
-      icon.remove();
-      this.visible.delete(id);
-    }
+  flush(page: HTMLElement | null = null): void {
+    this.removeMissing(page);
     for (const [id, position] of this.pending)
       if (position !== null && position !== 'keep')
         this.visible.set(id, draw(position, this.visible.get(id)));
     this.pending.clear();
+  }
+
+  private removeMissing(page: HTMLElement | null): void {
+    const viewer = page?.closest('.pdfViewer');
+    for (const [id, icon] of this.visible) {
+      if (icon.parentElement !== page && viewer?.contains(icon) === true) continue;
+      if (this.pending.get(id) != null) continue;
+      icon.remove();
+      this.visible.delete(id);
+    }
   }
 
   clear(): void {

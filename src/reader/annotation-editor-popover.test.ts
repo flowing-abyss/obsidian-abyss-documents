@@ -899,32 +899,115 @@ describe('AnnotationEditorPopover', () => {
     vi.useRealTimers();
   });
 
-  it('keeps the docked palette above the keyboard and prioritizes the field in a shorter pane', () => {
+  it('scrolls only the list to reveal the row, the editor or just the field as space shrinks', () => {
     const host = document.body.createDiv();
     const scroll = host.createDiv({ attr: { 'data-annotation-scroll-host': '' } });
     const popover = new AnnotationEditorPopover(host);
-    const revealEditor = vi.fn();
-    const revealField = vi.fn();
-    popover.element.scrollIntoView = revealEditor;
+    const row = scroll.createDiv();
     const comment = popover.element.querySelector('textarea');
     if (comment === null) throw new Error('Expected comment field.');
-    comment.scrollIntoView = revealField;
-    Object.defineProperty(scroll, 'clientHeight', { value: 180 });
-    Object.defineProperty(popover.element, 'offsetHeight', { value: 162, configurable: true });
+    let height = 300;
+    Object.defineProperty(scroll, 'clientHeight', { get: () => height });
+    vi.spyOn(scroll, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 100, 240, height),
+    );
+    for (const [el, top, size] of [
+      [row, 190, 260],
+      [popover.element, 280, 170],
+      [comment, 380, 50],
+    ] as const) {
+      Object.defineProperty(el, 'offsetHeight', { value: size });
+      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+        () => new DOMRect(0, top - scroll.scrollTop, 240, size),
+      );
+    }
     try {
       popover.open(editorRequest({ annotation: editableAnnotation(), kind: 'annotation' }), {
-        dock: scroll.createDiv(),
+        dock: row,
       });
       popover.applyCardAction('comment');
       host.win.dispatchEvent(new Event('resize'));
-      expect(revealEditor).toHaveBeenCalledWith({ block: 'nearest' });
-      expect(revealField).not.toHaveBeenCalled();
-      Object.defineProperty(popover.element, 'offsetHeight', { value: 210 });
+      expect(scroll.scrollTop).toBe(50);
+      height = 180;
       host.win.dispatchEvent(new Event('resize'));
-      expect(revealField).toHaveBeenCalledWith({ block: 'nearest' });
+      expect(scroll.scrollTop).toBe(170);
+      height = 90;
+      host.win.dispatchEvent(new Event('resize'));
+      expect(scroll.scrollTop).toBe(240);
+      height = 300;
+      host.win.dispatchEvent(new Event('resize'));
+      expect(scroll.scrollTop).toBe(90);
+      expect(host.scrollTop).toBe(0);
     } finally {
       popover.destroy();
       host.remove();
+    }
+  });
+
+  it('reveals the last docked comment when only the visual viewport moves above the keyboard', async () => {
+    const visual = Object.assign(new EventTarget(), {
+      height: 700,
+      width: 390,
+      offsetTop: 0,
+      offsetLeft: 0,
+      scale: 1,
+    });
+    vi.stubGlobal('visualViewport', visual);
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = vi.fn();
+        disconnect = vi.fn();
+      },
+    );
+    const host = document.body.createDiv();
+    const scroll = host.createDiv({ attr: { 'data-annotation-scroll-host': '' } });
+    const row = scroll.createDiv();
+    const popover = new AnnotationEditorPopover(host);
+    const comment = popover.element.querySelector('textarea');
+    if (comment === null) throw new Error('Missing comment');
+    Object.defineProperty(scroll, 'clientHeight', { value: 600 });
+    vi.spyOn(scroll, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 100, 300, 600));
+    for (const [el, top, size] of [
+      [row, 400, 300],
+      [popover.element, 540, 160],
+      [comment, 540, 50],
+    ] as const) {
+      Object.defineProperty(el, 'offsetHeight', { value: size });
+      vi.spyOn(el, 'getBoundingClientRect').mockImplementation(
+        () => new DOMRect(0, top - scroll.scrollTop, 300, size),
+      );
+    }
+    try {
+      popover.open(editorRequest({ annotation: editableAnnotation(), kind: 'annotation' }), {
+        dock: row,
+      });
+      popover.applyCardAction('comment');
+      expect(scroll.scrollTop).toBe(0);
+      visual.height = 420;
+      visual.dispatchEvent(new Event('resize'));
+      await vi.waitFor(() => {
+        expect(row.getBoundingClientRect().bottom).toBe(420);
+      });
+      expect(scroll.style.paddingBottom).toBe('280px');
+      visual.offsetTop = 320;
+      visual.height = 100;
+      visual.dispatchEvent(new Event('scroll'));
+      await vi.waitFor(() => {
+        expect(comment.getBoundingClientRect().top).toBe(320);
+      });
+      expect(document.activeElement).toBe(comment);
+      popover.close();
+      expect(scroll.style.paddingBottom).toBe('');
+    } finally {
+      popover.destroy();
+      host.remove();
+      vi.unstubAllGlobals();
     }
   });
 
@@ -2965,11 +3048,78 @@ it('moves palette focus independently from color edits and disposes the previous
   host.remove();
 });
 
-it('anchors a touch sheet above the keyboard and tracks visual viewport panning', async () => {
+it('reuses the selection controls while dragging a handle and commits the expanded range', () => {
+  const host = document.body.createDiv();
+  const editor = new AnnotationEditorPopover(host);
+  const range = { ...selection(), adjustable: true, input: 'touch' as const };
+  const initial = editorRequest({ kind: 'selection', selection: range });
+  const expanded = { ...range, token: 'expanded', text: 'Selected passage plus more' };
+  const next = editorRequest({ kind: 'selection', selection: expanded });
+  try {
+    editor.open(initial);
+    const swatch = editor.element.querySelector<HTMLButtonElement>('[data-editor-color="#5fb236"]');
+    editor.open(next);
+    expect(swatch?.isConnected).toBe(true);
+    swatch?.click();
+    expect(initial.onCreate).not.toHaveBeenCalled();
+    expect(next.onCreate).toHaveBeenCalledWith(expect.objectContaining({ selection: expanded }));
+  } finally {
+    editor.destroy();
+    host.remove();
+  }
+});
+
+it('leaves room for touch handles at the bottom of the page until the comment takes focus', () => {
+  const host = document.body.createDiv();
+  vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('coarse') }));
+  const viewport = host.createDiv();
+  viewport.dataset['documentViewport'] = '';
+  vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 390, 650));
+  const editor = new AnnotationEditorPopover(host);
+  try {
+    vi.spyOn(editor.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 144));
+    const rect = { left: 20, top: 540, bottom: 562, right: 130, width: 110, height: 22 };
+    editor.open({
+      ...editorRequest({
+        kind: 'selection',
+        selection: { ...selection(), input: 'touch', clientRect: rect, clientRects: [rect] },
+      }),
+      position: { x: 130, y: 562 },
+    });
+    expect(Number.parseFloat(editor.element.style.top) + 144).toBeLessThan(540);
+    expect(document.activeElement).not.toBe(editor.element.querySelector('textarea'));
+  } finally {
+    editor.destroy();
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('pins the sheet to the reader bottom before the next keyboard animation frame', () => {
+  const host = document.body.createDiv();
+  document.body.addClass('is-mobile');
+  const editor = new AnnotationEditorPopover(host);
+  try {
+    Object.defineProperty(editor.element, 'offsetParent', { value: host });
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 40, 360, 600));
+    vi.spyOn(editor.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 120));
+    editor.open(editorRequest({ kind: 'annotation', annotation: editableAnnotation() }));
+    expect(editor.element.style.bottom).toBe('8px');
+    expect(editor.element.style.top).toBe('');
+    editor.element.querySelector('textarea')?.focus();
+    expect(editor.element.style.bottom).toBe('8px');
+  } finally {
+    editor.destroy();
+    host.remove();
+    document.body.removeClass('is-mobile');
+  }
+});
+
+it.each([390, 1080])('anchors the touch sheet above a panning keyboard at %ipx', async (width) => {
   const host = document.body.createDiv();
   const visual = Object.assign(new EventTarget(), {
     height: 360,
-    width: 390,
+    width,
     offsetTop: 10,
     offsetLeft: 0,
     scale: 1,
@@ -3006,6 +3156,14 @@ it('anchors a touch sheet above the keyboard and tracks visual viewport panning'
     });
     expect(editor.isOpen).toBe(true);
     expect(document.activeElement).toBe(editor.element.querySelector('textarea'));
+    // Choosing a color moves focus from the comment and hides the keyboard.
+    editor.element.querySelector('button')?.focus();
+    visual.height = 360;
+    visual.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(editor.element.style.top).toBe('292px');
+    });
+    expect(editor.isOpen).toBe(true);
   } finally {
     editor.destroy();
     vi.unstubAllGlobals();

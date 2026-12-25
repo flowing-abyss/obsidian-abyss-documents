@@ -347,6 +347,116 @@ describe('reader compact toolbar', () => {
   });
   afterEach(closeReaders);
 
+  it('aligns reader preference dialogs', async () => {
+    const metrics = [];
+    for (const label of [
+      'Customize tools…',
+      'Annotation colors…',
+      'Annotation format…',
+      'Custom…',
+    ]) {
+      await chooseMenuOption(label);
+      await $('.modal .abyss-documents-settings').waitForDisplayed();
+      metrics.push(
+        await browser.execute(
+          (name) => {
+            const modal = document
+              .querySelector('.modal .abyss-documents-settings')
+              ?.closest('.modal');
+            const title = modal?.querySelector('.modal-title')?.getBoundingClientRect();
+            const close = modal
+              ?.querySelector(':scope > :is(.modal-close-button,.modal-header-button)')
+              ?.getBoundingClientRect();
+            const reset = modal
+              ?.querySelector('.modal-title [data-action="reset"]')
+              ?.getBoundingClientRect();
+            if (title == null || close == null) throw new Error(`Missing native header in ${name}`);
+            return {
+              dialog: name,
+              titleOffset: Math.abs(title.y + title.height / 2 - (close.y + close.height / 2)),
+              resetOffset:
+                reset == null
+                  ? null
+                  : Math.abs(reset.y + reset.height / 2 - (close.y + close.height / 2)),
+              gap: reset == null ? null : close.x - reset.right,
+            };
+          },
+          label.replace('…', ''),
+        ),
+      );
+      await browser.keys(Key.Escape);
+      await $('.modal .abyss-documents-settings').waitForExist({ reverse: true });
+    }
+    for (const { titleOffset } of metrics) expect(titleOffset).toBeLessThan(1.5);
+    expect(metrics[0]?.resetOffset).toBeLessThan(1.5);
+    expect(metrics[0]?.gap).toBeGreaterThanOrEqual(0);
+    expect(metrics[0]?.gap).toBeLessThan(12);
+  });
+
+  it('numbers visible tools after reorder and resize', async () => {
+    const ink = $('[data-annotation-tool="ink"]');
+    const highlight = $('[data-annotation-tool="highlight"]');
+    const resize = async (width: string) => {
+      await browser.execute((size) => {
+        const root = document.querySelector<HTMLElement>('[data-abyss-document]');
+        if (root !== null) root.style.width = size;
+      }, width);
+    };
+    await chooseMenuOption('Customize tools…');
+    try {
+      await browser.execute(() =>
+        document.querySelector<HTMLElement>('.modal [aria-label="Reorder Ink"]')?.focus(),
+      );
+      await browser.keys([Key.Space, Key.ArrowUp, Key.Space]);
+      await browser.keys(Key.Escape);
+      await expect(ink).toHaveAttribute('data-tool-shortcut', '2');
+      await $('.pdfViewer [data-page-number="1"] .textLayer').click();
+      await browser.keys('2');
+      await expect(ink).toHaveAttribute('aria-pressed', 'true');
+      await browser.keys('3');
+      await expect(highlight).toHaveAttribute('aria-pressed', 'true');
+      await resize('400px');
+      await expect(ink).not.toBeDisplayed();
+      await expect(ink).not.toHaveAttribute('data-tool-shortcut');
+      await expect(highlight).toHaveAttribute('data-tool-shortcut', '2');
+      await browser.keys('2');
+      await expect(highlight).toHaveAttribute('aria-pressed', 'true');
+      await browser.keys('1');
+      await expect(ink).toHaveAttribute('data-tool-shortcut', '2');
+      await browser.keys('2');
+      await expect(ink).toHaveAttribute('aria-pressed', 'true');
+      await resize('');
+      await expect(highlight).toHaveAttribute('data-tool-shortcut', '3');
+    } finally {
+      await resize('');
+      if (!(await $('.modal .abyss-tool-grid').isExisting()))
+        await chooseMenuOption('Customize tools…');
+      await $('.modal [data-action="reset"]').click();
+      await browser.keys(Key.Escape);
+      await expect(highlight).toHaveAttribute('data-tool-shortcut', '2');
+    }
+  });
+
+  it('places the reader toolbar directly below the view header with a vertical menu', async () => {
+    const layout = await browser.execute(() => {
+      const toolbar = document.querySelector('.abyss-reader-toolbar');
+      const header = toolbar?.closest('.workspace-leaf-content')?.querySelector('.view-header');
+      const icon = toolbar?.querySelector<SVGSVGElement>('[data-control="overflow"] svg');
+      if (toolbar === null || header == null || icon == null)
+        throw new Error('Missing PDF toolbar, header or menu.');
+      const dots = icon.getBBox();
+      return {
+        gap: Math.round(
+          toolbar.getBoundingClientRect().top - header.getBoundingClientRect().bottom,
+        ),
+        vertical: dots.height > dots.width,
+      };
+    });
+    expect(layout).toEqual({ gap: 0, vertical: true });
+    await $('[data-control="overflow"]').click();
+    await expect($('.menu')).toBeDisplayed();
+  });
+
   it('zooms and switches tools with bare keys only while the PDF has focus', async () => {
     const pageWidth = () =>
       browser.execute(
@@ -1384,13 +1494,12 @@ describe('reader compact toolbar', () => {
   it('pins Sticky Note and disarms a hidden Area tool across reader reopen', async () => {
     const area = '[data-annotation-tool="area"]';
     const note = '[data-annotation-tool="text-note"]';
-    const save = '.modal [data-action="save"]';
     await $(area).click();
     await expect($(area)).toHaveAttribute('aria-pressed', 'true');
     await chooseMenuOption('Customize tools…');
     await $('.modal input[data-tool="area"]').click();
     await $('.modal input[data-tool="text-note"]').click();
-    await $(save).click();
+    await browser.keys('Escape');
     await expect($(note)).toBeDisplayed();
     await expect($(area)).not.toExist();
     await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
@@ -1461,7 +1570,7 @@ describe('reader compact toolbar', () => {
     } finally {
       await chooseMenuOption('Customize tools…');
       await $('.modal [data-action="reset"]').click();
-      await $(save).click();
+      await browser.keys('Escape');
       await expect($(area)).toBeDisplayed();
       await expect($(note)).not.toExist();
       await closeReaders();

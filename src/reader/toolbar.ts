@@ -123,6 +123,9 @@ export class ReaderToolbar {
       type: 'number',
     });
     applyInputHints(this.pageInput, 'numeric');
+    this.listen(this.pageInput, 'click', () => {
+      if (this.pageInput.value === this.pageInput.defaultValue) this.pageInput.select();
+    });
     this.listen(this.pageInput, 'keydown', (event) => {
       this.onPageKeyDown(event);
     });
@@ -143,7 +146,8 @@ export class ReaderToolbar {
 
     this.annotationHost = right.createDiv({ cls: 'abyss-reader-toolbar-annotations' });
 
-    const overflow = this.iconButton('overflow', 'More options', 'ellipsis', right);
+    const menuIcon = host.doc.body.hasClass('is-mobile') ? 'ellipsis' : 'ellipsis-vertical';
+    const overflow = this.iconButton('overflow', 'More options', menuIcon, right);
     this.overflow = overflow;
     this.menus.bind(overflow, (menu) => {
       this.addOverflowChoices(menu);
@@ -156,7 +160,10 @@ export class ReaderToolbar {
   private observeWidth(host: HTMLElement): void {
     const Resize = (host.win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
     if (Resize !== undefined) {
-      const observer = new Resize(() => this.focus?.refresh());
+      const observer = new Resize(() => {
+        this.annotations?.refreshShortcuts();
+        this.focus?.refresh();
+      });
       observer.observe(host);
       this.cleanups.push(() => {
         observer.disconnect();
@@ -349,6 +356,7 @@ export class ReaderToolbar {
       return;
     }
     const pageIndex = Math.min(this.pageCount - 1, Math.max(0, pageNumber - 1));
+    if (this.root.doc.body.hasClass('is-mobile')) this.pageInput.blur();
     this.pageInput.value = String(pageIndex + 1);
     this.onIntent({ type: 'go-to-page', pageIndex });
   }
@@ -622,14 +630,7 @@ export class ReaderToolbar {
   }
 
   private isNarrowAnnotationToolbar(): boolean {
-    const tools = this.annotations?.root;
-    if (
-      tools?.win
-        .getComputedStyle(tools)
-        .getPropertyValue('--abyss-inactive-tool-display')
-        .trim() === 'none'
-    )
-      return true;
+    if (this.annotations?.compact === true) return true;
     const width = this.root.getBoundingClientRect().width;
     return (
       (width > 0 && width <= 600) ||

@@ -3,9 +3,11 @@ import {
   FileView,
   MarkdownView,
   Notice,
+  Platform,
   Plugin,
+  WorkspaceLeaf,
+  type ViewState,
   type Workspace,
-  type WorkspaceLeaf,
 } from 'obsidian';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { installPdfEditorDocumentMetrics, PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
@@ -46,6 +48,28 @@ import type { WritableAnnotationTool } from './settings.js';
 
 export const PLUGIN_ID = 'abyss-documents';
 
+// Obsidian chooses the core PDF type before opening a file. Route the state
+// before it creates that view, including new tabs and history navigation.
+function routePdfOpens(redirect: (leaf: WorkspaceLeaf, state: ViewState) => ViewState): () => void {
+  let route: typeof redirect | null = redirect;
+  const prototype = WorkspaceLeaf.prototype;
+  // eslint-disable-next-line @typescript-eslint/unbound-method -- Preserve the original method for cleanup and forward each leaf as its receiver.
+  const previous = prototype.setViewState;
+  function open(this: WorkspaceLeaf, state: ViewState, ...rest: unknown[]): Promise<void> {
+    return previous.call(
+      this,
+      state.type === 'pdf' && route !== null ? route(this, state) : state,
+      ...rest,
+    );
+  }
+  Reflect.set(prototype, 'setViewState', open);
+  return () => {
+    // A later wrapper may still call through ours. Leave it intact and inert.
+    route = null;
+    if (prototype.setViewState === open) Reflect.set(prototype, 'setViewState', previous);
+  };
+}
+
 class CorePdfLeafHandoff {
   private active = true;
   private lifecycleGeneration = 0;
@@ -64,6 +88,24 @@ class CorePdfLeafHandoff {
 
   register(): void {
     const workspace = this.plugin.app.workspace;
+    this.plugin.register(
+      routePdfOpens((leaf, state) => {
+        const file = state.state?.['file'];
+        if (
+          typeof file !== 'string' ||
+          !file.toLowerCase().endsWith('.pdf') ||
+          nullableLeafView(leaf)?.app.workspace !== workspace
+        )
+          return state;
+        const subpath = this.annotationLinkFor(file, leaf);
+        markReaderPerformance('pdf-handoff-start');
+        return {
+          ...state,
+          type: DOCUMENT_VIEW_TYPE,
+          ...(subpath === undefined ? {} : { state: { ...state.state, subpath } }),
+        };
+      }),
+    );
     this.registerAnnotationLinkCapture(workspace.containerEl.ownerDocument);
     this.registerAnnotationLinkResolution(workspace.containerEl.ownerDocument);
     this.plugin.registerEvent(
@@ -353,7 +395,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
         services ??= this.createReaderServices();
         return new AbyssDocumentView(leaf, services);
       });
-      // Obsidian owns the PDF extension. Hand off only settled core PDF leaves.
+      // Leave extension registration with Obsidian. The scan also covers pre-existing tabs.
       new CorePdfLeafHandoff(this).register();
       this.registerReaderCommands();
     } finally {
@@ -378,6 +420,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       this.app.vault,
       runtimeLoader,
       createPdfDocumentViewport,
+      Platform.isMobile,
     );
     const registry = new DocumentAdapterRegistry([pdfAdapter]);
     const saveBoundary = new PdfWriteBoundary(this.app.vault);
@@ -533,12 +576,19 @@ export default class AbyssDocumentsPlugin extends Plugin {
 
   private preferenceEditor(store: PluginDataStore) {
     let current: ReaderPreferencesModal | null = null;
-    this.register(() => current?.close());
+    let revision = 0;
+    const dismiss = (): void => current?.close();
+    this.register(dismiss);
     return async (
       section: 'palette' | 'custom' | 'tools' | 'annotationFormat',
       available: readonly WritableAnnotationTool[],
     ): Promise<boolean> => {
-      current?.close();
+      const request = ++revision;
+      dismiss();
+      if (section === 'tools') {
+        await store.waitForWrites();
+        if (request !== revision || this.store !== store) return false;
+      }
       const modal = new ReaderPreferencesModal(
         this.app,
         section,

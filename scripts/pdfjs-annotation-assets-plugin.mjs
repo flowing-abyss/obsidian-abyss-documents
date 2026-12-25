@@ -19,10 +19,15 @@ const ASSET_NAMES = [
 
 export function loadPdfjsAnnotationImageDataUrls(imageDirectory) {
   return Object.fromEntries(
-    ASSET_NAMES.map((name) => [
-      name,
-      `data:image/svg+xml;base64,${readFileSync(path.join(imageDirectory, name)).toString('base64')}`,
-    ]),
+    ASSET_NAMES.map((name) => {
+      const svg = readFileSync(path.join(imageDirectory, name), 'utf8')
+        .replace(/^<\?xml [^>]+>\s*/u, '')
+        .replaceAll(/\n +/gu, ' ')
+        .trim()
+        .replaceAll(/[<>%#?]/gu, encodeURIComponent);
+      // These text assets are assigned directly to img.src. Avoid base64 expansion.
+      return [name, `data:image/svg+xml,${svg}`];
+    }),
   );
 }
 

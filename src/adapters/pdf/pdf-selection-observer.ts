@@ -65,6 +65,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     readonly pointerType: string;
   } | null = null;
   private touchGesture = false;
+  private adjustable = false;
   private suppressPointerSelection = false;
   private selectionPreview: HTMLElement | null = null;
   private retainedToken: string | null = null;
@@ -77,7 +78,8 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     this.ownerWindow = ownerWindow;
     this.ownerDocument.addEventListener('selectionchange', this.onSelectionChange);
     this.root.addEventListener('pointerdown', this.onPointerDown, true);
-    this.root.addEventListener('touchstart', this.onTouchStart);
+    this.root.addEventListener('touchstart', this.onTouchStart, { passive: true });
+    this.root.addEventListener('contextmenu', this.onTouchSelection, true);
     this.root.addEventListener('keydown', this.onKeyDown);
     this.ownerWindow.addEventListener('pointercancel', this.onPointerCancel, true);
     this.ownerWindow.addEventListener('pointermove', this.onPointerMove, true);
@@ -108,6 +110,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     const selection = this.ownerDocument.getSelection();
     if (selection === null || !active.anchorNode.isConnected || !active.focusNode.isConnected)
       return 'stale';
+    this.preserveCommentCaret();
     try {
       selection.setBaseAndExtent(
         active.anchorNode,
@@ -119,6 +122,19 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
       return 'stale';
     }
     return this.validate(token);
+  }
+
+  private preserveCommentCaret(): void {
+    const field = this.ownerDocument.activeElement;
+    if (field?.matches('textarea.abyss-annotation-editor-comment') !== true) return;
+    const comment = field as HTMLTextAreaElement;
+    const { selectionStart, selectionEnd, selectionDirection } = comment;
+    // WebView loses the textarea caret even when the field stays focused.
+    // PDF.js consumes the document range synchronously before this microtask.
+    this.ownerWindow.queueMicrotask(() => {
+      if (!this.destroyed && field === this.ownerDocument.activeElement)
+        comment.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+    });
   }
 
   release(token: string): boolean {
@@ -207,6 +223,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     this.ownerDocument.removeEventListener('selectionchange', this.onSelectionChange);
     this.root.removeEventListener('pointerdown', this.onPointerDown, true);
     this.root.removeEventListener('touchstart', this.onTouchStart);
+    this.root.removeEventListener('contextmenu', this.onTouchSelection, true);
     this.root.removeEventListener('keydown', this.onKeyDown);
     this.ownerWindow.removeEventListener('pointercancel', this.onPointerCancel, true);
     this.ownerWindow.removeEventListener('pointermove', this.onPointerMove, true);
@@ -218,7 +235,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
 
   private readonly onSelectionChange = (): void => {
     if (this.selectionChangeIsSuppressed()) return;
-    if (this.pendingPublication !== null && this.input !== 'keyboard') return;
+    if (this.pendingPublication !== null && this.input !== 'keyboard' && !this.adjustable) return;
     const publication = this.capturePendingPublication();
     this.syncSelectionPreview();
     if (this.shouldKeepPublishedSelection(publication)) return;
@@ -259,8 +276,9 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
 
   private readonly onPointerDown = (event: PointerEvent): void => {
     if (!isPrimaryPointer(event) || isAnnotationEditorEvent(event)) return;
+    this.adjustable = false;
     this.textDrag.start(event);
-    this.input = event.pointerType === 'touch' ? 'touch' : 'pointer';
+    this.input = event.pointerType === 'touch' || event.pointerType === 'pen' ? 'touch' : 'pointer';
     this.suppressPointerSelection = false;
     this.pointerGesture = {
       cancelled: false,
@@ -272,14 +290,32 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
 
   private readonly onTouchStart = (event: TouchEvent): void => {
     if (isAnnotationEditorEvent(event)) return;
+    this.adjustable = false;
     this.input = 'touch';
     this.suppressPointerSelection = false;
     this.touchGesture = true;
     this.dismissPublishedSelection();
   };
 
+  // Android transfers a long press to native handles with contextmenu followed
+  // by pointercancel/touchcancel. A scroll cancellation has no such selection.
+  private readonly onTouchSelection = (): void => {
+    if (
+      this.input !== 'touch' ||
+      (!this.touchGesture && this.pointerGesture?.pointerType !== 'pen')
+    )
+      return;
+    const publication = this.capturePendingPublication();
+    if (publication.selection === null) return;
+    this.adjustable = true;
+    this.touchGesture = false;
+    this.pointerGesture = null;
+    this.schedulePublication(publication);
+  };
+
   private readonly onKeyDown = (): void => {
     if (this.pointerGesture !== null || this.touchGesture) return;
+    this.adjustable = false;
     this.input = 'keyboard';
     this.suppressPointerSelection = false;
   };
@@ -365,6 +401,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
       clientRect: selection.clientRect,
       clientRects: selection.clientRects,
       input: selection.input,
+      ...(this.adjustable ? { adjustable: true } : {}),
     });
   }
 

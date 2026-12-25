@@ -505,6 +505,12 @@ export class PdfAnnotationEditor {
     return this.dependencies.annotationRoot.hasAttribute('data-erasing-ink');
   }
 
+  handleInkTap(event: MouseEvent): void {
+    // Reading gestures consume pointerdown before it reaches the Ink layer.
+    if ('pointerType' in event && event.pointerType === 'pen' && event.button === 0)
+      this.manager?.abyssInk?.usePen();
+  }
+
   setInkEraser(active: boolean): void {
     if (this.erasingInk !== active) this.manager?.abyssInk?.reset();
     this.dependencies.annotationRoot.toggleAttribute('data-erasing-ink', active);
@@ -526,10 +532,6 @@ export class PdfAnnotationEditor {
     if (intentRevision === this.toolIntentRevision) this.dependencies.markup?.setTool(tool);
   }
 
-  private resetInk(): void {
-    this.manager?.abyssInk?.reset();
-  }
-
   private async applyToolIntent(
     tool: PdfAnnotationTool,
     options: PdfAnnotationToolOptions,
@@ -547,7 +549,7 @@ export class PdfAnnotationEditor {
       }
       if (this.toolIntentInterrupted()) return;
     }
-    if (tool !== 'ink') this.resetInk();
+    if (tool !== 'ink') this.manager?.abyssInk?.leave();
     this.cancelAnnotationActivation('The PDF annotation activation was superseded by a tool.');
     this.cancelContextualSaveRestore();
     this.requireManager();
@@ -2487,7 +2489,7 @@ export class PdfAnnotationEditor {
     const contextual = this.contextualEditSession;
     if (contextual !== null) await this.closeContextualEditSession(contextual);
     return this.runOrQueueMutation((manager) => {
-      this.resetInk();
+      this.manager?.abyssInk?.reset();
       if (manager.hasSelection) manager.unselectAll();
       manager.updateParams(this.parameterFor('ink-thickness'), thickness);
       manager.updateParams(this.parameterFor('ink-opacity'), opacity / 100);

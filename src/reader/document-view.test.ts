@@ -1,3 +1,4 @@
+import { Menu } from 'obsidian';
 import {
   App,
   FileView as MockFileView,
@@ -7,6 +8,7 @@ import {
   Scope,
 } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
+import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 import { DocumentOpenError } from '../document-core/errors.js';
 import type { AnnotationHrefReference } from './annotation-transfer.js';
 import {
@@ -98,6 +100,57 @@ function controller() {
 }
 
 describe('AbyssDocumentView', () => {
+  it('offers PDF actions and the actual file in the breadcrumb menu', async () => {
+    const controls = controller();
+    const { view, leaf, file } = viewFixture(controls.reader);
+    await view.setState({ file: file.path }, { history: false });
+    vi.spyOn(MockFileView.prototype, 'onPaneMenu').mockImplementation(() => undefined);
+    const entries = captureMenuItems();
+    const trigger = vi.spyOn(view.app.workspace, 'trigger');
+    const menu = new Menu();
+    view.onPaneMenu(menu, 'more-options');
+    expect(trigger).toHaveBeenCalledWith('file-menu', menu, file, 'more-options', leaf);
+    entries.find((item) => item.title === 'Search PDF')?.click();
+    entries.find((item) => item.title === 'Show outline')?.click();
+    expect(controls.searchDocument).toHaveBeenCalledOnce();
+    expect(controls.showOutline).toHaveBeenCalledOnce();
+    expect(entries.map((item) => item.title)).not.toContain('Reading mode');
+  });
+
+  it('limits the native file actions to the open PDF and the supported capabilities', async () => {
+    const controls = controller();
+    const setReadingMode = vi.fn();
+    const entries = captureMenuItems();
+    const menu = new Menu();
+    vi.spyOn(MockFileView.prototype, 'onPaneMenu').mockImplementation(() => undefined);
+    document.body.addClass('is-mobile');
+    try {
+      const { view, file, leaf } = viewFixture({
+        ...controls.reader,
+        canSaveDocument: () => true,
+        setReadingMode,
+        supportsTab: () => false,
+      });
+      Object.assign(view.contentEl, { showPopover: vi.fn() });
+      view.load();
+      view.onPaneMenu(menu, 'more-options');
+      await view.setState({ file: file.path }, { history: false });
+      view.onPaneMenu(menu, 'tab-header');
+      expect(entries).toEqual([]);
+      view.onPaneMenu(menu, 'more-options');
+      expect(entries.map((item) => item.title)).toEqual(['Save PDF', 'Reading mode']);
+      view.app.workspace.trigger('active-leaf-change', leaf);
+      for (const entry of entries) entry.click();
+      expect(controls.saveDocument).toHaveBeenCalledOnce();
+      expect(setReadingMode).toHaveBeenCalledWith(true);
+      view.app.workspace.trigger('active-leaf-change', null);
+      expect(setReadingMode).toHaveBeenLastCalledWith(false);
+      view.unload();
+    } finally {
+      document.body.removeClass('is-mobile');
+    }
+  });
+
   it('debounces vault updates only for the open file and cancels them on unload', async () => {
     vi.useFakeTimers();
     try {

@@ -1,3 +1,48 @@
+.abyss-documents.menu.abyss-reader-menu .menu-scroll {
+  max-height: min(50vh, calc(10 * var(--abyss-touch)));
+  padding-inline: var(--abyss-space);
+}
+
+.abyss-documents.menu.abyss-reader-menu .menu-separator {
+  margin-block: var(--size-2-1);
+}
+
+.abyss-documents.menu.abyss-reader-menu .menu-group {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12em), 1fr));
+  gap: var(--size-2-1);
+}
+
+/* stylelint-disable-next-line selector-pseudo-class-disallowed-list -- Only inspect direct children of an open reader menu group. */
+.abyss-documents.menu.abyss-reader-menu .menu-group:has(> [data-section='abyss-documents-tools']) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8em), 1fr));
+}
+
+.abyss-documents.menu.abyss-reader-menu .menu-scroll .menu-group > .menu-item:not(.is-label) {
+  min-width: 0;
+  min-height: var(--abyss-touch);
+  gap: var(--size-4-1);
+  padding: var(--size-4-1) var(--abyss-space);
+  border-radius: var(--radius-m);
+}
+
+.abyss-documents.menu.abyss-reader-menu .menu-item.is-label {
+  grid-column: 1 / -1;
+  min-height: 0;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  padding-block: var(--abyss-space) var(--size-4-1);
+}
+
+.abyss-documents.menu.abyss-reader-menu .menu-group .menu-item::after {
+  content: none;
+}
+
+.abyss-documents.menu.abyss-reader-menu .menu-item-title {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .abyss-documents.abyss-option {
   display: inline-flex;
   align-items: center;
@@ -16,6 +61,15 @@
   overflow: hidden;
   color: var(--text-muted);
   border-radius: var(--abyss-control-radius);
+}
+
+.abyss-documents.menu.abyss-reader-menu .abyss-option {
+  gap: var(--size-4-1);
+}
+
+.abyss-documents.menu.abyss-reader-menu .abyss-option-preview {
+  width: calc(var(--icon-m) + var(--size-4-2));
+  height: var(--icon-m);
 }
 
 .abyss-documents .abyss-option-preview[data-preview='theme'],
@@ -128,11 +182,58 @@
 
 .abyss-documents .abyss-tool-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, max(12rem, 44%)), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--size-4-1) var(--abyss-space);
 }
 
+.abyss-documents.abyss-tools-title,
+.abyss-documents.abyss-tool-entry {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+}
+
+.abyss-documents.abyss-tools-title {
+  justify-content: space-between;
+  flex: 1;
+}
+
+.abyss-documents.abyss-tools-title:is(.is-mobile *) {
+  padding-inline-end: var(--abyss-touch);
+}
+
+.abyss-documents.abyss-tools-title [data-action='reset'],
+.abyss-documents.abyss-tool-entry [data-control='reorder-tool'] {
+  min-width: var(--abyss-control);
+  min-height: var(--abyss-control);
+}
+
+@media (pointer: coarse) {
+  .abyss-documents.abyss-tool-entry [data-control='reorder-tool'] {
+    min-width: var(--abyss-touch);
+    min-height: var(--abyss-touch);
+  }
+}
+
+.abyss-documents.abyss-tool-entry [data-control='reorder-tool'] {
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.abyss-documents.abyss-tool-entry:is([data-moving], [data-drag-preview]) {
+  background: var(--background-secondary);
+  border-radius: var(--radius-m);
+  box-shadow: var(--shadow-s);
+}
+
+.abyss-documents.abyss-tool-entry[data-dragging] {
+  opacity: 0.35;
+}
+
 .abyss-documents .abyss-tool-option {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   min-height: max(2.5rem, var(--abyss-field));

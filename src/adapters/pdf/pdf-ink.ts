@@ -65,11 +65,21 @@ interface ErasePath {
 
 export class PdfInk {
   pending: Promise<void> | null = null;
+  private pen = false;
   private release: (() => void) | undefined;
   private last: InkEditor | null = null;
   private time = 0;
   private cancel: (() => void) | undefined;
   constructor(private readonly manager: InkManager) {}
+
+  usePen(): void {
+    this.pen = true;
+  }
+
+  acceptsPointer(type: string): boolean {
+    if (type === 'pen') this.usePen();
+    return type !== 'touch' || !this.pen;
+  }
 
   // Saving in the middle of a native path would call endCurrentEditing and
   // silently discard its tail. The native drawing scope ends on up or cancel.
@@ -86,6 +96,11 @@ export class PdfInk {
       this.release = release;
       signal.addEventListener('abort', release, { once: true });
     });
+  }
+
+  leave(): void {
+    this.pen = false;
+    this.reset();
   }
 
   reset(): void {

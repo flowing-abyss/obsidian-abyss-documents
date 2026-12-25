@@ -132,6 +132,29 @@ describe('ReaderToolbar', () => {
     toolbar.destroy();
   });
 
+  it('styles only the mobile sheet opened by the reader', () => {
+    captureMenuItems();
+    const { host, toolbar } = fixture();
+    const other = document.body.createDiv({ cls: 'menu mod-sheet' });
+    const sheet = document.createElement('div');
+    sheet.className = 'menu mod-sheet';
+    vi.spyOn(Menu.prototype, 'showAtPosition').mockImplementation(function (this: Menu) {
+      document.body.append(sheet);
+      return this;
+    });
+    try {
+      host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
+      expect(sheet.classList.contains('abyss-documents')).toBe(true);
+      expect(sheet.classList.contains('abyss-reader-menu')).toBe(true);
+      expect(other.classList.contains('abyss-documents')).toBe(false);
+      expect(other.classList.contains('abyss-reader-menu')).toBe(false);
+    } finally {
+      toolbar.destroy();
+      sheet.remove();
+      other.remove();
+    }
+  });
+
   it('aligns More to its right edge without forwarding to other menus', () => {
     const entries = captureMenuItems();
     const position = vi.spyOn(Menu.prototype, 'showAtPosition').mockReturnThis();
@@ -192,6 +215,30 @@ describe('ReaderToolbar', () => {
       }
     },
   );
+  it('replaces the full page number on tap and returns to reading on mobile Enter', () => {
+    const { host, toolbar, onIntent } = fixture();
+    toolbar.setPageCount(700);
+    const field = host.querySelector<HTMLInputElement>('[data-control="page-field"]');
+    if (field === null) throw new Error('Missing page field');
+    document.body.addClass('is-mobile');
+    document.body.append(host);
+    try {
+      const select = vi.spyOn(field, 'select');
+      field.focus();
+      field.click();
+      expect(select).toHaveBeenCalled();
+      field.value = '42';
+      field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+      expect(onIntent).toHaveBeenCalledWith({ type: 'go-to-page', pageIndex: 41 });
+      expect(document.activeElement).not.toBe(field);
+      expect(field.value).toBe('42');
+    } finally {
+      toolbar.destroy();
+      host.remove();
+      document.body.removeClass('is-mobile');
+    }
+  });
+
   it('clamps an entered page and navigates on Enter', () => {
     const { host, onIntent, toolbar } = fixture();
     toolbar.setPageCount(702);

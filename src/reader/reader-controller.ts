@@ -291,6 +291,7 @@ const ANNOTATION_SELECTION_RETRY_LIMIT = 3;
 const ANNOTATION_SELECTION_RETRY_TIMEOUT_MS = 2_000;
 
 interface ReaderResumeState {
+  readonly readingMode: boolean;
   readonly location: DocumentLocation;
   readonly scale: ReaderScale;
   readonly tab: ReaderSidebarTab | undefined;
@@ -522,6 +523,10 @@ export class ReaderController {
 
   supportsTab(tab: ReaderSidebarTab): boolean {
     return this.session !== null && this.shell?.features.tabs.includes(tab) === true;
+  }
+
+  setReadingMode(enabled: boolean): void {
+    this.shell?.setReadingMode(enabled);
   }
 
   showOutline(): void {
@@ -1743,14 +1748,47 @@ export class ReaderController {
       )
         return;
       const state = this.captureResumeState();
-      await this.releaseCurrent(true);
       this.throwIfCancelled(file, signal);
-      adopted = true;
-      await this.mountCurrent(file, host, signal, candidate);
-      this.restoreReader(state);
+      const old = this.shell?.root;
+      const dispose = this.detachCurrent();
+      try {
+        const visible = retainVisibleReader(old);
+        adopted = true;
+        await this.mountCurrent(file, host, signal, candidate);
+        this.restoreReader(state);
+        if (visible) await this.waitForReplacement(state.location.pageIndex, host, signal);
+      } finally {
+        old?.remove();
+        await dispose();
+      }
     } finally {
       if (!adopted) await candidate.close();
     }
+  }
+
+  // PDF.js clears its canvases on destroy, before the next mount has painted.
+  private waitForReplacement(index: number, host: HTMLElement, signal: AbortSignal): Promise<void> {
+    const viewport = this.viewport;
+    if (signal.aborted || viewport === null) return Promise.resolve();
+    const page = Math.min(index, viewport.pageCount - 1);
+    return new Promise((resolve) => {
+      const finish = (): void => {
+        host.win.clearTimeout(timer);
+        signal.removeEventListener('abort', finish);
+        unsubscribe();
+        resolve();
+      };
+      const unsubscribe = viewport.onEvent((event) => {
+        if (
+          (event.type === 'annotation-layer-rendered' || event.type === 'render-error') &&
+          event.pageIndex === page
+        )
+          finish();
+      });
+      // Some formats and disabled layers never announce an annotation paint.
+      const timer = host.win.setTimeout(finish, 1200);
+      signal.addEventListener('abort', finish, { once: true });
+    });
   }
 
   private captureResumeState(): ReaderResumeState {
@@ -1758,6 +1796,7 @@ export class ReaderController {
     if (shell === null) throw new Error('Cannot resume an unmounted reader.');
     const sidebar = shell.sidebar;
     return {
+      readingMode: shell.root.hasAttribute('popover'),
       location: this.viewport?.resumeLocation ?? this.readingPosition,
       scale: shell.toolbar.scale,
       tab: sidebar?.isOpen === true ? sidebar.activeTab : undefined,
@@ -1767,6 +1806,7 @@ export class ReaderController {
   }
 
   private restoreReader(state: ReaderResumeState): void {
+    if (state.readingMode) this.setReadingMode(true);
     if (state.tab !== undefined) this.openSidebar(state.tab, state.focused);
     if (state.query.length > 0) this.shell?.sidebar?.searchPanel?.restoreQuery(state.query);
     if (state.focused && state.tab === undefined) this.viewport?.focus();
@@ -2004,6 +2044,11 @@ export class ReaderController {
 
   private async releaseCurrent(discardCurrent = false): Promise<void> {
     if (!discardCurrent) await this.flushBeforeRelease();
+    const dispose = this.detachCurrent();
+    await dispose();
+  }
+
+  private detachCurrent(): () => Promise<void> {
     const viewport = this.viewport;
     const session = this.session;
     const shell = this.shell;
@@ -2022,14 +2067,16 @@ export class ReaderController {
       this.destroyAnnotationInteraction(annotationInteraction);
     });
     failure ??= this.tryCleanup(unsubscribeViewport);
-    const lifecycleFailure = await this.releasePartial(viewport, session);
-    failure ??= lifecycleFailure;
-    try {
-      shell?.destroy();
-    } catch (cause) {
-      failure ??= this.asError(cause);
-    }
-    if (failure !== undefined) throw failure;
+    return async () => {
+      const lifecycleFailure = await this.releasePartial(viewport, session);
+      failure ??= lifecycleFailure;
+      try {
+        shell?.destroy();
+      } catch (cause) {
+        failure ??= this.asError(cause);
+      }
+      if (failure !== undefined) throw failure;
+    };
   }
 
   private closeAnnotationEditorForRelease(shell: ReaderShell | null): void {
@@ -2370,8 +2417,13 @@ export class ReaderController {
     const pinned = this.profileState.annotations?.tools ?? DEFAULT_TOOLS;
     if (editor === null) return pinned.filter((tool) => !isMarkupTool(tool));
     const available = availableTools(editor);
-    const shapes = available.some((tool) => isShape(tool) && pinned.includes(tool));
-    return available.filter((tool) => (isShape(tool) ? shapes : pinned.includes(tool)));
+    const shapes = available.filter(isShape);
+    const firstShape = pinned.find((tool) => isShape(tool) && available.includes(tool));
+    return pinned.flatMap((tool) => {
+      if (!available.includes(tool)) return [];
+      if (tool === firstShape) return shapes;
+      return isShape(tool) ? [] : [tool];
+    });
   }
 
   private configureAnnotationToolbar(
@@ -4052,6 +4104,13 @@ function annotationInteractionOf(viewport: DocumentViewport | null): AnnotationI
 
 function isAutomaticSaveReason(reason: SaveReason): boolean {
   return reason === 'autosave' || reason === 'maximum-latency';
+}
+
+function retainVisibleReader(root: HTMLElement | undefined): boolean {
+  if (root === undefined || root.clientWidth <= 0 || root.clientHeight <= 0) return false;
+  root.inert = true;
+  root.dataset['retained'] = '';
+  return true;
 }
 
 function waitForAnnotationEditorCloseOrWake(

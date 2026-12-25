@@ -936,6 +936,37 @@ describe('AnnotationInteractionController', () => {
     test.controller.destroy();
   });
 
+  it('does not close the live selection while dragging the native handle', () => {
+    const test = fixture();
+    test.emitSelection({ ...textSelection(), input: 'touch' });
+    test.clearAnnotationSelection.mockClear();
+    test.emitSelection({ ...textSelection('extended'), input: 'touch' });
+    expect(test.clearAnnotationSelection).not.toHaveBeenCalled();
+    expect(test.opened[1]?.target).toMatchObject({
+      kind: 'selection',
+      selection: { token: 'extended' },
+    });
+    test.controller.destroy();
+  });
+
+  it('waits for confirmation while Android handles can still extend a sticky selection', async () => {
+    const test = fixture();
+    test.controller.requestTool('highlight', '#5fb236');
+    await vi.waitFor(() => {
+      expect(test.setQuickHighlight).toHaveBeenCalledOnce();
+    });
+    test.emitMode('neutral');
+    const selection = { ...textSelection(), input: 'touch' as const, adjustable: true };
+    test.emitSelection(selection);
+    test.emitSelection({ ...selection, token: 'extended' });
+    expect(test.commitSelection).not.toHaveBeenCalled();
+    expect(test.opened[1]?.target).toMatchObject({
+      kind: 'selection',
+      selection: { token: 'extended' },
+    });
+    test.controller.destroy();
+  });
+
   it('commits an armed Sticky Highlight once and opens the editor for that mark', async () => {
     const started: AnnotationEditorCreation[] = [];
     const committed: Array<{ annotation: DocumentAnnotation; creation: AnnotationEditorCreation }> =

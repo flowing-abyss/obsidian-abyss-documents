@@ -1,4 +1,4 @@
-import { Menu } from 'obsidian';
+import { Menu, Platform } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
 import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
@@ -280,8 +280,8 @@ describe('ReaderShell', () => {
     const send = vi.fn();
     const shell = new ReaderShell(document.body.createDiv(), send);
     const toolbar = shell.configureAnnotationToolbar([], null, false, [
-      'ink',
       'underline',
+      'ink',
       'ellipse',
       'arrow',
     ]);
@@ -299,8 +299,8 @@ describe('ReaderShell', () => {
     ).toContain('4');
     expect(send.mock.calls.map(([intent]) => (intent as { tool: string }).tool)).toEqual([
       'select',
-      'ink',
       'underline',
+      'ink',
       'arrow',
     ]);
     for (const extra of [
@@ -497,6 +497,96 @@ describe('ReaderShell', () => {
     shell.destroy();
     host.remove();
   });
+  it('keeps an unsaved docked comment visible on a backdrop tap until a retry succeeds', () => {
+    const mobile = Platform.isMobile;
+    Platform.isMobile = true;
+    const host = document.body.createDiv();
+    const shell = new ReaderShell(host);
+    const onUpdate = vi.fn(() => false);
+    try {
+      const item = annotation('sidebar');
+      const sidebar = openAnnotationSidebar(shell, [item]);
+      sidebar.annotationsPanel?.selectAnnotation('native-1', false);
+      openFromSidebar(shell, { ...annotationEditorRequest(item), onUpdate }, 'row-1');
+      shell.applySidebarAction('row-1', 'comment');
+      const comment = sidebar.root.querySelector('textarea');
+      const backdrop = host.querySelector<HTMLElement>('.abyss-sidebar-dismiss');
+      if (comment === null || backdrop === null) throw new Error('Missing mobile editor');
+      comment.value = 'Draft';
+      comment.dispatchEvent(new Event('input'));
+      backdrop.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      backdrop.click();
+      expect(sidebar.root.hidden).toBe(false);
+      expect(shell.annotationEditorPendingChanges).toBe(true);
+      expect(comment.value).toBe('Draft');
+      sidebar.open('outline');
+      expect(sidebar.activeTab).toBe('annotations');
+      expect(document.activeElement).toBe(comment);
+      onUpdate.mockReturnValue(true);
+      backdrop.click();
+      expect(onUpdate).toHaveBeenLastCalledWith(expect.objectContaining({ comment: 'Draft' }));
+      expect(sidebar.root.hidden).toBe(true);
+      expect(shell.annotationEditorOpen).toBe(false);
+    } finally {
+      onUpdate.mockReturnValue(true);
+      shell.destroy();
+      host.remove();
+      Object.assign(Platform, { isMobile: mobile });
+    }
+  });
+
+  it.each([true, false])(
+    'lets a docked palette handle Escape before reading mode (composing=%s)',
+    (composing) => {
+      document.body.addClass('is-mobile');
+      const host = document.body.createDiv();
+      const shell = new ReaderShell(host);
+      Object.assign(shell.root, { showPopover: vi.fn(), hidePopover: vi.fn() });
+      try {
+        shell.setReadingMode(true);
+        const item = annotation('sidebar');
+        const sidebar = openAnnotationSidebar(shell, [item]);
+        sidebar.annotationsPanel?.selectAnnotation('native-1', false);
+        openFromSidebar(
+          shell,
+          {
+            ...annotationEditorRequest(item),
+            palette: [{ color: '#ffd400', name: 'Yellow', meaning: '' }],
+          },
+          'row-1',
+        );
+        const swatch = sidebar.root.querySelector<HTMLButtonElement>('[data-editor-color]');
+        if (swatch === null) throw new Error('Missing docked swatch');
+        const event = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+          isComposing: composing,
+        });
+        swatch.dispatchEvent(event);
+        expect(event.defaultPrevented).toBe(!composing);
+        expect(shell.annotationEditorOpen).toBe(composing);
+        expect(sidebar.isOpen).toBe(true);
+        expect(shell.root.hasAttribute('popover')).toBe(true);
+        if (composing) {
+          shell.closeAnnotationEditor();
+          shell.documentHost.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              key: 'Escape',
+              bubbles: true,
+              isComposing: true,
+            }),
+          );
+          expect(shell.root.hasAttribute('popover')).toBe(true);
+        }
+      } finally {
+        shell.destroy();
+        host.remove();
+        document.body.removeClass('is-mobile');
+      }
+    },
+  );
+
   it('keeps focus for repeated turns when the renderer detaches the focused page', () => {
     const host = document.body.createDiv();
     const intents: unknown[] = [];
@@ -523,6 +613,174 @@ describe('ReaderShell', () => {
     expect(document.activeElement).toBe(view);
     shell.destroy();
     host.remove();
+  });
+
+  it.each([true, false])(
+    'toggles reading mode only for consecutive mobile taps (mobile=%s)',
+    (mobile) => {
+      const host = document.body.createDiv();
+      document.body.toggleClass('is-mobile', mobile);
+      document.body.toggleClass('has-native-chrome', mobile);
+      const cover = () => document.body.querySelector(':scope > [data-covers-native-chrome]');
+      const shell = new ReaderShell(host, vi.fn());
+      const page = shell.documentHost.createDiv();
+      const show = vi.fn();
+      const hide = vi.fn();
+      Object.assign(shell.root, { showPopover: show, hidePopover: hide });
+      const tap = (target: HTMLElement = page, pointerType = 'touch') => {
+        for (const type of ['pointerdown', 'pointerup']) {
+          target.dispatchEvent(
+            Object.assign(new Event(type, { bubbles: true }), {
+              pointerType,
+              pointerId: 1,
+              button: 0,
+              clientX: 150,
+              clientY: 100,
+              isPrimary: true,
+            }),
+          );
+        }
+      };
+      try {
+        tap();
+        page.dispatchEvent(new Event('scroll'));
+        tap();
+        tap(page.createEl('a'));
+        tap(page, 'mouse');
+        tap(page, 'mouse');
+        tap(page, 'pen');
+        tap();
+        expect(show).not.toHaveBeenCalled();
+        tap();
+        expect(show).toHaveBeenCalledTimes(mobile ? 1 : 0);
+        expect(shell.root.hasAttribute('popover')).toBe(mobile);
+        expect(cover() !== null).toBe(mobile);
+        tap();
+        tap();
+        expect(hide).toHaveBeenCalledTimes(mobile ? 1 : 0);
+        expect(shell.root.hasAttribute('popover')).toBe(false);
+        expect(cover()).toBeNull();
+        tap();
+        tap();
+        shell.destroy();
+        expect(cover()).toBeNull();
+      } finally {
+        shell.destroy();
+        host.remove();
+        document.body.removeClass('is-mobile', 'has-native-chrome');
+      }
+    },
+  );
+
+  it.each(
+    (['highlight', 'ink', 'text-note', 'freetext'] as const).flatMap((tool) =>
+      ['touch', 'pen'].map((pointerType) => ({ tool, pointerType })),
+    ),
+  )(
+    'keeps $tool while toggling reading mode and controls with $pointerType',
+    ({ tool, pointerType }) => {
+      vi.useFakeTimers();
+      document.body.addClass('is-mobile');
+      const host = document.body.createDiv();
+      const shell = new ReaderShell(host, vi.fn());
+      Object.assign(shell.root, { showPopover: vi.fn(), hidePopover: vi.fn() });
+      const tools = shell.configureAnnotationToolbar([], null, false, [tool]);
+      tools.setTool(tool);
+      const page = shell.documentHost.createDiv();
+      const draw = vi.fn();
+      page.addEventListener('pointerdown', draw);
+      const point = (type: string, x = 120) =>
+        page.dispatchEvent(
+          Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+            pointerId: 1,
+            pointerType,
+            button: 0,
+            clientX: x,
+            clientY: 100,
+            isPrimary: true,
+          }),
+        );
+      const tap = () => {
+        point('pointerdown');
+        point('pointerup');
+      };
+      try {
+        tap();
+        tap();
+        expect(shell.root.hasAttribute('popover')).toBe(true);
+        expect(tools.tool).toBe(tool);
+        tap();
+        vi.advanceTimersByTime(400);
+        expect(shell.root.hasAttribute('data-reading-controls')).toBe(true);
+        tap();
+        vi.advanceTimersByTime(400);
+        expect(shell.root.hasAttribute('data-reading-controls')).toBe(false);
+        if (tool === 'ink') expect(draw).not.toHaveBeenCalled();
+        if (tool === 'freetext' || tool === 'text-note') expect(draw).toHaveBeenCalledOnce();
+        draw.mockClear();
+        tap();
+        vi.advanceTimersByTime(400);
+        const sidebar = openAnnotationSidebar(shell, []);
+        expect(shell.root.hasAttribute('data-reading-controls')).toBe(false);
+        tap();
+        vi.advanceTimersByTime(400);
+        expect(sidebar.isOpen).toBe(false);
+        point('pointerdown');
+        point('pointermove', 140);
+        point('pointerup', 145);
+        expect(draw).toHaveBeenCalled();
+        tap();
+        tap();
+        expect(shell.root.hasAttribute('popover')).toBe(false);
+        expect(tools.tool).toBe(tool);
+        draw.mockClear();
+        tap();
+        vi.advanceTimersByTime(400);
+        expect(draw).toHaveBeenCalledOnce();
+        draw.mockClear();
+        tap();
+        page.dispatchEvent(new Event('scroll'));
+        vi.advanceTimersByTime(400);
+        if (tool !== 'highlight') expect(draw).not.toHaveBeenCalled();
+      } finally {
+        shell.destroy();
+        host.remove();
+        document.body.removeClass('is-mobile');
+        vi.useRealTimers();
+      }
+    },
+  );
+
+  it('exposes native menus and dialogs over reading mode and cleans up on exit', async () => {
+    document.body.addClass('is-mobile');
+    const host = document.body.createDiv();
+    const shell = new ReaderShell(host);
+    Object.assign(shell.root, { showPopover: vi.fn(), hidePopover: vi.fn() });
+    const menu = document.createElement('div');
+    menu.className = 'menu mod-sheet';
+    const modal = document.createElement('div');
+    modal.className = 'modal-container abyss-documents';
+    const showPopover = vi.fn();
+    Object.assign(menu, { showPopover });
+    Object.assign(modal, { showPopover });
+    try {
+      shell.setReadingMode(true);
+      document.body.append(menu, modal);
+      await Promise.resolve();
+      expect(showPopover).toHaveBeenCalledTimes(2);
+      expect(menu.hasClass('abyss-reader-menu')).toBe(false);
+      shell.setReadingMode(false);
+      expect(menu.hasAttribute('popover')).toBe(false);
+      expect(menu.hasClass('abyss-documents')).toBe(false);
+      expect(modal.hasAttribute('popover')).toBe(false);
+      expect(modal.hasClass('abyss-documents')).toBe(true);
+    } finally {
+      shell.destroy();
+      host.remove();
+      menu.remove();
+      modal.remove();
+      document.body.removeClass('is-mobile');
+    }
   });
 
   it('turns only on short single touch edge taps and respects the selection, zoom, links, tools and scroll', () => {
@@ -566,6 +824,7 @@ describe('ReaderShell', () => {
     intents.length = 0;
     tap(420);
     tap(580, { pointerType: 'mouse' });
+    tap(580, { pointerType: 'pen' });
     tap(220, {}, link);
     const isInteractiveMark = vi.fn(() => true);
     shell.configureSurface(shell.features, {
@@ -1698,6 +1957,27 @@ describe('ReaderShell', () => {
     expect(onThemeChange).not.toHaveBeenCalled();
   });
 
+  it('returns focus to the PDF when the reading toolbar hides behind the sidebar', () => {
+    document.body.addClass('is-mobile');
+    const host = document.body.createDiv();
+    const shell = new ReaderShell(host);
+    Object.assign(shell.root, { showPopover: vi.fn(), hidePopover: vi.fn() });
+    try {
+      shell.setReadingMode(true);
+      // The mock showPopover does not override the browser's hidden popover rule.
+      shell.root.style.display = 'flex';
+      shell.root.toggleAttribute('data-reading-controls', true);
+      shell.toolbar.sidebarButton.focus();
+      const sidebar = openAnnotationSidebar(shell, [annotation('sidebar')]);
+      sidebar.close();
+      expect(document.activeElement).toBe(shell.documentHost);
+    } finally {
+      shell.destroy();
+      host.remove();
+      document.body.removeClass('is-mobile');
+    }
+  });
+
   it('returns focus to the invoking toolbar control after the sidebar closes', () => {
     const host = createDiv();
     host.doc.body.append(host);
@@ -1802,6 +2082,7 @@ it('avoids subtracting the mobile keyboard twice from a resized Obsidian leaf', 
     host.style.paddingBottom = '0px';
     resize();
     expect(shell.root.style.minHeight).toBe('');
+    expect(shell.root.style.getPropertyValue('--abyss-reserved')).toBe('300px');
     host.style.paddingBottom = '300px';
     vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(
       new DOMRect(0, 76, 390, window.innerHeight - 76),

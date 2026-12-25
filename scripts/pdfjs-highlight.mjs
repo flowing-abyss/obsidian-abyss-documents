@@ -17,6 +17,24 @@ export function adaptHighlightEditor(source) {
     'super.updateSVGProperty(name, value);',
     `super.updateSVGProperty(name, name === "fill-opacity" ? Math.min(value, ${HIGHLIGHT_OPACITY}) : value);`,
   );
+  // PDF.js focuses a new highlight during the first comment keystroke.
+  // Keep the keyboard in this reader's comment field through the mode switch.
+  source = replaceOnce(
+    source,
+    'this.parent.addUndoableEditor(this);\n    }\n    if (focus) {\n      this.div.focus();',
+    `this.parent.addUndoableEditor(this);
+    }
+    const field = this.div.ownerDocument.activeElement;
+    if (focus && !(field?.matches(".abyss-annotation-editor-comment") &&
+        this.div.closest("[data-abyss-document]")?.contains(field))) {
+      this.div.focus();`,
+  );
+  source = replaceOnce(
+    source,
+    '  #setCaret(start) {\n    if (!this.#anchorNode) {',
+    `  #setCaret(start) {
+    if (!this.#anchorNode || this.#anchorNode.ownerDocument.activeElement?.matches(".abyss-annotation-editor-comment")) {`,
+  );
   const preset = 'static _DEFAULT_OPACITY = 1;\n  static _DEFAULT_THICKNESS = 12;';
   return replaceOnce(
     adaptTextStyles(source.replace(options, svg)),

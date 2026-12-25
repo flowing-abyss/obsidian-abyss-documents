@@ -212,7 +212,7 @@ export class AnnotationsPanel {
       pinned: () => this.pinnedIndex(),
       onChange: () => {
         this.motion.cancel();
-        this.render();
+        this.render(true);
       },
     });
     this.bindEvents();
@@ -420,10 +420,22 @@ export class AnnotationsPanel {
     this.pendingPage = null;
     if (this.currentPage === nextPage) return;
     this.currentPage = nextPage;
+    if (this.editingId !== null) return;
+    // A card activation can move the PDF to a page with hundreds of other
+    // annotations. Keep the chosen row instead of jumping to that page's first.
+    const mounted = this.virtual.items();
+    if (
+      this.selectedRowId !== null &&
+      mounted.some(({ index }) => {
+        const row = virtualRow(this.filtered, index);
+        return this.rowId(row) === this.selectedRowId && annotationPage(row) === nextPage;
+      })
+    )
+      return;
     const selected = this.filtered.findIndex(
-      (annotation) => annotationPage(annotation) === this.currentPage,
+      (annotation) => annotationPage(annotation) === nextPage,
     );
-    if (selected < 0 || this.virtual.items().some((item) => item.index === selected)) return;
+    if (selected < 0 || mounted.some((item) => item.index === selected)) return;
     this.virtual.reveal(selected);
     this.render();
   }
@@ -533,8 +545,12 @@ export class AnnotationsPanel {
 
   setInlineEditor(id?: string): void {
     if (this.destroyed || this.editingId === (id ?? null)) return;
+    const index =
+      id === undefined ? undefined : this.cardButtons.get(id)?.dataset['annotationIndex'];
+    const opening = this.editingId === null;
     this.markInlineEditor(id ?? null);
-    this.applyFilter();
+    if (opening && index !== undefined) this.editingIndex = Number(index);
+    else this.applyFilter();
   }
 
   private markInlineEditor(id: string | null): void {
@@ -678,14 +694,20 @@ export class AnnotationsPanel {
     return Number(row?.getAttribute('aria-posinset') ?? 0) - 1;
   }
 
-  private render(): void {
+  private render(geometryOnly = false): void {
     const focusedTarget = this.activeFocusTarget();
     const items = this.virtual.items();
+    const previous = this.rovingRowId;
     this.ensureRovingRow(items.map((item) => item.index));
     const visibleRowIds = new Set<string>();
     this.virtual.render(items, (index) => {
       const item = virtualRow(this.filtered, index);
-      visibleRowIds.add(this.rowId(item));
+      const key = this.rowId(item);
+      visibleRowIds.add(key);
+      if (geometryOnly && previous === this.rovingRowId) {
+        const row = this.cardRows.get(key);
+        if (row !== undefined) return row;
+      }
       return this.card(item, index);
     });
     this.pruneCardCache(visibleRowIds);

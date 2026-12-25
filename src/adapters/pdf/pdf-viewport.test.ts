@@ -1,3 +1,4 @@
+import { Platform } from 'obsidian';
 import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { asAnnotationId, type DocumentAnnotation } from '../../document-core/annotations.js';
@@ -362,6 +363,10 @@ function viewerRuntime(findOptions: ViewerRuntimeOptions = {}) {
   class FakeViewer {
     readonly cleanup = vi.fn();
     readonly focus = vi.fn();
+    readonly destinations = vi.fn();
+    scrollPageIntoView(request: { pageNumber: number; destArray: unknown[] }): void {
+      this.destinations(request);
+    }
     readonly update = vi.fn();
     readonly documents: Array<PDFDocumentProxy | null> = [];
     readonly findDocumentsBeforeViewerOwnership: Array<Array<PDFDocumentProxy | null>> = [];
@@ -629,6 +634,39 @@ async function annotationBarrierFixture(
 }
 
 describe('PdfDocumentViewport', () => {
+  it('uses the PDF.js mobile canvas budget and native text selection on phones', async () => {
+    const mobile = Platform.isMobile;
+    Platform.isMobile = true;
+    try {
+      const { runtime, viewport } = await mountedViewport();
+      const options = runtime.state.viewer?.options;
+      expect(options).toMatchObject({
+        textLayerMode: 1,
+        enableSelectionRendering: false,
+        removePageBorders: true,
+      });
+      expect(options?.maxCanvasPixels).toBeUndefined();
+      await viewport.destroy();
+    } finally {
+      Object.assign(Platform, { isMobile: mobile });
+    }
+  });
+
+  it('does not remeasure neighbouring marks when a new page enters the render buffer', async () => {
+    const { host, runtime, viewport, events } = await annotationBarrierFixture([['first'], []]);
+    const old = host.querySelector<HTMLElement>('[data-annotation-id="first"]');
+    if (old === null) throw new Error('Missing first mark');
+    const measure = vi.spyOn(old, 'getBoundingClientRect').mockClear();
+    mountAnnotationIds(host, 2, ['second']);
+    dispatchAnnotationLayer(runtime, 2);
+    expect(measure).not.toHaveBeenCalled();
+    expect(events).toContainEqual({
+      type: 'annotation-snapshot',
+      annotations: [expect.objectContaining({ nativeId: 'second' })],
+    });
+    await viewport.destroy();
+  });
+
   it('shares page and node measurements within a snapshot and refreshes them on the next', async () => {
     const { host, runtime, viewport } = await annotationBarrierFixture([['first', 'second']]);
     const page = host.querySelector<HTMLElement>('[data-page-number="1"]');
@@ -3692,6 +3730,54 @@ describe('PdfDocumentViewport', () => {
     },
   );
 
+  it.each(['page-points-top-left', 'pdf-points-bottom-left'] as const)(
+    'uses the real crop for a %s jump to an unloaded page',
+    async (coordinateSpace) => {
+      const { viewport, eventBus, documentProxy, page, geometry, linkService } =
+        await readingViewport();
+      const actual = { view: [0, 0, 600, 1200] } as Awaited<
+        ReturnType<PDFDocumentProxy['getPage']>
+      >;
+      vi.spyOn(documentProxy, 'getPage').mockResolvedValue(actual);
+      page.pdfPage = null;
+      Object.assign(page, {
+        setPdfPage(loaded: object) {
+          page.pdfPage = loaded;
+          geometry.rawDims.pageHeight = 1200;
+        },
+      });
+      eventBus.dispatch('pagesinit', {});
+      await viewport.goTo({ coordinateSpace, pageIndex: 1, x: 10, y: 1000 });
+      expect(page.pdfPage).toBe(actual);
+      expect(linkService.positions[0]?.[2]).toBe(
+        coordinateSpace === 'page-points-top-left' ? 232 : 1032,
+      );
+    },
+  );
+
+  it.each([false, true])(
+    'prepares internal PDF links before PDF.js computes XYZ (superseded=%s)',
+    async (superseded) => {
+      const { viewport, eventBus, documentProxy, viewer, page } = await readingViewport();
+      const loading = deferred<Awaited<ReturnType<PDFDocumentProxy['getPage']>>>();
+      vi.spyOn(documentProxy, 'getPage').mockReturnValue(loading.promise);
+      page.pdfPage = null;
+      eventBus.dispatch('pagesinit', {});
+      const request = { pageNumber: 2, destArray: [1, { name: 'XYZ' }, 12, 1000, null] };
+      viewer.scrollPageIntoView(request);
+      expect(viewer.destinations).not.toHaveBeenCalled();
+      if (superseded) await viewport.goTo({ pageIndex: 0 });
+      const actual = { view: [0, 0, 600, 1200] } as Awaited<
+        ReturnType<PDFDocumentProxy['getPage']>
+      >;
+      loading.resolve(actual);
+      await nextFrame();
+      expect(page.pdfPage).toBe(superseded ? null : actual);
+      if (superseded) expect(viewer.destinations).not.toHaveBeenCalled();
+      else expect(viewer.destinations).toHaveBeenCalledExactlyOnceWith(request);
+    },
+  );
+
   it('loads the target geometry before restoring a page with a different crop from page one', async () => {
     const { viewport, eventBus, root, page, geometry, linkService } = await readingViewport();
     page.pdfPage = null;
@@ -4301,6 +4387,16 @@ describe('PdfDocumentViewport', () => {
       expect(requestFrame).toHaveBeenCalledOnce();
       expect(assignScale).not.toHaveBeenCalled();
       scheduledFrame?.(0);
+      expect(assignScale).not.toHaveBeenCalled();
+      // A soft keyboard changes height without changing the page-width scale.
+      hostHeight = 350;
+      resize(hostWidth, hostHeight);
+      scheduledFrame?.(1);
+      expect(assignScale).not.toHaveBeenCalled();
+      expect(events).not.toContainEqual({ type: 'geometry-change', reason: 'refit' });
+      hostWidth = 720;
+      resize(hostWidth, hostHeight);
+      scheduledFrame?.(2);
       expect(assignScale).toHaveBeenCalledWith('page-width');
       expect(events).toContainEqual({ type: 'geometry-change', reason: 'refit' });
       currentScaleValue = 'page-fit';
@@ -4338,6 +4434,17 @@ describe('PdfDocumentViewport', () => {
       vi.unstubAllGlobals();
       vi.restoreAllMocks();
     }
+  });
+
+  it('drops the extra canvas filter pass when the reading profile returns to neutral', async () => {
+    const { host, viewport } = await mountedViewport();
+    const root = host.querySelector<HTMLElement>('.pdfViewerContainer');
+    const profile = { background: '#ffffff', foreground: '#222222', imageDim: 0, contrast: 1 };
+    viewport.setReadingColors({ ...profile, brightness: 0.9 });
+    expect(root?.hasAttribute('data-filter-canvas')).toBe(true);
+    viewport.setReadingColors({ ...profile, brightness: 1 });
+    expect(root?.hasAttribute('data-filter-canvas')).toBe(false);
+    await viewport.destroy();
   });
 
   it('applies reading colors and turns a synchronous redraw failure into a page error', async () => {

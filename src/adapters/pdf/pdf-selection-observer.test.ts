@@ -759,6 +759,74 @@ describe('PdfDomSelectionObserver', () => {
     },
   );
 
+  it('restores the comment insertion point after PDF.js consumes the document selection', async () => {
+    const root = selectionRoot();
+    const text = root.querySelector('.textLayer')?.firstChild;
+    if (text == null) throw new Error('Missing text');
+    const observer = new PdfDomSelectionObserver(root);
+    let token = '';
+    observer.onSelection((value) => {
+      token = value?.token ?? '';
+    });
+    selectText(document, text);
+    emitSelection(root, 'touch');
+    await nextFrame();
+    const field = document.body.createEl('textarea', { cls: 'abyss-annotation-editor-comment' });
+    field.value = 'one two';
+    field.focus();
+    field.setSelectionRange(3, 3);
+    const selection = document.getSelection();
+    selection?.removeAllRanges();
+    expect(observer.restore(token)).toBe('current');
+    // WebView resets the textarea offsets when setBaseAndExtent selects PDF text.
+    field.setSelectionRange(0, 0);
+    selection?.removeAllRanges();
+    await Promise.resolve();
+    expect(field.selectionStart).toBe(3);
+    expect(field.selectionEnd).toBe(3);
+    observer.destroy();
+  });
+
+  it.each(['touch', 'pen'])(
+    'keeps Android %s long-press handles active through native cancellation',
+    async (pointerType) => {
+      const root = selectionRoot();
+      const layer = root.querySelector<HTMLElement>('.textLayer');
+      const text = layer?.firstChild;
+      if (layer === null || text == null) throw new Error('Missing text');
+      const observer = new PdfDomSelectionObserver(root);
+      const selections: Array<PdfTextSelection | null> = [];
+      observer.onSelection((value) => selections.push(value));
+      primaryPointer(layer, 'pointerdown', { pointerType });
+      if (pointerType === 'touch') layer.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      selectText(document, text);
+      layer.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      dispatchSelection(document);
+      primaryPointer(layer, 'pointercancel', { pointerType });
+      if (pointerType === 'touch') layer.dispatchEvent(new Event('touchcancel', { bubbles: true }));
+      await nextFrame();
+      expect(selections).toEqual([
+        expect.objectContaining({ input: 'touch', text: 'selected', adjustable: true }),
+      ]);
+      selectText(document, text, 2, 13);
+      dispatchSelection(document);
+      selectText(document, text, 2, 18);
+      dispatchSelection(document);
+      await nextFrame();
+      expect(selections[selections.length - 1]).toMatchObject({
+        text: 'selected passage',
+        adjustable: true,
+      });
+      const last = selections[selections.length - 1];
+      if (last == null) throw new Error('Missing selection');
+      expect(observer.validate(last.token)).toBe('current');
+      document.getSelection()?.removeAllRanges();
+      dispatchSelection(document);
+      expect(observer.restore(last.token)).toBe('current');
+      observer.destroy();
+    },
+  );
+
   it('keeps a cancelled touch-pointer gesture suppressed through its compatibility touchend', async () => {
     const root = selectionRoot();
     const text = root.querySelector('.textLayer')?.firstChild;

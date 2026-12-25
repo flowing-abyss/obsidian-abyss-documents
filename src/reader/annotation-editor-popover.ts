@@ -176,6 +176,7 @@ export class AnnotationEditorPopover {
   private destroyed = false;
   private anchorFrame: number | null = null;
   private readonly anchorResizeObserver: ResizeObserver | null;
+  private dockScroller: HTMLElement | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -280,6 +281,10 @@ export class AnnotationEditorPopover {
   }
 
   private registerMetadataListeners(): void {
+    this.listen(this.commentInput, 'focus', () => {
+      if (this.element.hasAttribute('data-docked')) this.revealDockedComment();
+      else if (this.element.dataset['presentation'] === 'sheet') this.placeActive();
+    });
     this.listen(this.commentInput, 'compositionstart', () => {
       this.hideSuggestions();
     });
@@ -349,20 +354,31 @@ export class AnnotationEditorPopover {
   }
 
   private revealDockedComment(): void {
+    const scroller = this.dockScroller;
+    if (scroller === null || scroller.clientHeight === 0) return;
+    const visible = scroller.getBoundingClientRect();
+    const visual = visibleViewport(scroller.win);
+    const top = Math.max(visible.top, visual.top);
+    const bottom = Math.min(visible.bottom, visual.bottom);
+    if (bottom <= top) return;
+    // A keyboard over an unchanged leaf needs extra scroll range for the last card.
+    scroller.style.paddingBottom = bottom < visible.bottom ? `${visible.bottom - bottom}px` : '';
     if (this.element.doc.activeElement !== this.commentInput) return;
-    const scroller = this.element.closest<HTMLElement>('[data-annotation-scroll-host]');
+    // scrollIntoView can pan Obsidian's entire workspace during an IME resize.
     const target =
-      scroller !== null && this.element.offsetHeight <= scroller.clientHeight
-        ? this.element
-        : this.commentInput;
-    target.scrollIntoView({ block: 'nearest' });
+      [this.element.parentElement, this.element].find(
+        (item) => item !== null && item.offsetHeight <= bottom - top,
+      ) ?? this.commentInput;
+    const box = target.getBoundingClientRect();
+    if (box.top < top) scroller.scrollTop += box.top - top;
+    else if (box.bottom > bottom) scroller.scrollTop += box.bottom - bottom;
   }
 
   private registerViewportListeners(): void {
     const owner = ownerWindow(this.host);
     const place = (): void => {
-      if (this.element.hasAttribute('data-docked')) this.revealDockedComment();
-      else this.scheduleLivePlacement();
+      if (!this.element.hasAttribute('data-docked')) this.scheduleLivePlacement();
+      else this.revealDockedComment();
     };
     owner.addEventListener('resize', place);
     this.cleanups.push(() => {
@@ -472,6 +488,7 @@ export class AnnotationEditorPopover {
     const deferredCloseReason = this.selectionCreation?.deferredCloseReason;
     if (deferredCloseReason !== null && deferredCloseReason !== undefined) return false;
     if (!this.flushPendingMetadata()) return false;
+    if (this.updateTouchRange(request)) return true;
     const focusReturnTarget = this.focusReturnTargetForOpen(
       options.focusReturnTarget,
       options.focusReturnTargetOwned === true,
@@ -495,6 +512,28 @@ export class AnnotationEditorPopover {
     this.place(anchor, request.target);
     this.observeLiveAnchor(request);
     if (request.focusComment === true) this.focusComment(request.target);
+    return true;
+  }
+
+  // The WebView emits many selection changes while a native handle moves.
+  // Keep the controls mounted but bind the next action to the latest range.
+  private updateTouchRange(request: AnnotationEditorPopoverRequest): boolean {
+    const current = this.active;
+    if (
+      current?.target.kind !== 'selection' ||
+      current.target.selection.adjustable !== true ||
+      request.target.kind !== 'selection' ||
+      request.target.selection.adjustable !== true ||
+      this.selectionCreationState !== 'draft' ||
+      request.palette !== current.palette ||
+      request.color !== current.color ||
+      request.target.styles !== current.target.styles
+    )
+      return false;
+    this.active = request;
+    this.cancelFocusAwayTimer();
+    this.placement = { anchor: initialAnchor(request), target: request.target };
+    this.placeActive();
     return true;
   }
 
@@ -571,6 +610,7 @@ export class AnnotationEditorPopover {
     this.stopLiveAnchor();
     this.selectionCreation = null;
     this.placement = null;
+    this.dockScroller?.style.removeProperty('padding-bottom');
     for (const cleanup of this.cleanups.splice(0)) cleanup();
     this.element.remove();
     return true;
@@ -1204,11 +1244,14 @@ export class AnnotationEditorPopover {
     if (this.element.parentElement === destination) return;
     if (this.element.hasAttribute('data-docked'))
       this.element.parentElement?.removeAttribute('data-editing');
+    this.dockScroller?.style.removeProperty('padding-bottom');
+    this.dockScroller = dock?.closest<HTMLElement>('[data-annotation-scroll-host]') ?? null;
     destination.append(this.element);
     dock?.setAttribute('data-editing', '');
     this.element.toggleAttribute('data-docked', dock !== undefined);
     this.element.style.removeProperty('left');
     this.element.style.removeProperty('top');
+    this.element.style.removeProperty('bottom');
     this.element.style.removeProperty('max-width');
     this.element.style.removeProperty('max-height');
   }
@@ -1216,21 +1259,21 @@ export class AnnotationEditorPopover {
   applyCardAction(action: 'comment' | 'color' | 'delete'): void {
     if (this.active?.target.kind !== 'annotation') return;
     if (action === 'delete') this.deleteTarget();
-    else if (action === 'comment') this.commentInput.focus();
+    else if (action === 'comment') this.commentInput.focus({ preventScroll: true });
     else this.paletteElement.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
   }
 
-  private place(anchor: DOMRect, _target: AnnotationEditorTarget): void {
+  private place(anchor: DOMRect, target: AnnotationEditorTarget): void {
     if (this.element.hasAttribute('data-docked')) return;
     const owner = ownerWindow(this.host);
     const viewport = documentViewportBounds(this.host, this.element, owner);
     this.applyViewportConstraints(viewport);
     const bounds = this.element.getBoundingClientRect();
     if (this.element.dataset['presentation'] === 'sheet') {
-      this.element.style.left = `${viewport.left + (viewport.right - viewport.left - bounds.width) / 2 - viewport.originLeft}px`;
-      this.element.style.top = `${Math.max(viewport.top, viewport.bottom - bounds.height) - viewport.originTop}px`;
+      this.placeSheet(anchor, target, viewport, bounds);
       return;
     }
+    this.element.style.removeProperty('bottom');
     const x = anchor.left;
     const y = anchor.bottom + POPOVER_ANCHOR_GAP;
     const placedY =
@@ -1238,6 +1281,30 @@ export class AnnotationEditorPopover {
     this.element.dataset['overflow'] = 'scroll';
     this.element.style.left = `${clamp(x, viewport.left, viewport.right - bounds.width) - viewport.originLeft}px`;
     this.element.style.top = `${clamp(placedY, viewport.top, viewport.bottom - bounds.height) - viewport.originTop}px`;
+  }
+
+  private placeSheet(
+    anchor: DOMRect,
+    target: AnnotationEditorTarget,
+    viewport: FixedViewportBounds,
+    bounds: DOMRect,
+  ): void {
+    this.element.style.left = `${viewport.left + (viewport.right - viewport.left - bounds.width) / 2 - viewport.originLeft}px`;
+    const bottom = Math.max(viewport.top, viewport.bottom - bounds.height);
+    const above =
+      target.kind === 'selection' &&
+      this.element.doc.activeElement !== this.commentInput &&
+      anchor.bottom + (this.element.querySelector('button')?.offsetHeight ?? 0) > bottom &&
+      anchor.top > viewport.top + bounds.height;
+    const parent = this.element.offsetParent;
+    // Let layout follow the keyboard even while the PDF renderer is busy.
+    if (!above && parent !== null) {
+      this.element.style.removeProperty('top');
+      this.element.style.bottom = `${Math.max(0, parent.getBoundingClientRect().bottom - viewport.bottom)}px`;
+    } else {
+      this.element.style.removeProperty('bottom');
+      this.element.style.top = `${(above ? viewport.top : bottom) - viewport.originTop}px`;
+    }
   }
 
   private placeActive(): void {
@@ -1250,8 +1317,8 @@ export class AnnotationEditorPopover {
     this.anchorResizeObserver?.disconnect();
     if (this.element.hasAttribute('data-docked')) {
       // Obsidian may shrink just the sidebar when the software keyboard opens.
-      const scroller = this.element.closest('[data-annotation-scroll-host]');
-      if (scroller !== null) this.anchorResizeObserver?.observe(scroller);
+      if (this.dockScroller !== null) this.anchorResizeObserver?.observe(this.dockScroller);
+      this.anchorResizeObserver?.observe(this.element);
       return;
     }
     if (request.resolveAnchor === undefined) return;
@@ -1277,7 +1344,7 @@ export class AnnotationEditorPopover {
     // A focused sheet is anchored to the viewport until editing finishes.
     const editingSheet =
       this.element.dataset['presentation'] === 'sheet' &&
-      this.host.ownerDocument.activeElement === this.commentInput;
+      this.element.contains(this.host.ownerDocument.activeElement);
     if (request.resolveAnchor !== undefined && !editingSheet) {
       const rect = request.resolveAnchor(request.target);
       if (rect === null || !anchorInViewport(rect, viewport)) {
@@ -1310,9 +1377,8 @@ export class AnnotationEditorPopover {
     }
     const owner = ownerWindow(this.host);
     const sheet =
-      viewport.right - viewport.left <= 600 &&
-      typeof owner.matchMedia === 'function' &&
-      owner.matchMedia('(pointer: coarse)').matches;
+      this.host.doc.body.hasClass('is-mobile') ||
+      (typeof owner.matchMedia === 'function' && owner.matchMedia('(pointer: coarse)').matches);
     this.element.dataset['presentation'] = sheet ? 'sheet' : 'popover';
     const width = sheet && this.active?.target.kind !== 'readonly' ? 480 : 304;
     this.element.style.maxWidth = `${Math.min(width, Math.max(0, viewport.right - viewport.left))}px`;
@@ -1348,15 +1414,20 @@ function closeContext(
   return restoredFocus === null ? context : { focusTarget: restoredFocus };
 }
 
-function fixedViewportBounds(
-  owner: ReturnType<typeof ownerWindow>,
-  element: HTMLElement,
-): FixedViewportBounds {
+function visibleViewport(owner: Window): Pick<DOMRect, 'top' | 'left' | 'right' | 'bottom'> {
   const viewport = owner.visualViewport;
   const left = viewport?.offsetLeft ?? 0;
   const top = viewport?.offsetTop ?? 0;
   const right = left + (viewport?.width ?? owner.innerWidth);
   const bottom = top + (viewport?.height ?? owner.innerHeight);
+  return { left, top, right, bottom };
+}
+
+function fixedViewportBounds(
+  owner: ReturnType<typeof ownerWindow>,
+  element: HTMLElement,
+): FixedViewportBounds {
+  const { left, top, right, bottom } = visibleViewport(owner);
   const containingBlock = element.offsetParent;
   if (containingBlock === null)
     return {

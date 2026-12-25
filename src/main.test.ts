@@ -10,7 +10,7 @@ import {
   Notice,
   WorkspaceLeaf,
 } from 'obsidian-test-mocks/obsidian';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
 import { AnnotationCache } from './annotation-cache.js';
@@ -220,6 +220,13 @@ function readerTransfer(view: AbyssDocumentView) {
 }
 
 describe('AbyssDocumentsPlugin', () => {
+  // Some fixtures exercise onload alone. Isolate their leaf wrappers from subsequent tests.
+  const original = Object.getOwnPropertyDescriptor(WorkspaceLeaf.prototype, 'setViewState');
+  afterEach(() => {
+    if (original !== undefined)
+      Object.defineProperty(WorkspaceLeaf.prototype, 'setViewState', original);
+  });
+
   it('explains why a deferred drop failed when the destination note closed', async () => {
     const reader = await loadedReader(DEFAULT_DATA, documentSession('drop'));
     const { transfer, file } = readerTransfer(reader.view);
@@ -437,6 +444,31 @@ describe('AbyssDocumentsPlugin', () => {
     for (const [cleanup] of [...register.mock.calls].reverse()) cleanup();
     expect(disposeRuntime).toHaveBeenCalledOnce();
     expect(clearDrop).toHaveBeenCalledOnce();
+  });
+
+  it('opens a PDF directly, preserves the caller state and releases routing on unload', async () => {
+    const app = App.createConfigured__({ files: { 'Books/Guide.pdf': '' } });
+    const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+    const open = vi.spyOn(WorkspaceLeaf.prototype, 'setViewState').mockResolvedValue(undefined);
+    await plugin.onload();
+    const leaf = app.workspace.getLeaf(true);
+    const requested = { type: 'pdf', active: true, state: { file: 'Books/Guide.PDF', page: 6 } };
+    const ephemeral = { subpath: '#page=6&annotation=1R' };
+    await leaf.setViewState(requested, ephemeral);
+    expect(open).toHaveBeenLastCalledWith({ ...requested, type: DOCUMENT_VIEW_TYPE }, ephemeral);
+    expect(requested.type).toBe('pdf');
+    for (const state of [
+      { type: 'pdf' },
+      { type: 'markdown', state: requested.state },
+      { type: 'pdf', state: { file: 'Other.md' } },
+    ]) {
+      await leaf.setViewState(state, ephemeral);
+      expect(open).toHaveBeenLastCalledWith(state, ephemeral);
+    }
+    const cleanups = (plugin as unknown as { cleanups__: Array<() => unknown> }).cleanups__;
+    for (const cleanup of [...cleanups].reverse()) cleanup();
+    await leaf.setViewState(requested, ephemeral);
+    expect(open).toHaveBeenLastCalledWith(requested, ephemeral);
   });
 
   it('hands a PDF opened by the core view to the registered document view', async () => {
@@ -668,12 +700,12 @@ describe('AbyssDocumentsPlugin', () => {
     document.body.append(source.view.containerEl);
     const link = source.view.containerEl.createEl('a', { cls: 'internal-link' });
     link.dataset['href'] = 'Books/Guide.pdf#page=2&annotation=12R';
+    const setState = vi.spyOn(WorkspaceLeaf.prototype, 'setViewState').mockResolvedValue(undefined);
     await plugin.onload();
     link.dispatchEvent(new MouseEvent('click', { bubbles: true, metaKey: true }));
     const destination = app.workspace.getLeaf(true);
     await destination.setViewState({ type: 'pdf', state: { file: 'Books/Guide.pdf' } });
-    const setState = vi.spyOn(destination, 'setViewState');
-    app.workspace.trigger('layout-change');
+
     await vi.waitFor(() => {
       expect(setState).toHaveBeenCalledWith({
         type: DOCUMENT_VIEW_TYPE,
@@ -1326,6 +1358,50 @@ describe('AbyssDocumentsPlugin', () => {
     active.mockReturnValue(null);
     expect(outline(false)).toBe(false);
     expect(search(false)).toBe(false);
+  });
+
+  it('opens Customize tools with the last saved pins after closing during autosave', async () => {
+    const entries = capturedMenuItems();
+    const session = documentSession('tools');
+    Object.assign(session.session, { capabilities: new Set(['annotation-write']) });
+    Object.assign(session.viewport, { annotationEditor: { setMarkupColor: vi.fn() } });
+    const reader = await loadedReader(DEFAULT_DATA, session);
+    let finish!: () => void;
+    reader.saveData.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const dialogs: ReaderPreferencesModal[] = [];
+    vi.spyOn(ReaderPreferencesModal.prototype, 'open').mockImplementation(function (
+      this: ReaderPreferencesModal,
+    ) {
+      document.body.append(this.containerEl);
+      this.onOpen();
+      dialogs.push(this);
+    });
+    reader.view.contentEl.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    const customize = entries.find((entry) => entry.title === 'Customize tools…');
+    if (customize === undefined) throw new Error('Missing Customize tools');
+    customize.click();
+    await vi.waitFor(() => {
+      expect(dialogs).toHaveLength(1);
+    });
+    dialogs[0]?.contentEl.querySelector<HTMLInputElement>('[data-tool=ink]')?.click();
+    dialogs[0]?.onClose();
+    customize.click();
+    finish();
+    await vi.waitFor(() => {
+      expect(dialogs).toHaveLength(2);
+    });
+    const reopened = dialogs[1]?.contentEl;
+    expect(reopened?.querySelector<HTMLInputElement>('[data-tool=ink]')?.checked).toBe(false);
+    reopened?.querySelector<HTMLInputElement>('[data-tool=area]')?.click();
+    dialogs[1]?.onClose();
+    await vi.waitFor(() => {
+      expect(reader.plugin.data.tools).toEqual(['highlight', 'freetext']);
+    });
+    if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
 
   it('applies a custom paper choice through the reader and refreshes other leaves', async () => {

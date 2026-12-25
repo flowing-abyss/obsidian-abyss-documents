@@ -9,7 +9,7 @@
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  overflow: hidden;
+  overflow: clip;
   container-name: abyss-reader;
   container-type: inline-size;
 }
@@ -82,7 +82,8 @@
 }
 
 .abyss-documents .abyss-reader-toolbar-navigation {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto 1fr 1fr auto;
   min-width: 0;
   align-items: center;
   gap: 0;
@@ -104,6 +105,8 @@
   width: calc(var(--abyss-page-digits, 3) * 1ch + var(--size-4-3));
   min-width: 0;
   height: var(--abyss-reader-toolbar-control-size);
+  justify-self: end;
+  font: inherit;
   padding-inline: var(--size-4-1);
   text-align: end;
 }
@@ -467,6 +470,13 @@
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
 }
 
+.abyss-documents .abyss-sidebar-dismiss {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--layer-modal) - 1);
+}
+
+.abyss-documents .abyss-reader-sidebar[hidden] ~ .abyss-sidebar-dismiss,
 .abyss-documents .abyss-reader-sidebar[hidden],
 .abyss-documents .abyss-reader-sidebar-panels > [role='tabpanel'][hidden] {
   display: none;
@@ -520,6 +530,18 @@
 .abyss-documents .abyss-reader-tab-icon {
   display: none;
   align-items: center;
+}
+
+.abyss-documents :where(.abyss-reader-sidebar.is-mobile) .abyss-reader-sidebar-tab {
+  flex: 1 1 0;
+}
+
+.abyss-documents :where(.abyss-reader-sidebar.is-mobile) .abyss-reader-tab-label {
+  display: none;
+}
+
+.abyss-documents :where(.abyss-reader-sidebar.is-mobile) .abyss-reader-tab-icon {
+  display: flex;
 }
 
 @container abyss-sidebar (inline-size < 294px) {
@@ -1258,8 +1280,13 @@
 /* PDF.js paints mixed text, vectors, and images into the same owned canvas. */
 /* stylelint-disable-next-line selector-class-pattern, selector-max-type -- PDF.js requires these public classes and canvas target. */
 .abyss-documents .pdfViewer .page .canvasWrapper canvas {
-  filter: brightness(var(--abyss-reader-brightness)) contrast(var(--abyss-reader-contrast));
   opacity: calc(1 - var(--abyss-reader-image-dim));
+}
+
+/* Avoid an extra compositing pass for the default reading profile. */
+/* stylelint-disable-next-line selector-class-pattern, selector-max-type -- PDF.js owns the canvas wrapper. */
+.abyss-documents [data-filter-canvas] .page .canvasWrapper canvas {
+  filter: brightness(var(--abyss-reader-brightness)) contrast(var(--abyss-reader-contrast));
 }
 
 /* The unified editor is primary; PDF.js still owns hit-testing and selection beneath it. */
@@ -1457,6 +1484,10 @@
 }
 
 @container abyss-reader (inline-size <= 420px) or (inline-size < 29rem) {
+  .abyss-documents .abyss-reader-toolbar-navigation {
+    grid-template-columns: repeat(3, auto);
+  }
+
   .abyss-documents .abyss-reader-toolbar-page-field {
     text-align: center;
   }
@@ -1484,21 +1515,6 @@
     padding-inline: var(--size-4-1);
   }
 
-  /* Reserve the Select button's space in the left track while retaining DOM order. */
-  .abyss-documents [data-toolbar-zone='left']::after {
-    width: var(--abyss-reader-toolbar-control-size);
-    content: '';
-  }
-
-  .abyss-documents .abyss-annotation-toolbar > [data-annotation-tool='select'] {
-    position: absolute;
-    inset-block-start: 50%;
-    inset-inline-start: calc(
-      var(--size-4-1) + var(--abyss-reader-toolbar-control-size) + var(--size-2-1)
-    );
-    transform: translateY(-50%);
-  }
-
   .abyss-documents .abyss-annotation-toolbar {
     --abyss-inactive-tool-display: none;
   }
@@ -1508,15 +1524,6 @@
   .abyss-documents [data-toolbar-zone='right'] {
     grid-column: 1 / -1;
     justify-content: center;
-  }
-
-  .abyss-documents [data-toolbar-zone='left']::after {
-    content: none;
-  }
-
-  .abyss-documents .abyss-annotation-toolbar > [data-annotation-tool='select'] {
-    position: static;
-    transform: none;
   }
 }
 
@@ -1529,41 +1536,36 @@
     min-width: var(--abyss-touch);
   }
 
-  /* Four targets share each row in very narrow tablet splits. */
-  @container abyss-reader (inline-size < 244px) or (inline-size < 12.25rem) {
+  @container abyss-reader (inline-size <= 600px) {
     .abyss-documents .abyss-reader-toolbar {
-      --abyss-touch: 44px;
-    }
-  }
+      --icon-size: var(--icon-s);
 
-  /* Keep room for seven targets at both the minimum size and enlarged text. */
-  @container abyss-reader (inline-size < 376px) or (inline-size < 23.5rem) {
+      display: flex;
+      flex-wrap: wrap;
+      padding-block: 0;
+      padding-inline: var(--size-2-1);
+    }
+
     .abyss-documents [data-toolbar-zone='right'] {
-      grid-column: 1 / -1;
-      justify-content: center;
-    }
-
-    .abyss-documents [data-toolbar-zone='left']::after {
-      content: none;
-    }
-
-    .abyss-documents .abyss-annotation-toolbar > [data-annotation-tool='select'] {
-      position: static;
-      transform: none;
+      margin-inline-start: auto;
     }
   }
 
   .abyss-documents .abyss-annotation-editor-popover {
-    gap: var(--size-2-3);
+    gap: var(--size-4-1);
+  }
+
+  .abyss-documents .abyss-annotations-list {
+    padding-inline: var(--abyss-space);
   }
 
   .abyss-documents .abyss-annotation-card-row {
-    min-height: 44px;
+    min-height: var(--abyss-touch);
   }
 
   .abyss-documents .abyss-annotation-card {
     min-height: var(--abyss-touch);
-    padding-inline-end: 52px;
+    padding-inline-end: calc(var(--abyss-touch) + var(--abyss-space));
   }
 
   .abyss-documents .abyss-annotation-card-edit {
@@ -1571,9 +1573,9 @@
     pointer-events: auto;
     opacity: 1;
     inset-block-start: 0;
-    width: 44px;
-    min-width: 44px;
-    min-height: 44px;
+    width: var(--abyss-touch);
+    min-width: var(--abyss-touch);
+    min-height: var(--abyss-touch);
   }
 
   .abyss-documents .abyss-annotation-editor-palette {
@@ -1581,7 +1583,7 @@
     align-self: start;
     grid-template-columns: repeat(auto-fit, var(--abyss-touch));
     width: 100%;
-    gap: 6px;
+    gap: var(--size-2-1);
   }
 
   .abyss-documents .abyss-annotation-styles [data-text-style] {
@@ -1593,17 +1595,22 @@
   }
 
   .abyss-documents .abyss-annotation-editor-swatch::before {
-    width: 24px;
-    height: 24px;
+    width: var(--icon-m);
+    height: var(--icon-m);
   }
 
   .abyss-documents .abyss-reader-annotations {
-    --abyss-annotation-action-height: 44px;
-    --abyss-annotation-color-chip-height: 44px;
+    --abyss-annotation-action-height: var(--abyss-touch);
+    --abyss-annotation-color-chip-height: var(--abyss-touch);
   }
 
-  /* A soft keyboard can leave room only for the inline editor. Keep the
-     filter state intact while giving the comment and palette the full pane. */
+  .abyss-documents
+    .abyss-reader-sidebar.is-mobile
+    .abyss-reader-annotations[data-inline-editor]
+    > .abyss-annotation-footer {
+    display: none;
+  }
+
   @container abyss-annotations (block-size < 280px) {
     .abyss-documents
       .abyss-reader-annotations[data-inline-editor]
@@ -1613,22 +1620,22 @@
   }
 
   .abyss-documents .abyss-annotation-colors {
-    min-height: 44px;
+    min-height: var(--abyss-touch);
     padding-block: 0;
     border-top: 0;
     box-shadow: inset 0 var(--border-width) var(--background-modifier-border);
   }
 
   .abyss-documents .abyss-reader-outline-row-shell {
-    height: 44px;
-    min-height: 44px;
+    height: var(--abyss-touch);
+    min-height: var(--abyss-touch);
   }
 
   .abyss-documents .abyss-reader-outline-chevron {
-    width: 44px;
-    min-width: 44px;
-    height: 44px;
-    min-height: 44px;
+    width: var(--abyss-touch);
+    min-width: var(--abyss-touch);
+    height: var(--abyss-touch);
+    min-height: var(--abyss-touch);
   }
 
   .abyss-documents .abyss-reader-toolbar-button,
@@ -1663,6 +1670,24 @@
   .abyss-documents .abyss-reader-panel-searchbar > [role='searchbox'],
   .abyss-documents .abyss-annotation-editor-comment {
     font-size: max(16px, var(--abyss-label));
+  }
+
+  .abyss-documents [data-presentation='sheet'] .abyss-annotation-editor-palette:not([hidden]) {
+    display: flex;
+    gap: 0;
+  }
+
+  .abyss-documents [data-presentation='sheet'] .abyss-annotation-editor-swatch {
+    min-width: calc(var(--icon-m) + var(--size-4-3));
+    flex: 1 1 calc(var(--icon-m) + var(--size-4-3));
+    max-width: var(--abyss-touch);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .abyss-documents [data-presentation='sheet'] .abyss-annotation-editor-comment {
+    min-height: var(--abyss-touch);
+    font-size: var(--font-ui-medium);
   }
 
   .abyss-documents .abyss-reader-toolbar-page-field {
@@ -1702,6 +1727,16 @@
   color: var(--text-on-accent);
   pointer-events: none;
   user-select: none;
+}
+
+.abyss-documents .abyss-pdf-comment-indicator:empty {
+  background:
+    linear-gradient(currentcolor, currentcolor) 50% 30% / 56% 10% no-repeat,
+    linear-gradient(currentcolor, currentcolor) 38% 54% / 40% 10% no-repeat,
+    var(--interactive-accent);
+  /* stylelint-disable-next-line plugin/no-unsupported-browser-features -- A basic polygon on an HTML element needs no external mask. */
+  clip-path: polygon(0 0, 100% 0, 100% 80%, 30% 80%, 0 100%);
+  border-radius: var(--radius-s);
 }
 
 /* Fill the Lucide speech bubble and keep the text strokes legible. */

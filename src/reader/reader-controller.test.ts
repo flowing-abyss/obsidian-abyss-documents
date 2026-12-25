@@ -3960,8 +3960,13 @@ describe('ReaderController', () => {
         ?.getAttribute('aria-pressed'),
     ).toBe('true');
     expect(shell.created.annotationToolbar?.hasTool('rectangle')).toBe(false);
-    Object.assign(state.value, { annotations: { tools: ['ink', 'arrow'] } });
+    Object.assign(state.value, { annotations: { tools: ['ink', 'arrow', 'highlight'] } });
     controller.refreshReadingSettings();
+    expect(
+      [...shell.created.root.querySelectorAll<HTMLElement>('[data-annotation-tool]')].map(
+        (b) => b.dataset['annotationTool'],
+      ),
+    ).toEqual(['select', 'ink', 'rectangle', 'highlight']);
     expect(shell.created.annotationToolbar?.hasTool('rectangle')).toBe(true);
     expect(shell.created.annotationToolbar?.hasTool('ellipse')).toBe(true);
     expect(shell.created.root.querySelectorAll('[data-annotation-group="shapes"]')).toHaveLength(1);
@@ -8265,6 +8270,42 @@ describe('ReaderController', () => {
     await controller.close();
     await controller.refreshChangedFile(pdf);
     expect(adapter.open).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the previous page until the replacement renders the resumed page', async () => {
+    const [pdf] = files('Books/Updated.pdf');
+    if (pdf === undefined) throw new Error('Missing fixture');
+    const old = viewport();
+    const next = viewport();
+    const adapter = adapterFor(pdf.path, session(pdf.path, old));
+    const factory = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapter.value]),
+      factory.createShell,
+    );
+    const host = document.body.createDiv();
+    await controller.open(pdf, host);
+    old.emit({ type: 'reading-position', location: { pageIndex: 2 } });
+    const previous = factory.created.root;
+    Object.defineProperty(previous, 'clientWidth', { value: 400 });
+    Object.defineProperty(previous, 'clientHeight', { value: 600 });
+    adapter.open.mockResolvedValueOnce(session(pdf.path, next).value);
+    pdf.stat.mtime += 100;
+    const reload = controller.refreshChangedFile(pdf);
+    await vi.waitFor(() => {
+      expect(next.goTo).toHaveBeenCalled();
+    });
+    next.emit({ type: 'annotation-layer-rendered', pageIndex: 0 });
+    await Promise.resolve();
+    expect(previous.isConnected).toBe(true);
+    expect(old.destroy).not.toHaveBeenCalled();
+    next.emit({ type: 'annotation-layer-rendered', pageIndex: 2 });
+    await reload;
+    expect(old.destroy).toHaveBeenCalledOnce();
+    expect(previous.isConnected).toBe(false);
+    expect(factory.created.root.isConnected).toBe(true);
+    await controller.close();
+    host.remove();
   });
 
   it('coalesces revisions during a gesture and rechecks the owner when it settles', async () => {

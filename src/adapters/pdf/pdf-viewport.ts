@@ -1,3 +1,4 @@
+import { Platform } from 'obsidian';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/build/pdf.mjs';
 import annotationImageData from 'pdfjs-dist/web/images/annotation-assets?data-url-map';
 import type {
@@ -414,6 +415,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private resizeObserver: ResizeObserver | null = null;
   private resizeFrame: number | null = null;
   private resizeTargetHasArea = true;
+  private lastFitWidth = 0;
   private pendingLocation: NavigationRequest | null = null;
   private lastReadingPosition: DocumentLocation | null = null;
   private movedAnchor: DocumentLocation | null = null;
@@ -505,7 +507,20 @@ export class PdfDocumentViewport implements DocumentViewport {
           })
         : null;
     this.commentBridge = commentBridge;
-    const Viewer = this.pdfjsViewer.PDFViewer as PdfViewerWithCommentManagerOptions;
+    const Base = this.pdfjsViewer.PDFViewer as PdfViewerWithCommentManagerOptions;
+    const followLink = this.followLink.bind(this);
+    class Viewer extends Base {
+      override scrollPageIntoView(request: Parameters<PdfViewer['scrollPageIntoView']>[0]): void {
+        // Only PDF links carry a destination page reference. Zoom and goToXY
+        // use null and must stay synchronous to preserve the scroll anchor.
+        // https://github.com/mozilla/pdf.js/blob/v6.5.438/web/pdf_link_service.js
+        if (request.destArray?.[0] == null) super.scrollPageIntoView(request);
+        else
+          followLink(request.pageNumber, () => {
+            super.scrollPageIntoView(request);
+          });
+      }
+    }
     return new Viewer({
       container: root,
       viewer: viewerElement,
@@ -521,7 +536,11 @@ export class PdfDocumentViewport implements DocumentViewport {
       annotationEditorHighlightColors: ANNOTATION_HIGHLIGHT_COLORS,
       enablePermissions: true,
       supportsPinchToZoom: true,
-      maxCanvasPixels: MAX_CANVAS_PIXELS,
+      // Let PDF.js enforce its mobile pixel budget. Native selection avoids
+      // rebuilding the SVG selection overlay as each text layer mounts.
+      ...(Platform.isMobile
+        ? { enableSelectionRendering: false, removePageBorders: true }
+        : { maxCanvasPixels: MAX_CANVAS_PIXELS }),
       ...(commentBridge === null ? {} : { commentManager: commentBridge }),
     });
   }
@@ -700,6 +719,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       '--abyss-reader-contrast': String(profile.contrast),
       '--abyss-reader-image-dim': String(profile.imageDim),
     });
+    root.toggleAttribute('data-filter-canvas', profile.brightness !== 1 || profile.contrast !== 1);
     this.requestedPageColors = profile.pageColors;
     if (this.pagesInitialized) this.applyPageColors(this.requireMounted(this.viewer));
   }
@@ -774,6 +794,11 @@ export class PdfDocumentViewport implements DocumentViewport {
     if (offset === undefined) throw new Error('The PDF match has no text position.');
     const point = await this.textSearch.matchPoint(hit.pageIndex, offset, signal);
     signal.throwIfAborted();
+    const view = this.viewer?.getPageView(hit.pageIndex) as ReadingPage | undefined;
+    if (view?.pdfPage === null) {
+      await this.loadNavigationPage(hit.pageIndex, () => !signal.aborted);
+      signal.throwIfAborted();
+    }
     this.requireMounted(this.linkService).goToXY(hit.pageIndex + 1, point.x, point.y, {
       center: 'both',
     });
@@ -1272,11 +1297,23 @@ export class PdfDocumentViewport implements DocumentViewport {
     );
   }
 
+  private readonly observedLayers = new WeakSet<Element>();
+
+  // A new layer adds one page. Repaints and mutations can change existing
+  // editors across multiple pages and still need a full snapshot.
+  private newAnnotationPage(pageIndex: number): HTMLElement | null {
+    const page = this.pageElement(pageIndex + 1);
+    const layer = page?.querySelector('.annotationLayer');
+    if (layer == null || this.observedLayers.has(layer)) return null;
+    this.observedLayers.add(layer);
+    return page;
+  }
+
   private publishAnnotationLayerSnapshot(event: unknown, pageIndex: number): void {
     if (!this.annotationLayerEventIsCurrent(event, pageIndex)) return;
     const barrier = this.annotationModeExitBarrier;
     if (barrier === null) {
-      this.publishMountedAnnotationSnapshot();
+      this.publishMountedAnnotationSnapshot(false, this.newAnnotationPage(pageIndex));
       return;
     }
     const source = record(event)?.['source'];
@@ -1354,9 +1391,12 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.annotationSnapshotFrame = null;
   }
 
-  private publishMountedAnnotationSnapshot(detectRemovals = false): void {
+  private publishMountedAnnotationSnapshot(
+    detectRemovals = false,
+    page: HTMLElement | null = null,
+  ): void {
     if (this.destroyPromise !== null || this.root === null || this.viewer === null) return;
-    const annotations = this.collectMountedAnnotationSnapshots();
+    const annotations = this.collectMountedAnnotationSnapshots(page);
     const loadedPages = this.loadedAnnotationPages();
     const next = new Map(
       [...this.mountedAnnotationSnapshots].filter(([, annotation]) =>
@@ -1420,8 +1460,10 @@ export class PdfDocumentViewport implements DocumentViewport {
     return pages;
   }
 
-  private collectMountedAnnotationSnapshots(): readonly ViewportAnnotationSnapshot[] {
-    const root = this.requireMounted(this.root);
+  private collectMountedAnnotationSnapshots(
+    page: HTMLElement | null,
+  ): readonly ViewportAnnotationSnapshot[] {
+    const root = page ?? this.requireMounted(this.root);
     const nodes = Array.from(
       root.querySelectorAll<HTMLElement>(
         '.annotationLayer :is(.highlightAnnotation, .underlineAnnotation, .inkAnnotation, .freeTextAnnotation, .textAnnotation)[data-annotation-id], .annotationEditorLayer :is(.highlightEditor, .inkEditor, .freeTextEditor)[id]',
@@ -1435,7 +1477,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       const snapshot = this.snapshotForMountedAnnotation(node, pages);
       if (snapshot !== null) snapshots.set(snapshot.nativeId, snapshot);
     }
-    this.commentIndicators.flush();
+    this.commentIndicators.flush(page);
     // Only the exact native undo command can revive an explicitly deleted row.
     // Wait until passive and live layers have been merged so the flag isn't lost.
     return [...snapshots.values()].map((snapshot) =>
@@ -1830,6 +1872,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private applyScale(viewer: PdfViewer, scale: ScaleRequest, revision: number): void {
+    this.lastFitWidth = scale === 'page-width' ? (this.root?.clientWidth ?? 0) : 0;
     if (scale === 'page-height') {
       this.applyPageHeight(viewer, revision).catch((cause: unknown) => {
         this.handlePageHeightFailure(viewer, revision, cause);
@@ -1982,23 +2025,55 @@ export class PdfDocumentViewport implements DocumentViewport {
       });
       return;
     }
-    let y = location.y ?? 0;
-    const margin = this.navigationMargin();
-    if (location.coordinateSpace === 'page-points-top-left') {
-      const pageTop = await this.pageTopForNavigation(pageNumber, revision, lifecycleRevision);
-      if (pageTop === null) return;
-      y = pageTop - Math.max(0, y - margin);
-    } else {
-      const page = this.requireMounted(this.viewer).getPageView(location.pageIndex) as unknown as
-        PdfPageViewGeometry | undefined;
-      const dims = page?.viewport.rawDims;
-      const top = dims === undefined ? Number.POSITIVE_INFINITY : dims.pageY + dims.pageHeight;
-      y = Math.min(top, y + margin);
-    }
-    if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return;
+    const view = this.requireMounted(this.viewer).getPageView(location.pageIndex) as
+      (ReadingPage & PdfPageViewGeometry) | undefined;
+    const topLeft = location.coordinateSpace === 'page-points-top-left';
+    const current = (): boolean => this.isCurrentNavigationRequest(revision, lifecycleRevision);
+    const page =
+      topLeft || view?.pdfPage === null
+        ? await this.loadNavigationPage(location.pageIndex, current)
+        : null;
+    if (!current()) return;
+    const y = this.navigationY(location, page, view);
     this.withNavigation(passive, () => {
       linkService.goToXY(pageNumber, location.x ?? 0, y);
     });
+  }
+
+  private navigationY(
+    location: DocumentLocation,
+    page: PDFPageProxy | null,
+    view: PdfPageViewGeometry | undefined,
+  ): number {
+    const y = location.y ?? 0;
+    const margin = this.navigationMargin();
+    if (location.coordinateSpace === 'page-points-top-left') {
+      const pageTop = page?.view[3];
+      if (pageTop === undefined)
+        throw new TypeError('The PDF page crop box is missing its top coordinate.');
+      return pageTop - Math.max(0, y - margin);
+    }
+    const dims = view?.viewport.rawDims;
+    const top = dims === undefined ? Number.POSITIVE_INFINITY : dims.pageY + dims.pageHeight;
+    return Math.min(top, y + margin);
+  }
+
+  private followLink(pageNumber: number, scroll: () => void): void {
+    const revision = this.beginNavigation();
+    const lifecycle = this.navigationLifecycleRevision;
+    const current = (): boolean => this.isCurrentNavigationRequest(revision, lifecycle);
+    const view = this.viewer?.getPageView(pageNumber - 1) as ReadingPage | undefined;
+    if (view?.pdfPage !== null) {
+      scroll();
+      return;
+    }
+    void this.loadNavigationPage(pageNumber - 1, current)
+      .then(() => {
+        if (current()) scroll();
+      })
+      .catch((cause: unknown) => {
+        if (current()) this.handleRenderError(pageNumber, cause);
+      });
   }
 
   private isCurrentNavigationRequest(revision: number, lifecycleRevision: number): boolean {
@@ -2009,23 +2084,23 @@ export class PdfDocumentViewport implements DocumentViewport {
     );
   }
 
-  private async pageTopForNavigation(
-    pageNumber: number,
-    revision: number,
-    lifecycleRevision: number,
-  ): Promise<number | null> {
-    let page: Awaited<ReturnType<PDFDocumentProxy['getPage']>>;
+  // Unrendered page views initially use page one's dimensions. PDF.js uses
+  // those views for goToXY, even when the real crop or rotation is different.
+  private async loadNavigationPage(
+    index: number,
+    current: () => boolean,
+  ): Promise<PDFPageProxy | null> {
+    let page: PDFPageProxy;
     try {
-      page = await this.pdf.getPage(pageNumber);
+      page = await this.pdf.getPage(index + 1);
     } catch (cause) {
-      if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return null;
+      if (!current()) return null;
       throw cause;
     }
-    if (!this.isCurrentNavigationRequest(revision, lifecycleRevision)) return null;
-    const pageTop = page.view[3];
-    if (pageTop === undefined)
-      throw new TypeError('The PDF page crop box is missing its top coordinate.');
-    return pageTop;
+    if (!current()) return null;
+    const view = this.viewer?.getPageView(index) as ReadingPage | undefined;
+    if (view?.pdfPage === null) view.setPdfPage(page);
+    return page;
   }
 
   private flushPendingLocation(): void {
@@ -2081,7 +2156,11 @@ export class PdfDocumentViewport implements DocumentViewport {
     const viewer = this.requireMounted(this.viewer);
     this.onRootScroll();
     const fitScale = this.fitScaleForResize(viewer);
-    if (fitScale !== null) {
+    // Opening the keyboard or hiding the toolbar does not change a width fit.
+    // Reapplying it can invalidate the selected annotation while the IME animates.
+    const width = fitScale === 'page-width' ? (this.root?.clientWidth ?? 0) : 0;
+    const sameWidth = width > 0 && width === this.lastFitWidth;
+    if (fitScale !== null && (!sameWidth || showing)) {
       this.requestedScale = fitScale;
       this.scaleRequestRevision += 1;
       this.applyScale(viewer, fitScale, this.scaleRequestRevision);
@@ -2089,7 +2168,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     }
     this.applyOpeningAnchor();
     // PDF.js can miss the last scroll frame when the tab is hidden.
-    if (showing) viewer.update();
+    if (showing || sameWidth) viewer.update();
   }
 
   private fitScaleForResize(viewer: PdfViewer): ScaleRequest | null {
@@ -2128,6 +2207,7 @@ export class PdfDocumentViewport implements DocumentViewport {
 
   private readonly onRootClick = (event: MouseEvent): void => {
     if (this.drawingInk) {
+      this.annotationEditorInstance?.handleInkTap(event);
       event.stopPropagation();
       return;
     }

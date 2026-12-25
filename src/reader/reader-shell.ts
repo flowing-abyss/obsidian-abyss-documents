@@ -74,6 +74,8 @@ export class ReaderShell implements AnnotationInteractionHost {
   private targets: AnnotationTargets | undefined;
   private currentLayout: ReaderLayout = { pages: 'single', scrolling: 'continuous' };
   private sidebarValue: ReaderSidebar | null = null;
+  private nativeCover: HTMLElement | null = null;
+  private stopOverlays: (() => void) | undefined;
   private destroyed = false;
 
   constructor(
@@ -111,8 +113,25 @@ export class ReaderShell implements AnnotationInteractionHost {
     const turns = new PageTurns(
       this.documentHost,
       (target, event) => this.touchTurnEnabled(target, event),
-      (side) => {
-        this.intentHandler({ type: side === 1 ? 'next-page' : 'previous-page' });
+      {
+        paged: () =>
+          this.currentLayout.scrolling === 'page-by-page' &&
+          (this.annotationToolbar?.tool ?? 'select') === 'select',
+        tool: () => this.annotationToolbar?.tool ?? 'select',
+        reading: () => this.root.hasAttribute('popover'),
+        hideControlsOrReveal: () => {
+          if (this.annotationEditor.isOpen) return false;
+          if (this.sidebar?.isOpen !== true)
+            return !this.root.toggleAttribute('data-reading-controls');
+          this.closeSidebar();
+          return false;
+        },
+        turn: (side) => {
+          this.intentHandler({ type: side === 1 ? 'next-page' : 'previous-page' });
+        },
+        doubleTap: () => {
+          this.setReadingMode(!this.root.hasAttribute('popover'));
+        },
       },
     );
     this.cleanups.push(() => {
@@ -123,7 +142,7 @@ export class ReaderShell implements AnnotationInteractionHost {
       this.handleReaderShortcut(event);
     };
     const onEscape = (event: KeyboardEvent): void => {
-      if (!event.defaultPrevented) this.handleQuickHighlightEscape(event);
+      this.handleEscape(event);
     };
     this.root.addEventListener('keydown', onKeyDown, true);
     this.root.addEventListener('keydown', onEscape);
@@ -144,17 +163,15 @@ export class ReaderShell implements AnnotationInteractionHost {
       const bounds = host.getBoundingClientRect();
       // Obsidian can shrink the workspace AND pad the leaf for the same IME.
       // Reclaim only space that is already reserved below this leaf.
-      const duplicate = Math.min(keyboard, owner.innerHeight - bounds.bottom);
-      if (
-        !Number.isFinite(duplicate) ||
-        duplicate <= 0 ||
-        parseFloat(style.paddingBottom) < keyboard - 1
-      ) {
+      const reserved = Math.max(0, owner.innerHeight - bounds.bottom);
+      const duplicate = Math.min(keyboard, reserved);
+      const padding = style.paddingBottom === '' ? 0 : parseFloat(style.paddingBottom);
+      this.root.style.setProperty('--abyss-reserved', `${reserved + padding}px`);
+      if (!Number.isFinite(duplicate) || duplicate <= 0 || padding < keyboard - 1) {
         this.root.style.removeProperty('min-height');
         return;
       }
-      const available =
-        bounds.height - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) + duplicate;
+      const available = bounds.height - parseFloat(style.paddingTop) - padding + duplicate;
       this.root.style.minHeight = `${Math.max(0, available)}px`;
     };
     if (typeof owner.ResizeObserver === 'function') {
@@ -320,10 +337,6 @@ export class ReaderShell implements AnnotationInteractionHost {
       this.annotationEditor.applyCardAction(action);
   }
 
-  private closeDock(): void {
-    if (this.annotationEditor.element.hasAttribute('data-docked')) this.closeAnnotationEditor();
-  }
-
   private synchronizeAnnotationSelection(
     annotation: DocumentAnnotation | undefined,
     options: AnnotationEditorOpenOptions,
@@ -486,17 +499,16 @@ export class ReaderShell implements AnnotationInteractionHost {
     callbacks: ReaderSidebarCallbacks,
     focus = true,
   ): ReaderSidebar {
+    this.root.removeAttribute('data-reading-controls');
     if (this.sidebarValue?.isOpen !== true) this.captureSidebarInvoker();
     this.sidebarValue ??= new ReaderSidebar(
       this.body,
       {
         ...callbacks,
-        onTabChange: (tabId) => {
-          if (tabId !== 'annotations') this.closeDock();
-          callbacks.onTabChange(tabId);
-        },
+        beforeHideAnnotations: () =>
+          !this.annotationEditor.element.hasAttribute('data-docked') ||
+          this.closeAnnotationEditor(),
         onClose: () => {
-          this.closeDock();
           this.setSidebarPressed(false);
           this.focusReturn.restore();
           this.announce('Document sidebar closed');
@@ -519,7 +531,6 @@ export class ReaderShell implements AnnotationInteractionHost {
 
   closeSidebar(): void {
     this.sidebarValue?.close();
-    this.setSidebarPressed(false);
   }
 
   announce(message: string): void {
@@ -530,6 +541,8 @@ export class ReaderShell implements AnnotationInteractionHost {
     if (this.destroyed) return true;
     if (!this.annotationEditor.destroy()) return false;
     this.destroyed = true;
+    this.stopOverlays?.();
+    this.nativeCover?.remove();
     for (const cleanup of [...this.cleanups]) cleanup();
     this.annotationEditorCloseListeners.clear();
     this.sidebarValue?.destroy();
@@ -557,18 +570,21 @@ export class ReaderShell implements AnnotationInteractionHost {
     else if (toolbar.tool === 'highlight') toolbar.setTool('select');
   }
 
-  private handleQuickHighlightEscape(event: KeyboardEvent): boolean {
+  private handleEscape(event: KeyboardEvent): void {
     if (
       event.key !== 'Escape' ||
-      !this.quickHighlightState.armed ||
+      event.defaultPrevented ||
+      isComposing(event) ||
       this.annotationEditor.isOpen ||
-      hasOpenReaderMenu(this.root)
+      hasOpenReaderMenu(this.root) ||
+      (!this.quickHighlightState.armed && !this.root.hasAttribute('popover'))
     )
-      return false;
+      return;
     event.preventDefault();
     event.stopPropagation();
-    this.intentHandler({ type: 'set-annotation-tool', tool: 'select' });
-    return true;
+    if (this.quickHighlightState.armed)
+      this.intentHandler({ type: 'set-annotation-tool', tool: 'select' });
+    else this.setReadingMode(false);
   }
 
   private handleReaderShortcut(event: KeyboardEvent): void {
@@ -640,12 +656,56 @@ export class ReaderShell implements AnnotationInteractionHost {
     this.intentHandler({ type: event.shiftKey ? 'redo-annotation' : 'undo-annotation' });
   }
 
+  setReadingMode(enabled: boolean): void {
+    const root = this.root;
+    if (enabled === root.hasAttribute('popover')) return;
+    if (enabled) {
+      if (!this.enterReadingMode()) return;
+    } else {
+      this.stopOverlays?.();
+      this.stopOverlays = undefined;
+      root.removeAttribute('data-reading-controls');
+      this.closeSidebar();
+      this.nativeCover?.remove();
+      this.nativeCover = null;
+      if (root.isConnected) root.hidePopover();
+      root.removeAttribute('popover');
+    }
+    this.announce(
+      enabled ? 'Reading mode. Tap for tools, double tap to exit.' : 'Reading mode off',
+    );
+  }
+
+  private enterReadingMode(): boolean {
+    const root = this.root;
+    if (
+      !root.isConnected ||
+      !root.doc.body.hasClass('is-mobile') ||
+      typeof root.showPopover !== 'function'
+    )
+      return false;
+    this.closeSidebar();
+    // The top layer covers the workspace without moving the live PDF or its selection.
+    root.setAttribute('popover', 'manual');
+    root.showPopover();
+    this.stopOverlays = observeReadingOverlays(root);
+    // Obsidian 1.16 detects overlays above native mobile bars only on direct body children.
+    if (root.doc.body.hasClass('has-native-chrome'))
+      this.nativeCover = root.doc.body.createDiv({
+        cls: 'abyss-documents abyss-reader-cover',
+        attr: { 'aria-hidden': 'true', 'data-covers-native-chrome': 'true' },
+      });
+    return true;
+  }
+
   private touchTurnEnabled(target: Element, event: PointerEvent): boolean {
     return (
       this.features.pages &&
-      this.currentLayout.scrolling === 'page-by-page' &&
+      (this.currentLayout.scrolling === 'page-by-page' ||
+        this.root.doc.body.hasClass('is-mobile')) &&
       !this.annotationEditor.isOpen &&
-      (this.annotationToolbar?.tool ?? 'select') === 'select' &&
+      (this.root.doc.body.hasClass('is-mobile') ||
+        (this.annotationToolbar?.tool ?? 'select') === 'select') &&
       !hasOpenReaderMenu(this.root) &&
       !this.tappedAnnotation(target, event)
     );
@@ -653,7 +713,7 @@ export class ReaderShell implements AnnotationInteractionHost {
 
   private tappedAnnotation(target: Element, event: PointerEvent): boolean {
     return (
-      event.type === 'pointerup' &&
+      (event.type === 'pointerup' || (this.annotationToolbar?.tool ?? 'select') !== 'select') &&
       this.targets?.isInteractiveMark?.(target, event.clientX, event.clientY) === true
     );
   }
@@ -738,7 +798,7 @@ export class ReaderShell implements AnnotationInteractionHost {
       active !== null && this.root.contains(active) && 'focus' in active
         ? (active as HTMLElement)
         : this.toolbar.sidebarButton;
-    this.focusReturn.capture(invoker);
+    this.focusReturn.capture(this.root.hasAttribute('popover') ? this.readingViewport : invoker);
   }
 }
 
@@ -756,6 +816,45 @@ function allowsSidebarFocusReturn(
 ): boolean {
   if (contextFocusTarget?.isConnected !== true) return true;
   return sidebarInvoker?.isSameNode(contextFocusTarget) === true;
+}
+
+// Native menus and dialogs are siblings of the workspace. A z-index cannot
+// lift them over the browser's top layer while the document is fullscreen.
+function observeReadingOverlays(root: HTMLElement): () => void {
+  const owner = root.win as Window & typeof globalThis;
+  const promoted = new Map<HTMLElement, boolean>();
+  const restore = (node: Node): void => {
+    if (node instanceof owner.HTMLElement && promoted.has(node)) {
+      node.removeAttribute('popover');
+      node.removeClass('abyss-reading-overlay');
+      if (promoted.get(node) === false) node.removeClass('abyss-documents');
+      promoted.delete(node);
+    }
+  };
+  const observer = new owner.MutationObserver((records) => {
+    for (const record of records) {
+      record.removedNodes.forEach(restore);
+      for (const node of record.addedNodes) {
+        if (
+          !(node instanceof owner.HTMLElement) ||
+          !node.isConnected ||
+          !node.matches('.menu,.menu-bg,.modal-container,.suggestion-container') ||
+          node.hasAttribute('popover')
+        )
+          continue;
+        promoted.set(node, node.hasClass('abyss-documents'));
+        node.addClass('abyss-documents', 'abyss-reading-overlay');
+        node.setAttribute('popover', 'manual');
+        node.showPopover();
+      }
+    }
+  });
+  const body = root.doc.body;
+  observer.observe(body, { childList: true });
+  return () => {
+    observer.disconnect();
+    for (const node of promoted.keys()) restore(node);
+  };
 }
 
 function hasOpenReaderMenu(root: HTMLElement): boolean {

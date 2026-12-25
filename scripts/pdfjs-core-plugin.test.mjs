@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { ReadableStream } from 'node:stream/web';
 import { runInNewContext } from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
+import { PdfInk } from '../src/adapters/pdf/pdf-ink.ts';
 import { adaptPdfjsCoreSource, adaptPdfjsLayerDimensions } from './pdfjs-core-plugin.mjs';
 
 const coreSource = readFileSync(
@@ -138,6 +139,63 @@ describe('PDF.js rendering with the main window hidden', () => {
     ).toThrow(/highlight/iu);
   });
 
+  it('does not move the caret back into PDF text while a comment is being entered', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf(
+      '  #setCaret(start) {',
+      source.indexOf('class HighlightEditor extends'),
+    );
+    const end = source.indexOf('  unselect() {', start);
+    const Highlight = loadPinnedFixture(`(class {
+      #anchorNode; #focusNode; #anchorOffset=0; #focusOffset=2;
+      constructor(node) {this.#focusNode=this.#anchorNode=node;}
+      run(){this.#setCaret(false)}
+      ${source.slice(start, end)}
+    })`);
+    const host = document.body.createDiv();
+    host.dataset.abyssDocument = '';
+    const span = host.createSpan({ text: 'Selected' });
+    const field = host.createEl('textarea', { cls: 'abyss-annotation-editor-comment' });
+    const editor = new Highlight(span.firstChild);
+    try {
+      field.focus();
+      editor.run();
+      expect(document.getSelection()?.anchorNode).not.toBe(span.firstChild);
+      field.blur();
+      editor.run();
+      expect(document.getSelection()?.anchorNode).toBe(span.firstChild);
+    } finally {
+      host.remove();
+    }
+  });
+
+  it('leaves the live comment focused when its highlight enters the page', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf(
+      '  onceAdded(focus) {',
+      source.indexOf('class HighlightEditor extends'),
+    );
+    const end = source.indexOf('  remove() {', start);
+    const Highlight = loadPinnedFixture(`(class { ${source.slice(start, end)} })`);
+    const reader = document.body.createDiv();
+    reader.dataset.abyssDocument = '';
+    const comment = reader.createEl('textarea', { cls: 'abyss-annotation-editor-comment' });
+    const div = reader.createEl('button');
+    const parent = { addUndoableEditor: vi.fn() };
+    const editor = Object.assign(new Highlight(), { parent, div });
+    try {
+      comment.focus();
+      editor.onceAdded(true);
+      expect(document.activeElement).toBe(comment);
+      expect(parent.addUndoableEditor).toHaveBeenCalledOnce();
+      comment.blur();
+      editor.onceAdded(true);
+      expect(document.activeElement).toBe(div);
+    } finally {
+      reader.remove();
+    }
+  });
+
   it('commits managed handwriting without selecting it or scrolling to its bounds', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     const start = source.indexOf(
@@ -209,10 +267,70 @@ describe('PDF.js rendering with the main window hidden', () => {
     expect(source).toContain('if (editorType === InkEditor) InkEditor.usePen(this);');
   });
 
+  it('finishes a live finger stroke when the pen touches the page', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf(
+      '  pointerup(event) {',
+      source.indexOf('class AnnotationEditorLayer {'),
+    );
+    const end = source.indexOf('  startDrawingSession(event) {', start);
+    const pointers = source.slice(
+      source.indexOf('class CurrentPointers {'),
+      source.indexOf('class IdManager {'),
+    );
+    const strokes = [];
+    const ink = new PdfInk({});
+    const Layer = loadPinnedFixture(
+      `${pointers}
+      class InkEditor {
+        static isDrawer = true;
+        static supportMultipleDrawings = true;
+      }
+      (class {
+        #hadPointerDown = false;
+        #currentEditorType = InkEditor;
+        #uiManager = { getMode: () => 15, abyssInk: ink };
+        #allowClick;
+        div = {};
+        ${source.slice(start, end)}
+        startDrawingSession(event) {
+          InkEditor._currentParent = this;
+          CurrentPointers.setPointer(event.pointerType, event.pointerId);
+          strokes.push(event.pointerType);
+        }
+        endDrawingSession() {
+          InkEditor._currentParent = null;
+          CurrentPointers.clearPointerIds();
+          strokes.push("finish");
+        }
+      })`,
+      { FeatureTest: { platform: {} }, AnnotationEditorType: { HIGHLIGHT: 9 }, ink, strokes },
+    );
+    const layer = new Layer();
+    const touch = { pointerType: 'touch', pointerId: 1, target: layer.div, button: 0 };
+    const pen = { ...touch, pointerType: 'pen', pointerId: 2 };
+    layer.pointerdown(touch);
+    layer.pointerdown(pen);
+    expect(strokes).toEqual(['touch', 'finish', 'pen']);
+    layer.pointerup(touch);
+    layer.pointerup(pen);
+    layer.pointerdown(touch);
+    expect(strokes).toHaveLength(3);
+    ink.leave();
+    layer.pointerdown({ ...pen, button: 2 });
+    layer.pointerdown({ ...pen, target: {} });
+    layer.pointerdown(touch);
+    expect(strokes).toEqual(['touch', 'finish', 'pen', 'touch']);
+  });
+
   it('guards ink hooks and scopes drawing listeners to the layer owner', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     expect(source).toContain('parent.div.ownerDocument.defaultView.addEventListener("pointerup"');
     expect(source).toContain('replaceInkStrokes');
+    expect(source).toContain('this.abyssInk.acceptsPointer(event.pointerType)');
+    expect(source).toContain(
+      '!DrawingEditor.#currentDrawingAC) CurrentPointers.clearPointerType()',
+    );
     expect(() =>
       adaptPdfjsCoreSource(
         coreSource.replace('class InkDrawOutline extends Outline {', 'class OtherOutline {'),

@@ -23,7 +23,8 @@ export function createIconButton(
     type: 'button',
   });
   setIcon(button, options.icon);
-  if (['ellipsis', 'grip-vertical', 'x'].includes(options.icon)) button.dataset['noTooltip'] = '';
+  if (['ellipsis', 'ellipsis-vertical', 'grip-vertical', 'x'].includes(options.icon))
+    button.dataset['noTooltip'] = '';
   else setTooltip(button, options.label, { delay: 250 });
   return button;
 }

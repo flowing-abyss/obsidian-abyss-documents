@@ -60,6 +60,7 @@ function pdf(overrides: Partial<PDFDocumentProxy> = {}): PDFDocumentProxy {
 }
 
 function adapterFixture(options: {
+  lazyPages?: boolean;
   destroyFailure?: unknown;
   pdf?: PDFDocumentProxy;
   loadFailure?: unknown;
@@ -87,7 +88,7 @@ function adapterFixture(options: {
   } as unknown as Pick<PdfRuntimeLoader, 'load'>;
   const viewportFactory = vi.fn<PdfViewportFactory>();
   return {
-    adapter: new PdfDocumentAdapter(vault, runtimeLoader, viewportFactory),
+    adapter: new PdfDocumentAdapter(vault, runtimeLoader, viewportFactory, options.lazyPages),
     bytes,
     destroy,
     getDocument,
@@ -223,6 +224,18 @@ describe('PdfDocumentAdapter', () => {
 
     expect(adapter.supports(file('Books/Guide.PDF'))).toBe(true);
     expect(adapter.supports(file('Books/Guide.epub'))).toBe(false);
+  });
+
+  it('keeps offscreen page initialization lazy on mobile', async () => {
+    const fixture = adapterFixture({ lazyPages: true });
+    const session = await fixture.adapter.open(
+      file('Books/Guide.pdf'),
+      new AbortController().signal,
+    );
+    expect(fixture.getDocument).toHaveBeenCalledWith(
+      expect.objectContaining({ disableAutoFetch: true }),
+    );
+    await session.close();
   });
 
   it('loads PDF bytes through Vault.readBinary and passes them to PDF.js', async () => {

@@ -1117,6 +1117,38 @@ describe('AnnotationsPanel', () => {
     sidebar.destroy();
   });
 
+  it('keeps the active row in place when navigating within a densely annotated page', () => {
+    const root = document.body.createDiv();
+    const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });
+    const host = annotationScrollHost(root);
+    Object.defineProperty(host, 'clientHeight', { value: 448 });
+    const rows = Array.from({ length: 250 }, (_, i) => ({
+      key: `row-${i}`,
+      annotation: annotation(i, {
+        anchor: {
+          kind: 'fixed-page',
+          pageIndex: 5,
+          coordinateSpace: 'page-points-top-left',
+          geometry: { kind: 'point', point: { x: 0, y: i } },
+        },
+      }),
+      nativeId: `native-${i}`,
+      writable: true,
+    }));
+    panel.setProjectedAnnotations(rows);
+    host.scrollTop = 245 * 112;
+    host.dispatchEvent(new Event('scroll'));
+    const card = root.querySelector<HTMLButtonElement>('[data-annotation-id="annotation-245"]');
+    if (card === null) throw new Error('Expected the target card');
+    card.click();
+    const before = host.scrollTop;
+    panel.setCurrentPage(5);
+    expect(host.scrollTop).toBe(before);
+    expect(card.isConnected).toBe(true);
+    panel.destroy();
+    root.remove();
+  });
+
   it('sizes the window for a short viewport and pins the same live editor across distant scrolls', () => {
     const root = document.body.createDiv();
     const panel = new AnnotationsPanel(root, { onNavigate: vi.fn() });

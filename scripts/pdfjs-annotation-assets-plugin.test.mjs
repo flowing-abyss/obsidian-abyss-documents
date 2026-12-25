@@ -22,9 +22,17 @@ describe('PDF.js annotation asset bundle', () => {
       'annotation-paragraph.svg',
       'annotation-pushpin.svg',
     ]);
-    expect(
-      Object.values(images).every((value) => value.startsWith('data:image/svg+xml;base64,')),
-    ).toBe(true);
+    expect(Object.values(images).every((value) => value.startsWith('data:image/svg+xml,'))).toBe(
+      true,
+    );
+    for (const url of Object.values(images)) {
+      const parsedUrl = new URL(url);
+      expect(parsedUrl.hash).toBe('');
+      const svg = decodeURIComponent(parsedUrl.pathname.slice('image/svg+xml,'.length));
+      expect(svg).not.toContain('<?xml');
+      const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
+      expect(parsed.documentElement.localName).toBe('svg');
+    }
   });
 
   it('resolves and loads the virtual data map through the production esbuild API', () => {
@@ -38,7 +46,7 @@ describe('PDF.js annotation asset bundle', () => {
       { cwd: process.cwd(), encoding: 'utf8' },
     );
 
-    expect(output).toContain('data:image/svg+xml;base64,');
+    expect(output).toContain('data:image/svg+xml,');
     expect(output).toContain('annotation-comment.svg');
   });
 });

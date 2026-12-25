@@ -140,7 +140,7 @@ describe('PDF.js style build', () => {
       {
         position: 'relative',
         height: '100%',
-        overflow: 'hidden',
+        overflow: 'clip',
       },
     );
     expect(
@@ -354,10 +354,10 @@ describe('PDF.js style build', () => {
     expect(
       mobileDeclarations(touch, '.abyss-documents .abyss-reader-outline-chevron'),
     ).toMatchObject({
-      width: '44px',
-      'min-width': '44px',
-      height: '44px',
-      'min-height': '44px',
+      width: 'var(--abyss-touch)',
+      'min-width': 'var(--abyss-touch)',
+      height: 'var(--abyss-touch)',
+      'min-height': 'var(--abyss-touch)',
     });
     expect(touch.toString()).not.toContain('.abyss-reader-outline-chevron.is-interactive::after');
     expect(
@@ -370,23 +370,23 @@ describe('PDF.js style build', () => {
       topLevelDeclarations(root, '.abyss-documents .abyss-annotation-editor-popover'),
     ).toMatchObject({ 'grid-template-columns': 'minmax(0, 1fr) auto' });
     expect(topLevelDeclarations(root, '.abyss-documents')['--abyss-touch']).toBe(
-      'max(44px, 2.75rem)',
+      'max(var(--input-height), calc(var(--size-4-8) + var(--size-4-3)))',
     );
     expect(mobileDeclarations(touch, ".abyss-documents [data-action='retry']")).toMatchObject({
       'min-height': 'var(--abyss-touch)',
     });
     expect(mobileDeclarations(touch, '.abyss-documents .abyss-annotation-card-edit')).toMatchObject(
       {
-        width: '44px',
-        'min-width': '44px',
-        'min-height': '44px',
+        width: 'var(--abyss-touch)',
+        'min-width': 'var(--abyss-touch)',
+        'min-height': 'var(--abyss-touch)',
       },
     );
     expect(mobileDeclarations(touch, '.abyss-documents .abyss-annotation-card')).toMatchObject({
-      'padding-inline-end': '52px',
+      'padding-inline-end': 'calc(var(--abyss-touch) + var(--abyss-space))',
     });
     expect(mobileDeclarations(touch, '.abyss-documents .abyss-annotation-card-row')).toMatchObject({
-      'min-height': '44px',
+      'min-height': 'var(--abyss-touch)',
     });
   });
 
@@ -533,26 +533,26 @@ describe('PDF.js style build', () => {
     ).toMatchObject({
       'grid-column': '1 / -1',
     });
-    const stacked = coarsePointer.nodes.find(
+    const compact = coarsePointer.nodes.find(
       (node) =>
         node.type === 'atrule' &&
         node.name === 'container' &&
-        node.params === 'abyss-reader (inline-size < 376px) or (inline-size < 23.5rem)',
+        node.params === 'abyss-reader (inline-size <= 600px)',
     );
+    expect(mobileDeclarations(compact, '.abyss-documents .abyss-reader-toolbar')).toMatchObject({
+      display: 'flex',
+      'flex-wrap': 'wrap',
+      'padding-block': '0',
+    });
     expect(
-      mobileDeclarations(stacked, ".abyss-documents [data-toolbar-zone='right']"),
-    ).toMatchObject({ 'grid-column': '1 / -1' });
-    expect(
-      mobileDeclarations(
-        stacked,
-        ".abyss-documents .abyss-annotation-toolbar > [data-annotation-tool='select']",
-      ),
-    ).toMatchObject({ position: 'static', transform: 'none' });
+      mobileDeclarations(compact, ".abyss-documents [data-toolbar-zone='right']"),
+    ).toMatchObject({ 'margin-inline-start': 'auto' });
+    expect(compact.toString()).not.toContain("[data-annotation-tool='select']");
     expect(
       mobileDeclarations(coarsePointer, '.abyss-documents .abyss-annotation-colors'),
     ).toMatchObject({
       'border-top': '0',
-      'min-height': '44px',
+      'min-height': 'var(--abyss-touch)',
       'padding-block': '0',
     });
     expect(
@@ -631,10 +631,29 @@ describe('PDF.js style build', () => {
     );
     expect(selectors).toContain('.abyss-documents.abyss-documents-settings');
     expect(selectors).toContain('.abyss-documents .abyss-reader-sidebar.is-mobile');
+    expect(topLevelDeclarations(root, '.abyss-documents.view-content')).toMatchObject({
+      'padding-block-start': '0',
+    });
+    expect(
+      topLevelDeclarations(root, '.abyss-documents.view-content:is(.is-mobile *)'),
+    ).toMatchObject({
+      overflow: 'clip',
+      padding: '0',
+    });
+    expect(topLevelDeclarations(root, '.abyss-documents.abyss-reading-overlay')).toMatchObject({
+      color: 'inherit',
+      'color-scheme': 'inherit',
+    });
+    expect(
+      topLevelDeclarations(root, '.abyss-documents.abyss-reading-overlay.menu.mod-sheet'),
+    ).toMatchObject({ width: 'auto', height: 'auto' });
+    expect(selectors).toContain(
+      '.abyss-documents :where(.abyss-reader-sidebar.is-mobile) .abyss-reader-tab-label',
+    );
     expect(output).toContain('width: var(--abyss-reader-sidebar-width)');
     const mobileRoot = topLevelDeclarations(
       root,
-      '.abyss-documents[data-abyss-document]:is(.is-floating-nav *)',
+      '.abyss-documents[data-abyss-document]:is(.is-phone.is-floating-nav *):not([popover])',
     );
     expect(mobileRoot['padding-block-end']).toContain('var(--navbar-height');
     expect(mobileRoot['padding-block-end']).toContain('var(--keyboard-height');

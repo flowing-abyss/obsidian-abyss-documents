@@ -8,7 +8,7 @@
   --abyss-control-radius: var(--radius-s);
   --abyss-space: var(--size-4-2);
   --abyss-control: 2rem;
-  --abyss-touch: max(44px, 2.75rem);
+  --abyss-touch: max(var(--input-height), calc(var(--size-4-8) + var(--size-4-3)));
   --abyss-indicator-x: 2px;
   --abyss-motion: var(--anim-duration-fast, 120ms) ease;
 }
@@ -73,9 +73,9 @@
   }
 }
 
-.abyss-documents .abyss-reader-toolbar-page-field {
-  font-variant-numeric: tabular-nums;
-  background: var(--background-modifier-form-field);
+.abyss-documents .abyss-reader-toolbar-page-field:not(:focus, :hover) {
+  border-color: transparent;
+  background: transparent;
   box-shadow: none;
 }
 
@@ -94,7 +94,33 @@
   box-shadow: var(--shadow-l);
 }
 
+/* Keep the native close button and title actions on the same baseline. */
+.abyss-documents.abyss-reader-modal:not(.is-mobile *) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: var(--abyss-space) var(--size-4-1);
+}
+
+.abyss-documents.abyss-reader-modal:not(.is-mobile *) > .modal-header {
+  grid-area: 1 / 1;
+  align-self: center;
+  margin: 0;
+  padding: 0;
+}
+
+.abyss-documents.abyss-reader-modal:not(.is-mobile *)
+  > :is(.modal-header-button, .modal-close-button) {
+  grid-area: 1 / 2;
+  position: static;
+  align-self: center;
+  width: var(--abyss-control);
+  height: var(--abyss-control);
+  margin: 0;
+}
+
 .abyss-documents.abyss-reader-dialog {
+  grid-column: 1 / -1;
   overflow-wrap: anywhere;
 }
 
@@ -116,9 +142,103 @@
   gap: var(--abyss-space);
 }
 
+.abyss-documents.view-content {
+  padding-block-start: 0;
+}
+
+.abyss-documents.view-content:is(.is-mobile *) {
+  /* Obsidian already resizes the leaf for the keyboard. Only the PDF and panels scroll. */
+  position: relative;
+  overflow: clip;
+  padding: 0;
+}
+
+.abyss-documents[data-abyss-document][data-retained] {
+  position: absolute;
+  z-index: var(--layer-modal);
+  background: var(--background-primary);
+}
+
+.abyss-documents[data-abyss-document][data-retained] + [data-abyss-document] {
+  visibility: hidden;
+}
+
+.abyss-documents.abyss-reading-overlay {
+  margin: 0;
+  color: inherit;
+  color-scheme: inherit;
+}
+
+/* Undo the browser's fit-content popover size on Obsidian's bottom sheets. */
+.abyss-documents.abyss-reading-overlay.menu.mod-sheet {
+  width: auto;
+  height: auto;
+}
+
+.abyss-documents.abyss-reading-overlay:is(.modal-container, .menu-bg) {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: auto;
+  padding: 0;
+  border: none;
+  overflow: visible;
+  background: transparent;
+}
+
+.abyss-documents.abyss-reading-overlay:is(.menu:not(.mod-sheet), .suggestion-container) {
+  inset: auto;
+}
+
+.abyss-documents.abyss-reader-cover {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* The reader occupies the WebView, including space normally reserved for the app chrome. */
+.abyss-documents[data-abyss-document][popover] {
+  position: fixed;
+  inset: 0;
+  margin: 0;
+  border: none;
+  max-width: none;
+  max-height: none;
+  padding: var(--safe-area-inset-top, 0) var(--safe-area-inset-right, 0)
+    max(var(--safe-area-inset-bottom, 0px), var(--keyboard-height, 0px))
+    var(--safe-area-inset-left, 0);
+  color: var(--text-normal);
+  background: var(--abyss-surface);
+}
+
+.abyss-documents[data-abyss-document][popover]:not([data-reading-controls])
+  > [data-region='toolbar'] {
+  display: none;
+}
+
+.abyss-documents[data-abyss-document][popover][data-reading-controls] > [data-region='toolbar'] {
+  position: absolute;
+  inset-block-start: var(--safe-area-inset-top, 0);
+  inset-inline: var(--safe-area-inset-left, 0) var(--safe-area-inset-right, 0);
+  z-index: var(--layer-popover);
+  box-shadow: var(--shadow-s);
+}
+
+.abyss-documents[data-abyss-document]:is(.is-mobile *):not([popover]) {
+  /* Follow Obsidian’s keyboard inset as soon as it changes, even before the leaf resizes. */
+  height: calc(
+    100% -
+      max(
+        0px,
+        max(var(--safe-area-inset-bottom, 0px), var(--keyboard-height, 0px)) -
+          var(--abyss-reserved, 0px)
+      )
+  );
+}
+
 /* Obsidian already reserves the safe area. Its floating navigation bar
    overlaps the remaining leaf until the native keyboard takes its place. */
-.abyss-documents[data-abyss-document]:is(.is-floating-nav *) {
+.abyss-documents[data-abyss-document]:is(.is-phone.is-floating-nav *):not([popover]) {
   padding-block-end: max(
     0px,
     var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) -

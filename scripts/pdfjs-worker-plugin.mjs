@@ -111,7 +111,8 @@ export function compactPdfjsWorker(source, transformSync) {
 }
 
 function compress(data) {
-  return JSON.stringify(gzipSync(data, { level: 9 }).toString('base64'));
+  // Smaller deflate blocks compress the bundled PDF worker better.
+  return JSON.stringify(gzipSync(data, { level: 9, memLevel: 6 }).toString('base64'));
 }
 
 function decoderAsset(filename) {

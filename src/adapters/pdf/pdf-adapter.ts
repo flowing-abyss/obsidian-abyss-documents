@@ -91,6 +91,7 @@ export class PdfDocumentAdapter implements DocumentAdapter {
     private readonly vault: Pick<Vault, 'readBinary'>,
     private readonly runtimeLoader: Pick<PdfRuntimeLoader, 'load'>,
     private readonly viewportFactory: PdfViewportFactory,
+    private readonly lazyPages = false,
   ) {}
 
   supports(file: TFile): boolean {
@@ -110,6 +111,9 @@ export class PdfDocumentAdapter implements DocumentAdapter {
       const loadingTask = runtime.pdfjsLib.getDocument({
         data: bytes,
         useWorkerFetch: false,
+        // With local bytes this stops PDFViewer from initializing every page
+        // after the first paint. Its render queue still prefetches the next page.
+        ...(this.lazyPages ? { disableAutoFetch: true } : {}),
         BinaryDataFactory: PdfBinaryDataFactory,
       });
       ownedLoadingTask = loadingTask;

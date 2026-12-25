@@ -1,8 +1,8 @@
 {
   "name": "abyss-documents",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "Read, search, and annotate PDF files in your vault.",
+  "description": "Read and annotate your documents.",
   "author": "flowing-abyss",
   "funding": "https://boosty.to/flowing-abyss/donate",
   "main": "main.js",

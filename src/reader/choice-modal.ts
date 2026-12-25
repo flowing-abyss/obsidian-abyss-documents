@@ -20,6 +20,7 @@ export abstract class ChoiceModal<T> extends Modal {
     private readonly cancellation: T,
   ) {
     super(app);
+    this.modalEl.addClass('abyss-documents', 'abyss-reader-modal');
     this.contentEl.classList.add('abyss-documents', 'abyss-reader-dialog');
   }
 

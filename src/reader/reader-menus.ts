@@ -70,6 +70,7 @@ export class ReaderMenus extends Component {
     const menu = this.createMenu(trigger);
     if (menu === null) return;
     populate(menu);
+    const sheets = new Set(trigger.doc.querySelectorAll('.menu.mod-sheet'));
     if (event !== undefined) menu.showAtMouseEvent(event);
     else {
       const bounds = trigger.getBoundingClientRect();
@@ -86,6 +87,9 @@ export class ReaderMenus extends Component {
         },
         trigger.doc,
       );
+    }
+    for (const sheet of Array.from(trigger.doc.querySelectorAll('.menu.mod-sheet'))) {
+      if (!sheets.has(sheet)) sheet.classList.add('abyss-documents', 'abyss-reader-menu');
     }
   }
 

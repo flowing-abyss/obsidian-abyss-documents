@@ -59,6 +59,7 @@ export const config: WebdriverIO.Config = {
   reporters: ['obsidian'],
 
   mochaOpts: {
+    grep: env['E2E_GREP'],
     ui: 'bdd',
     timeout: 60 * 1000,
   },

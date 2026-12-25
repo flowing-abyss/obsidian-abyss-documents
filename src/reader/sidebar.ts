@@ -29,6 +29,7 @@ export interface ReaderSidebarCallbacks {
   readonly annotationColorMeanings?: Readonly<Record<string, string>>;
   readonly annotationColorNames?: Readonly<Record<string, string>>;
   readonly onClose: () => void;
+  readonly beforeHideAnnotations?: () => boolean;
   readonly onAnnotationNavigate?: (location: DocumentLocation) => void;
   readonly beforeAnnotationSelect?: () => boolean;
   readonly onAnnotationSelect?: (activation: AnnotationPanelActivation) => void;
@@ -125,6 +126,20 @@ export class ReaderSidebar {
       this.selectTab(tab, false);
     });
     this.bindTabs();
+    this.bindDismissal(host, options);
+    this.activateTab(this.tabs[0]?.id ?? 'outline');
+  }
+
+  private bindDismissal(host: HTMLElement, options: ReaderSidebarOptions): void {
+    if (this.root.hasClass('is-mobile')) {
+      const dismiss = host.createDiv({ cls: 'abyss-sidebar-dismiss' });
+      this.focus.registerDomEvent(dismiss, 'click', () => {
+        this.close();
+      });
+      this.focus.register(() => {
+        dismiss.remove();
+      });
+    }
     this.focus.registerDomEvent(this.root, 'keydown', (event) => {
       if (
         event.key !== 'Escape' ||
@@ -137,7 +152,6 @@ export class ReaderSidebar {
       event.stopPropagation();
       this.close();
     });
-    this.activateTab(this.tabs[0]?.id ?? 'outline');
   }
 
   private createPreviews(previews: PagePreviewOptions | undefined): PagePreviews | undefined {
@@ -178,7 +192,7 @@ export class ReaderSidebar {
     this.root.removeAttribute('aria-hidden');
     if (changed) this.selectTab(tab, false);
     else this.activateTab(tab);
-    if (!focus) return;
+    if (!focus || tab !== this.activeTab) return;
     if (tab === 'search') this.searchPanel?.focus();
     else this.tabButtons.get(tab)?.focus({ preventScroll: true });
   }
@@ -194,14 +208,14 @@ export class ReaderSidebar {
 
   private dismissOverlay(): void {
     if (
-      this.root.hasClass('is-mobile') ||
+      !this.root.hasClass('is-mobile') &&
       this.root.win.getComputedStyle(this.root).position === 'absolute'
     )
       this.close();
   }
 
   close(): void {
-    if (!this.isOpen) return;
+    if (!this.isOpen || this.callbacks.beforeHideAnnotations?.() === false) return;
     this.isOpen = false;
     this.root.hidden = true;
     this.root.setAttribute('aria-hidden', 'true');
@@ -275,6 +289,7 @@ export class ReaderSidebar {
   }
 
   private selectTab(tab: ReaderSidebarTab, focusPanel: boolean): void {
+    if (tab !== 'annotations' && this.callbacks.beforeHideAnnotations?.() === false) return;
     this.activateTab(tab);
 
     if (focusPanel && tab === 'search') this.searchPanel?.focus();

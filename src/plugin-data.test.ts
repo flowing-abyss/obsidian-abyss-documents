@@ -54,8 +54,8 @@ describe('reader preferences', () => {
   });
 
   it('keeps an empty toolbar choice and validates saved tool lists on load', async () => {
-    const saved = setup({ schemaVersion: 3, tools: ['underline', 'arrow'] });
-    expect((await saved.store.load()).tools).toEqual(['underline', 'arrow']);
+    const saved = setup({ schemaVersion: 3, tools: ['arrow', 'underline'] });
+    expect((await saved.store.load()).tools).toEqual(['arrow', 'underline']);
     expect(saved.saveData).not.toHaveBeenCalled();
     const empty = setup({ schemaVersion: 3, tools: [] });
     expect((await empty.store.load()).tools).toEqual([]);
@@ -67,6 +67,21 @@ describe('reader preferences', () => {
         'area',
       ]);
     }
+  });
+
+  it('retains the order of unchecked tools and ignores invalid orders without losing pins', async () => {
+    const pins = { schemaVersion: 3, tools: ['ink', 'highlight'] };
+    const toolOrder = ['ink', 'freetext', 'highlight'];
+    const { store, saveData } = setup({ ...pins, toolOrder });
+    await store.load();
+    await store.update((data) => ({ ...data, profile: 'dark' }));
+    expect(await setup(saveData.mock.calls[0]?.[0]).store.load()).toMatchObject({
+      tools: pins.tools,
+      toolOrder,
+    });
+    const invalid = await setup({ ...pins, toolOrder: ['ink', 'ink'] }).store.load();
+    expect(invalid.tools).toEqual(pins.tools);
+    expect(invalid.toolOrder).toBeUndefined();
   });
 
   it('imports matching document choices once and saves readable reader preferences', async () => {

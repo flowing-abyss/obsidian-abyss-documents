@@ -169,6 +169,53 @@ describe('PDF reader foundation on Android', () => {
     await expect($('[data-pinch-capable="true"]')).toExist();
   });
 
+  it('hides and restores the controls with a double tap without remounting the PDF', async () => {
+    await openPdf('Documents/text-12-pages.pdf');
+    await waitForFirstPage();
+    const viewport = '[data-document-viewport]';
+    const original = await $(viewport).elementId;
+    for (const reading of [true, false]) {
+      await browser.execute('mobile: doubleClickGesture', await nativeCenter(viewport));
+      await browser.waitUntil(
+        async () =>
+          browser.execute((expected) => {
+            const reader = document.querySelector('[data-abyss-document]');
+            const toolbar = reader?.querySelector<HTMLElement>('[data-region="toolbar"]');
+            return (
+              reader?.matches(':popover-open') === expected &&
+              (toolbar?.offsetHeight === 0) === expected
+            );
+          }, reading),
+        { timeout: 5000, timeoutMsg: 'Double tap did not toggle reading mode.' },
+      );
+      expect(await $(viewport).elementId).toBe(original);
+    }
+  });
+
+  it('keeps the active marker when showing controls over a fullscreen page', async () => {
+    await openPdf('Documents/text-12-pages.pdf');
+    await waitForFirstPage();
+    const marker = $('[data-annotation-tool="highlight"]');
+    await marker.click();
+    await expect(marker).toHaveAttribute('aria-pressed', 'true');
+    const viewport = '[data-document-viewport]';
+    await browser.execute('mobile: doubleClickGesture', await nativeCenter(viewport));
+    await expect($('[data-abyss-document]:popover-open')).toExist();
+    const bounds = () =>
+      browser.execute(() => {
+        const rect = document.querySelector('[data-document-viewport]')?.getBoundingClientRect();
+        return rect === undefined ? [] : [rect.x, rect.y, rect.width, rect.height];
+      });
+    const before = await bounds();
+    await browser.execute('mobile: clickGesture', await nativeCenter(viewport));
+    await expect(marker).toBeDisplayed();
+    await expect(marker).toHaveAttribute('aria-pressed', 'true');
+    expect(await bounds()).toEqual(before);
+    await browser.execute('mobile: doubleClickGesture', await nativeCenter(viewport));
+    await expect($('[data-abyss-document]:popover-open')).not.toExist();
+    await expect(marker).toHaveAttribute('aria-pressed', 'true');
+  });
+
   it('opens a raster-heavy PDF without a Node runtime dependency', async () => {
     await openPdf('Documents/raster-heavy-24-pages.pdf');
 
@@ -179,6 +226,85 @@ describe('PDF reader foundation on Android', () => {
       ),
     );
     expect(pluginUsesNodeGlobals).toBe(false);
+  });
+
+  it('switches from finger ink to pen ink and finger scrolling in reading mode', async () => {
+    const path = 'Documents/e2e-pen.pdf';
+    await resetWorkingPdf('Documents/text-12-pages.pdf', path);
+    await openPdf(path);
+    await waitForFirstPage();
+    await $('[data-control="overflow"]').click();
+    await $('//*[contains(@class, "menu-item-title") and normalize-space(.)="Ink"]').click();
+    const ink = $('[data-annotation-tool="ink"]');
+    await expect(ink).toHaveAttribute('aria-pressed', 'true');
+    await expect($('.menu')).not.toBeDisplayed();
+    const viewport = '[data-document-viewport]';
+    const center = await nativeCenter(viewport);
+    const swipe = async (source: 'stylus' | 'touchscreen', dx: number) => {
+      const { x, y } = center;
+      await browser.execute('mobile: shell', {
+        command: 'input',
+        args: [source, 'swipe', x - dx, y + 100, x + dx, y - 150, 360].map(String),
+      });
+    };
+    const draw = async (source: 'stylus' | 'touchscreen', dx: number) => {
+      await browser.waitUntil(
+        async () =>
+          browser.execute((delta) => {
+            const viewport = document
+              .querySelector('[data-document-viewport]')
+              ?.getBoundingClientRect();
+            if (viewport === undefined) return false;
+            const x = viewport.x + viewport.width / 2 - delta / devicePixelRatio;
+            const y = viewport.y + viewport.height / 2 + 100 / devicePixelRatio;
+            return (
+              document.elementFromPoint(x, y)?.matches('.annotationEditorLayer.inkEditing') === true
+            );
+          }, dx),
+        { timeoutMsg: `Ink layer not ready for ${source}` },
+      );
+      const baseline = await captureAnnotationSaveBaseline();
+      await swipe(source, dx);
+      await waitForAnnotationSave(baseline);
+    };
+    const tapPen = async (double = false) => {
+      const { x, y } = await nativeCenter(viewport);
+      const tap = () =>
+        browser.execute('mobile: shell', {
+          command: 'cmd',
+          args: ['input', 'stylus', 'tap', String(x), String(y)],
+        });
+      await tap();
+      if (double) await tap();
+    };
+    const top = () =>
+      browser.execute((selector) => document.querySelector(selector)?.scrollTop, viewport);
+    await draw('touchscreen', 130);
+    const revision = (await readAnnotationSaveLifecycleSnapshot()).pendingRevision;
+    await tapPen(true);
+    await expect($('[data-abyss-document]:popover-open')).toExist();
+    const before = await top();
+    await swipe('touchscreen', 0);
+    await browser.waitUntil(async () => (await top()) !== before);
+    expect((await readAnnotationSaveLifecycleSnapshot()).pendingRevision).toBe(revision);
+    await tapPen();
+    await expect(ink).toBeDisplayed();
+    await tapPen(true);
+    await expect($('[data-abyss-document]:popover-open')).not.toExist();
+    await expect(ink).toHaveAttribute('aria-pressed', 'true');
+    expect((await readAnnotationSaveLifecycleSnapshot()).pendingRevision).toBe(revision);
+    await draw('stylus', -130);
+    await $('[data-annotation-tool="select"]').click();
+    await expect($('[data-annotation-tool="select"]')).toHaveAttribute('aria-pressed', 'true');
+    const selected = await top();
+    await swipe('touchscreen', 0);
+    await browser.waitUntil(async () => (await top()) !== selected);
+    await tapPen(true);
+    await expect($('[data-abyss-document]:popover-open')).toExist();
+    await tapPen();
+    await expect($('[data-annotation-tool="select"]')).toBeDisplayed();
+    await tapPen(true);
+    await expect($('[data-abyss-document]:popover-open')).not.toExist();
   });
 
   it('exposes only supported annotation tools and round-trips a native Highlight', async () => {
@@ -214,14 +340,6 @@ describe('PDF reader foundation on Android', () => {
       const mainBounds = highlight.getBoundingClientRect();
       const overflowButtonBounds = overflowButton.getBoundingClientRect();
       const navigationBounds = navigation.getBoundingClientRect();
-      const toolbarBounds = toolbar.getBoundingClientRect();
-      const toolbarStyle = getComputedStyle(toolbar);
-      const toolbarContentMidpoint =
-        (toolbarBounds.left +
-          Number.parseFloat(toolbarStyle.paddingLeft) +
-          toolbarBounds.right -
-          Number.parseFloat(toolbarStyle.paddingRight)) /
-        2;
       return {
         directPageNavigation: ['previous-page', 'page-field', 'next-page'].every(
           (control) =>
@@ -232,9 +350,14 @@ describe('PDF reader foundation on Android', () => {
         overflowButtonWidth: overflowButtonBounds.width,
         mainHeight: mainBounds.height,
         mainWidth: mainBounds.width,
-        navigationCenterDelta: Math.abs(
-          navigationBounds.left + navigationBounds.width / 2 - toolbarContentMidpoint,
-        ),
+        navigationGap: navigationBounds.left - (zones[0]?.getBoundingClientRect().right ?? 0),
+        toolsOnRight: Array.from(toolbar.querySelectorAll<HTMLElement>('[data-annotation-tool]'))
+          .filter((tool) => tool.offsetParent !== null)
+          .every(
+            (tool) =>
+              tool.getBoundingClientRect().left >=
+              (zones[2]?.getBoundingClientRect().left ?? Infinity),
+          ),
         noOverlap:
           mainBounds.right <= overflowButtonBounds.left + 1 &&
           Math.abs(mainBounds.top - overflowButtonBounds.top) < 1,
@@ -252,7 +375,9 @@ describe('PDF reader foundation on Android', () => {
       visibleTools: ['select', 'highlight'],
       zones: ['left', 'center', 'right'],
     });
-    expect(compactToolbar.navigationCenterDelta).toBeLessThanOrEqual(22);
+    expect(compactToolbar.navigationGap).toBeGreaterThanOrEqual(0);
+    expect(compactToolbar.navigationGap).toBeLessThanOrEqual(4);
+    expect(compactToolbar.toolsOnRight).toBe(true);
     expect(compactToolbar.mainHeight).toBeGreaterThanOrEqual(44);
     expect(compactToolbar.mainWidth).toBeGreaterThanOrEqual(44);
     expect(compactToolbar.overflowButtonHeight).toBeGreaterThanOrEqual(44);
@@ -464,8 +589,30 @@ describe('PDF reader foundation on Android', () => {
   });
 
   it('scrolls to the last of 700 search results in a bounded window', async () => {
-    await openPdf('Documents/text-700-pages.pdf');
+    const type = await browser.executeObsidian(async ({ app }) => {
+      await app.workspace.openLinkText('Documents/text-700-pages.pdf', '', false);
+      return app.workspace.getMostRecentLeaf()?.getViewState().type;
+    });
+    expect(type).toBe('abyss-document-view');
     await waitForFirstPage();
+    const lastPageLoaded = await browser.executeObsidian(async ({ app }) => {
+      const view = app.workspace.getMostRecentLeaf()?.view;
+      const { viewer } = (
+        view as unknown as {
+          controller: {
+            viewport: {
+              viewer: {
+                pagesPromise: Promise<void>;
+                getPageView(index: number): { pdfPage: unknown };
+              };
+            };
+          };
+        }
+      ).controller.viewport;
+      await viewer.pagesPromise;
+      return viewer.getPageView(699).pdfPage != null;
+    });
+    expect(lastPageLoaded).toBe(false);
     await checkVirtualSearch(async (selector) => {
       await browser.execute('mobile: clickGesture', await nativeCenter(selector));
     });
@@ -474,6 +621,14 @@ describe('PDF reader foundation on Android', () => {
   it('keeps the ten-thousand-annotation mobile panel bounded', async () => {
     await openPdf('Documents/annotations-10000.pdf');
     await waitForFirstPage();
+    await expect($$('[data-page-number="1"] .abyss-pdf-comment-indicator')).toBeElementsArrayOfSize(
+      100,
+    );
+    expect(
+      await browser.execute(
+        () => document.querySelectorAll('.abyss-pdf-comment-indicator > *').length,
+      ),
+    ).toBe(0);
     await $('[data-control="sidebar"]').click();
     await $('[data-tab="annotations"]').click();
     await browser.waitUntil(
@@ -527,6 +682,42 @@ describe('PDF reader foundation on Android', () => {
         timeoutMsg: 'Last annotation did not stay visible after measuring the final rows.',
       },
     );
+    const last = '[aria-posinset="10000"] .abyss-annotation-card';
+    const original = await $(last).elementId;
+    await browser.execute('mobile: longClickGesture', {
+      ...(await nativeCenter(last)),
+      duration: 650,
+    });
+    await chooseCardAction('comment');
+    const comment = '[aria-posinset="10000"] textarea[aria-label="Comment"]';
+    await $(comment).waitForDisplayed();
+    await browser.waitUntil(
+      async () =>
+        browser.execute((selector) => {
+          const field = document.querySelector(selector);
+          const list = field?.closest('[data-annotation-scroll-host]')?.getBoundingClientRect();
+          if (field === null || list === undefined || document.activeElement !== field)
+            return false;
+          const bounds = field.getBoundingClientRect();
+          const keyboard = parseFloat(
+            getComputedStyle(field).getPropertyValue('--keyboard-height'),
+          );
+          return (
+            keyboard > 0 &&
+            bounds.bottom <= window.innerHeight - keyboard + 1 &&
+            document.elementFromPoint(
+              bounds.left + bounds.width / 2,
+              bounds.top + bounds.height / 2,
+            ) === field &&
+            bounds.top >= list.top - 1 &&
+            bounds.bottom <= list.bottom + 1 &&
+            !document.body.hasClass('keyboard-animating') &&
+            window.scrollY === 0
+          );
+        }, comment),
+      { timeoutMsg: 'Comment on last annotation is obscured' },
+    );
+    expect(await $(last).elementId).toBe(original);
     const maximumCards = (await runtimeMetrics()).counters.maxAnnotationCards;
     expect(maximumCards).toBeGreaterThan(0);
     expect(maximumCards).toBeLessThanOrEqual(32);
@@ -556,6 +747,9 @@ describe('PDF reader foundation on Android', () => {
     await chooseCardAction('comment');
     const selector = 'textarea[aria-label="Comment"]';
     await $(selector).waitForDisplayed();
+    const row = '.abyss-annotation-card-row[data-editing]';
+    const original = await $(row).elementId;
+    await expect($('.abyss-annotation-footer')).not.toBeDisplayed();
     const readTargets = () =>
       browser.execute(() => {
         const buttons = Array.from(
@@ -634,6 +828,8 @@ describe('PDF reader foundation on Android', () => {
       },
     );
     await checkTargets();
+    expect(await $(row).elementId).toBe(original);
+    expect(await browser.execute(() => window.scrollY)).toBe(0);
     await browser.keys(Key.Escape);
     await expect($('[data-annotation-editor-popover]')).not.toBeDisplayed();
   });
@@ -693,6 +889,10 @@ describe('PDF reader foundation on Android', () => {
         await nativeCenter('[data-mobile-context-target] [data-annotation-header]'),
       );
       await expect(popover).not.toBeDisplayed();
+      await expect($('[data-region="sidebar"]')).toBeDisplayed();
+      const { x } = await nativeCenter('[data-control="overflow"]');
+      const { y } = await nativeCenter('[data-document-viewport]');
+      await browser.execute('mobile: clickGesture', { x, y });
       await expect($('[data-region="sidebar"]')).not.toBeDisplayed();
       await $('[data-control="sidebar"]').click();
       await $('[data-tab="annotations"]').click();
