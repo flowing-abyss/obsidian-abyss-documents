@@ -1766,8 +1766,14 @@
   pointer-events: painted;
 }
 
-.abyss-documents [data-abyss-markup='highlight'] {
+.abyss-documents .abyss-pdf-highlight {
   mix-blend-mode: multiply;
+}
+
+@media screen and (forced-colors: active) {
+  .abyss-documents .abyss-pdf-highlight {
+    mix-blend-mode: difference;
+  }
 }
 
 .abyss-documents [data-drawing-markup] .page {

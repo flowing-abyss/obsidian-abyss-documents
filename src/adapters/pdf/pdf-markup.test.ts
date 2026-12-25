@@ -146,9 +146,10 @@ describe('PDF markup tools', () => {
     s.layer.select(id);
     expect(s.div.querySelectorAll('.abyss-annotation-frame')).toHaveLength(1);
     expect(s.layer.update(id, { textStyle: 'highlight' })).toBe(true);
-    expect(s.div.querySelector('[data-abyss-markup=highlight]')?.getAttribute('fill-opacity')).toBe(
-      '0.4',
+    const highlight = s.div.querySelector(
+      'svg.abyss-pdf-highlight > [data-abyss-markup=highlight]',
     );
+    expect(highlight?.getAttribute('fill-opacity')).toBe('0.4');
     expect(s.storage.setValue.mock.lastCall?.[1]).toMatchObject({
       abyssKind: 'highlight',
       annotationType: 9,
@@ -159,6 +160,7 @@ describe('PDF markup tools', () => {
     });
     s.commands[0]?.undo();
     expect(s.div.querySelector('[data-abyss-markup=underline]')).not.toBeNull();
+    expect(s.div.querySelector('.abyss-pdf-highlight')).toBeNull();
     s.commands[0]?.cmd();
     expect(s.div.querySelectorAll('.abyss-annotation-frame')).toHaveLength(1);
     s.layer.select(null);

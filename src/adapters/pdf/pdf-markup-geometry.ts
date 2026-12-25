@@ -286,12 +286,15 @@ export function paintMark(view: MarkupView, mark: Mark, preview = false): SVGSVG
   path.setAttribute('d', outline(mark));
   const transform = `matrix(${viewport.transform.join(' ')})`;
   path.setAttribute('transform', transform);
-  path.setAttribute('stroke', `rgb(${mark.color.join(',')})`);
+  path.setAttribute(
+    'stroke',
+    mark.abyssKind === 'highlight' ? 'none' : `rgb(${mark.color.join(',')})`,
+  );
   path.setAttribute('stroke-width', '1.4');
   path.setAttribute('stroke-linejoin', 'round');
   path.setAttribute('fill', 'none');
   if (mark.abyssKind === 'highlight') {
-    path.setAttribute('stroke', 'none');
+    svg.classList.add('abyss-pdf-highlight');
     path.setAttribute('fill', `rgb(${mark.color.join(',')})`);
     path.setAttribute('fill-opacity', '0.4');
   }
