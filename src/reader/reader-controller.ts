@@ -3767,8 +3767,14 @@ export class ReaderController {
     const panel = shell.sidebar?.annotationsPanel;
     if (panel === undefined) return;
     const nativeId = this.selectedAnnotationNativeId;
-    if (nativeId === null) panel.clearSelection();
-    else panel.selectAnnotation(nativeId, false);
+    if (nativeId === null) {
+      panel.clearSelection();
+    } else if (!panel.selectAnnotation(nativeId, false)) {
+      // Autosave can assign a PDF object ID while the page still uses the editor ID.
+      const row = projectionRowForIdentity(this.annotationProjection.snapshot(), nativeId);
+      if (row !== undefined && row.nativeId !== nativeId)
+        panel.selectAnnotation(row.nativeId, false);
+    }
   }
 
   private queueAnnotationProjectionEvent(

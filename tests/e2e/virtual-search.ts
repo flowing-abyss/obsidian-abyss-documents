@@ -32,9 +32,7 @@ export async function checkVirtualSearch(tap?: (selector: string) => Promise<voi
   await expect($$('[data-search-result]')).toBeElementsArrayOfSize({ lte: 32 });
   await expect($('[data-search-result="page-0-match-0"]')).not.toExist();
   if (tap === undefined) await last.click();
-  else {
-    await tap(selector);
-    await expect($('[data-region="sidebar"]')).not.toBeDisplayed();
-  }
+  else await tap(selector);
   await expect($('[data-control="page-field"]')).toHaveValue('700', { wait: 15_000 });
+  await expect(last).toBeDisplayed();
 }

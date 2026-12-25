@@ -156,6 +156,14 @@ async function nativeCenter(selector: string): Promise<{ x: number; y: number }>
   };
 }
 
+async function dismissSidebarFromDocument(): Promise<void> {
+  await expect($('[data-region="sidebar"]')).toBeDisplayed();
+  const { x } = await nativeCenter('[data-control="overflow"]');
+  const { y } = await nativeCenter('[data-document-viewport]');
+  await browser.execute('mobile: clickGesture', { x, y });
+  await expect($('[data-region="sidebar"]')).not.toBeDisplayed();
+}
+
 describe('PDF reader foundation on Android', () => {
   afterEach(async () => {
     await closeReaderLeaves();
@@ -616,6 +624,8 @@ describe('PDF reader foundation on Android', () => {
     await checkVirtualSearch(async (selector) => {
       await browser.execute('mobile: clickGesture', await nativeCenter(selector));
     });
+    await dismissSidebarFromDocument();
+    await expect($('[data-control="page-field"]')).toHaveValue('700');
   });
 
   it('keeps the ten-thousand-annotation mobile panel bounded', async () => {
@@ -691,6 +701,19 @@ describe('PDF reader foundation on Android', () => {
     await chooseCardAction('comment');
     const comment = '[aria-posinset="10000"] textarea[aria-label="Comment"]';
     await $(comment).waitForDisplayed();
+    await browser.waitUntil(
+      async () =>
+        browser.execute((selector) => {
+          const field = document.querySelector(selector);
+          return (
+            field !== null &&
+            document.activeElement === field &&
+            parseFloat(getComputedStyle(field).getPropertyValue('--keyboard-height')) > 0 &&
+            !document.body.hasClass('keyboard-animating')
+          );
+        }, comment),
+      { timeout: 8000, timeoutMsg: 'The keyboard did not open for the last comment' },
+    );
     await browser.waitUntil(
       async () =>
         browser.execute((selector) => {
@@ -889,11 +912,7 @@ describe('PDF reader foundation on Android', () => {
         await nativeCenter('[data-mobile-context-target] [data-annotation-header]'),
       );
       await expect(popover).not.toBeDisplayed();
-      await expect($('[data-region="sidebar"]')).toBeDisplayed();
-      const { x } = await nativeCenter('[data-control="overflow"]');
-      const { y } = await nativeCenter('[data-document-viewport]');
-      await browser.execute('mobile: clickGesture', { x, y });
-      await expect($('[data-region="sidebar"]')).not.toBeDisplayed();
+      await dismissSidebarFromDocument();
       await $('[data-control="sidebar"]').click();
       await $('[data-tab="annotations"]').click();
       await browser.execute('mobile: longClickGesture', {

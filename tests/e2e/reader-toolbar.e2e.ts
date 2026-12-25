@@ -1431,7 +1431,7 @@ describe('reader compact toolbar', () => {
 
   it('adapts a 680px reader leaf inside a wide viewport without losing Fit or zoom', async () => {
     const responsive = await browser.execute(() => {
-      const reader = document.querySelector<HTMLElement>('.abyss-documents');
+      const reader = document.querySelector<HTMLElement>('[data-abyss-document]');
       if (reader === null) throw new Error('Reader root is missing.');
       // Emulate a narrow split leaf without changing the wide app viewport.
       Reflect.set(reader.style, 'alignSelf', 'flex-start');
@@ -1621,7 +1621,7 @@ describe('reader compact toolbar', () => {
       }
       for (const width of [1440, 1024, 768, 601, 600, 480, 390, 320]) {
         const geometry = await browser.execute((readerWidth) => {
-          const reader = document.querySelector<HTMLElement>('.abyss-documents');
+          const reader = document.querySelector<HTMLElement>('[data-abyss-document]');
           if (reader === null) throw new Error('Reader is missing.');
           const toolbar = reader.querySelector<HTMLElement>('.abyss-reader-toolbar');
           if (toolbar === null) throw new Error('Reader toolbar is missing.');

@@ -3044,16 +3044,21 @@ describe('reader selection-first annotations', () => {
 
   it('visibly selects a just-created highlight on the page and in the annotation list', async () => {
     await selectFixtureText();
-    await $(selectionEditorSelector).waitForDisplayed({ timeout: 5_000 });
+    const editor = $(selectionEditorSelector);
+    await editor.waitForDisplayed({ timeout: 5_000 });
 
-    await $(`${selectionEditorSelector} [data-editor-color="#ffd400"]`).click();
+    await editor.$('[data-editor-color="#ffd400"]').click();
     await $('.highlightEditor').waitForDisplayed({ timeout: 10_000 });
+    // The PDF layer can paint before the pending selection becomes an annotation.
+    await expect(editor.$('[data-action="delete-annotation"]')).toBeDisplayed();
     await expect($('[data-abyss-selection-preview]')).not.toExist();
     await browser.keys(Key.Escape);
+    await expect(editor).not.toBeDisplayed();
 
     const hit = await clickHighlightThroughTextLayer(0);
     expect(hit.hitTextLayer).toBe(true);
     expect(hit.forcedStackContainsActivationTarget).toBe(false);
+    await expect($(nativeEditorSelector)).toBeDisplayed();
     const created = $('[data-abyss-annotation-selected]');
     await expect(created).toHaveAttribute('data-abyss-annotation-selected', 'true');
     expect(await computedOutline('[data-abyss-annotation-selected]')).toEqual({

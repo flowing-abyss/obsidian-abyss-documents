@@ -2838,6 +2838,13 @@ describe('ReaderController', () => {
       identity: { id: 'stable-native-id', kind: 'stable' },
     });
     await expect(resolver('missing-id', new AbortController().signal)).resolves.toBeNull();
+    // The mounted editor can still report its runtime ID after the save was verified.
+    createdViewport.emit({ type: 'annotation-select', nativeId: null });
+    expect(panel.root.querySelector('[aria-current="true"]')).toBeNull();
+    createdViewport.emit({ type: 'annotation-select', nativeId: 'pdfjs_internal_editor_0' });
+    expect(
+      panel.root.querySelector('[data-annotation-id="stable-native-id"][aria-current="true"]'),
+    ).not.toBeNull();
     host.remove();
   });
 

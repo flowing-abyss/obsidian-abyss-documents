@@ -150,8 +150,8 @@ async function clickOutsideMenu(): Promise<void> {
     await browser.performActions([
       {
         type: 'pointer',
-        id: 'coarse-menu-outside-click',
-        parameters: { pointerType: 'mouse' },
+        id: 'coarse-menu-outside-tap',
+        parameters: { pointerType: 'touch' },
         actions: [
           { type: 'pointerMove', duration: 0, origin: 'viewport', ...point },
           { type: 'pointerDown', button: 0 },
