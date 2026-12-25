@@ -126,6 +126,26 @@ describe('incremental PDF markup', () => {
       .map((ref) => saved.context.lookup(ref));
   });
 
+  it('honors Invisible only for unknown subtypes in the minified worker', async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([200, 200]);
+    for (const [subtype, flags] of [
+      ['UnknownMark', 1],
+      ['OtherMark', 0],
+      ['Square', 1],
+    ]) {
+      const mark = pdf.context.obj({
+        Type: 'Annot',
+        Subtype: subtype,
+        Rect: [10, 20, 100, 80],
+        F: flags,
+      });
+      page.node.addAnnot(pdf.context.register(mark));
+    }
+    const { annotations } = saveAndReopen(await pdf.save(), []);
+    expect(annotations.map((mark) => mark.subtype)).toEqual(['OtherMark', 'Square']);
+  });
+
   it('keeps protected Ink on the page when erasing editable strokes', async () => {
     const pdf = await PDFDocument.create();
     const page = pdf.addPage([200, 200]);

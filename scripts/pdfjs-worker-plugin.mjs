@@ -96,16 +96,19 @@ export function adaptPdfjsWorkerSource(source) {
   // https://github.com/mozilla/pdf.js/blob/v6.5.438/src/core/evaluator.js
   const form = 'stateManager: xObjStateManager,\n                includeMarkedContent,';
   if (source.split(form).length !== 2) throw new Error('PDF.js Form text binding changed.');
+  // Only the fallback Annotation honors Invisible. Compare class identity so
+  // the minifier can rename classes and functions throughout the worker.
+  const subtypeCheck = 'this.constructor.name !== "Annotation"';
+  if (source.split(subtypeCheck).length !== 2) throw new Error('PDF.js Invisible binding changed.');
   return adaptReadingPositionWriter(adaptHighlightDisplay(bindMarkup(source)))
     .replace(marker, '$& freetext.delete("AP");')
+    .replace(subtypeCheck, 'this.constructor !== Annotation')
     .replace(form, 'stateManager: xObjStateManager, intersector, includeMarkedContent,');
 }
 
 export function compactPdfjsWorker(source, transformSync) {
   return transformSync(adaptPdfjsWorkerSource(source), {
     minify: true,
-    // PDF.js checks this.constructor.name when applying the Invisible flag.
-    keepNames: true,
     legalComments: 'inline',
   }).code;
 }

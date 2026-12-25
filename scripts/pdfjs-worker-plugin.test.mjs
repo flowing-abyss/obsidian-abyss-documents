@@ -39,6 +39,11 @@ function freeTextWriter() {
   };
 }
 
+it('rejects a changed worker binding for the Invisible flag', () => {
+  const changed = worker.replace('this.constructor.name !== "Annotation"', 'true');
+  expect(() => adaptPdfjsWorkerSource(changed)).toThrow(/Invisible/u);
+});
+
 describe('PDF.js FreeText persistence', () => {
   it('discards the previous appearance if the font cannot encode the edited label', () => {
     const write = freeTextWriter();
