@@ -222,6 +222,11 @@ export class AnnotationEditorPopover {
   }
 
   #registerElementListeners(): void {
+    // A PDF editor in another pane can intercept clipboard events on the document.
+    for (const type of ['copy', 'cut'] as const)
+      this.listen(this.translation.element, type, (event) => {
+        event.stopPropagation();
+      });
     this.listen(this.element, 'pointerdown', (event) => {
       if (
         this.active?.target.kind === 'selection' &&

@@ -140,11 +140,19 @@ describe('AnnotationEditorPopover', () => {
       expect(popover.translation.element.querySelector('b')).toBeNull();
       const lines = Array.from(popover.translation.element.children);
       expect(lines).toHaveLength(2);
+      const intercept = vi.fn((event: Event) => {
+        event.preventDefault();
+      });
+      popover.element.addEventListener('copy', intercept);
+      popover.element.addEventListener('cut', intercept);
       for (const line of lines) {
-        const pointer = new Event('pointerdown', { bubbles: true, cancelable: true });
-        line.dispatchEvent(pointer);
-        expect(pointer.defaultPrevented).toBe(false);
+        for (const type of ['pointerdown', 'copy', 'cut']) {
+          const event = new Event(type, { bubbles: true, cancelable: true });
+          line.dispatchEvent(event);
+          expect(event.defaultPrevented).toBe(false);
+        }
       }
+      expect(intercept).not.toHaveBeenCalled();
       expect(popover.isOpen).toBe(true);
       expect(translate).toHaveBeenCalledTimes(2);
       expect(popover.element.querySelector('textarea')).toBe(control);
