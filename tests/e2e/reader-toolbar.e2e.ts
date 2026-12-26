@@ -351,6 +351,7 @@ describe('reader compact toolbar', () => {
     const metrics = [];
     for (const label of [
       'Customize tools…',
+      'Translation…',
       'Annotation colors…',
       'Annotation format…',
       'Custom…',
@@ -1037,6 +1038,7 @@ describe('reader compact toolbar', () => {
       'Dark',
       'Custom…',
       'Invert images',
+      'Translation…',
       'Annotation colors…',
       'Annotation format…',
       'Export annotations…',

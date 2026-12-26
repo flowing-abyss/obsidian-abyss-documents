@@ -482,6 +482,7 @@ describe('PDF reader foundation on Android', () => {
     ]);
     expect(essentialMoreItems.images.map((item) => item.label)).toEqual(['Invert images']);
     expect(essentialMoreItems.actions.map((item) => item.label)).toEqual([
+      'Translation…',
       'Annotation colors…',
       'Annotation format…',
       'Export annotations…',
