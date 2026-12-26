@@ -17,6 +17,7 @@ import {
 } from './link-suggestions.js';
 import { focusableTarget, ownerWindow } from './owner-dom.js';
 import { RovingButtons } from './roving-buttons.js';
+import { SelectionTranslation } from './selection-translation.js';
 import {
   composingText,
   isolateTextEditing,
@@ -27,6 +28,7 @@ import {
 export type AnnotationEditorTarget =
   | {
       readonly kind: 'selection';
+      readonly translationOnly?: boolean;
       readonly selection: TextSelection;
       readonly styles?: readonly ConvertibleAnnotationType[] | undefined;
     }
@@ -51,6 +53,7 @@ export interface AnnotationEditorCloseContext {
 }
 
 export interface AnnotationEditorPopoverRequest {
+  readonly stickySelection?: TextSelection | undefined;
   readonly focusComment?: boolean | undefined;
   readonly onCopyImage?: ((annotation: DocumentAnnotation) => void) | undefined;
   readonly target: AnnotationEditorTarget;
@@ -136,6 +139,9 @@ interface AnnotationCreationJob {
 
 type SelectionCreationState = 'draft' | 'pending' | 'materialized';
 
+function initiatingSelection(request: AnnotationEditorPopoverRequest): TextSelection | undefined {
+  return request.target.kind === 'selection' ? request.target.selection : request.stickySelection;
+}
 interface AnnotationPopoverPlacement {
   readonly anchor: DOMRect;
   readonly target: AnnotationEditorTarget;
@@ -144,39 +150,40 @@ interface AnnotationPopoverPlacement {
 export class AnnotationEditorPopover {
   readonly element: HTMLDivElement;
 
-  private targets: AnnotationTargets | undefined;
-  private readonly styles: HTMLDivElement;
-  private styleFocus: RovingButtons<ConvertibleAnnotationType> | undefined;
-  private readonly paletteElement: HTMLDivElement;
-  private readonly metadataElement: HTMLDivElement;
-  private readonly commentInput: HTMLTextAreaElement;
-  private readonly suggestionsElement: HTMLDivElement;
-  private readonly readOnlyElement: HTMLDivElement;
-  private readonly statusElement: HTMLDivElement;
-  private readonly actionsElement: HTMLDivElement;
-  private readonly cleanups: Array<() => void> = [];
+  readonly translation: SelectionTranslation;
+  #targets: AnnotationTargets | undefined;
+  readonly #styles: HTMLDivElement;
+  #styleFocus: RovingButtons<ConvertibleAnnotationType> | undefined;
+  readonly #paletteElement: HTMLDivElement;
+  readonly #metadataElement: HTMLDivElement;
+  readonly #commentInput: HTMLTextAreaElement;
+  readonly #suggestionsElement: HTMLDivElement;
+  readonly #readOnlyElement: HTMLDivElement;
+  readonly #statusElement: HTMLDivElement;
+  readonly #actionsElement: HTMLDivElement;
+  readonly #cleanups: Array<() => void> = [];
   private active: AnnotationEditorPopoverRequest | null = null;
-  private activeColor = DEFAULT_COLOR;
-  private commentSource = '';
-  private committedComment = '';
-  private commentDirty = false;
-  private metadataTimer: number | null = null;
-  private focusAwayTimer: number | null = null;
+  #activeColor = DEFAULT_COLOR;
+  #commentSource = '';
+  #committedComment = '';
+  #commentDirty = false;
+  #metadataTimer: number | null = null;
+  #focusAwayTimer: number | null = null;
   private openGeneration = 0;
-  private activeFocusReturnTarget: HTMLElement | null = null;
-  private placement: AnnotationPopoverPlacement | null = null;
-  private readonly pendingCreationUpdates = new Set<AnnotationCreationJob>();
-  private previousFocus: HTMLElement | null = null;
-  private selectionCreation: AnnotationCreationJob | null = null;
+  #activeFocusReturnTarget: HTMLElement | null = null;
+  #placement: AnnotationPopoverPlacement | null = null;
+  readonly #pendingCreationUpdates = new Set<AnnotationCreationJob>();
+  #previousFocus: HTMLElement | null = null;
+  #selectionCreation: AnnotationCreationJob | null = null;
   private selectionCreationState: SelectionCreationState = 'draft';
-  private suggestionIndex = -1;
-  private suggestionItems: readonly AnnotationSuggestion[] = [];
-  private suggestionOrigin: { readonly open: number; readonly query: string } | null = null;
-  private colorFocus: RovingButtons<string> | undefined;
-  private destroyed = false;
-  private anchorFrame: number | null = null;
-  private readonly anchorResizeObserver: ResizeObserver | null;
-  private dockScroller: HTMLElement | null = null;
+  #suggestionIndex = -1;
+  #suggestionItems: readonly AnnotationSuggestion[] = [];
+  #suggestionOrigin: { readonly open: number; readonly query: string } | null = null;
+  #colorFocus: RovingButtons<string> | undefined;
+  #destroyed = false;
+  #anchorFrame: number | null = null;
+  readonly #anchorResizeObserver: ResizeObserver | null;
+  #dockScroller: HTMLElement | null = null;
 
   constructor(
     private readonly host: HTMLElement,
@@ -185,34 +192,40 @@ export class AnnotationEditorPopover {
   ) {
     const elements = createEditorElements(host);
     this.element = elements.element;
-    this.styles = elements.styles;
-    this.paletteElement = elements.palette;
-    this.metadataElement = elements.metadata;
-    this.commentInput = elements.comment;
-    this.suggestionsElement = elements.suggestions;
-    this.readOnlyElement = elements.readOnly;
-    this.statusElement = elements.status;
-    this.actionsElement = elements.actions;
+    this.translation = new SelectionTranslation(this.element, (skipped) => {
+      if (!this.translation.pending || skipped === true) this.closeTranslationOnly();
+      if (skipped === true) return;
+      if (this.active !== null) this.element.hidden = false;
+      this.#placeActive();
+    });
+    this.#styles = elements.styles;
+    this.#paletteElement = elements.palette;
+    this.#metadataElement = elements.metadata;
+    this.#commentInput = elements.comment;
+    this.#suggestionsElement = elements.suggestions;
+    this.#readOnlyElement = elements.readOnly;
+    this.#statusElement = elements.status;
+    this.#actionsElement = elements.actions;
     const Resize = (ownerWindow(host) as Window & { ResizeObserver?: typeof ResizeObserver })
       .ResizeObserver;
-    this.anchorResizeObserver =
+    this.#anchorResizeObserver =
       typeof Resize === 'function'
         ? new Resize(() => {
             if (this.element.hasAttribute('data-docked')) this.revealDockedComment();
-            else this.scheduleLivePlacement();
+            else this.#scheduleLivePlacement();
           })
         : null;
     host.append(this.element);
-    this.registerElementListeners();
-    this.registerDocumentListeners();
-    this.registerViewportListeners();
+    this.#registerElementListeners();
+    this.#registerDocumentListeners();
+    this.#registerViewportListeners();
   }
 
-  private registerElementListeners(): void {
+  #registerElementListeners(): void {
     this.listen(this.element, 'pointerdown', (event) => {
       if (
         this.active?.target.kind === 'selection' &&
-        !isEditablePointerTarget(event.target, ownerWindow(this.host))
+        !allowsTextSelection(event.target, ownerWindow(this.host))
       )
         event.preventDefault();
     });
@@ -237,7 +250,7 @@ export class AnnotationEditorPopover {
       if (target.closest('[data-action="delete-annotation"]') !== null) this.deleteTarget();
       if (target.closest('[data-action="dismiss-selection"]') !== null) this.dismissSelection();
     });
-    this.registerMetadataListeners();
+    this.#registerMetadataListeners();
   }
 
   private handlePrimaryClick(event: MouseEvent): void {
@@ -245,11 +258,11 @@ export class AnnotationEditorPopover {
     if (!(target instanceof ownerWindow(this.host).Element)) return;
     const color = target.closest<HTMLElement>('[data-editor-color]')?.dataset['editorColor'];
     if (color === undefined) return;
-    const previousColor = this.activeColor;
-    this.activeColor = color;
+    const previousColor = this.#activeColor;
+    this.#activeColor = color;
     this.updatePressedColor();
     if (this.persistColor(color)) return;
-    this.activeColor = previousColor;
+    this.#activeColor = previousColor;
     this.updatePressedColor();
   }
 
@@ -267,46 +280,46 @@ export class AnnotationEditorPopover {
 
   private persistAnnotationColor(request: AnnotationEditorPopoverRequest, color: string): boolean {
     if (request.target.kind !== 'annotation') return false;
-    const comment = this.commentDirty ? this.metadataComment() : undefined;
+    const comment = this.#commentDirty ? this.metadataComment() : undefined;
     const accepted = this.persistUpdate(request, {
       annotations: [request.target.annotation],
       color,
       ...(comment === undefined ? {} : { comment }),
     });
     if (!accepted || comment === undefined) return accepted;
-    this.cancelMetadataTimer();
-    this.commentSource = comment;
-    this.commentDirty = false;
+    this.#cancelMetadataTimer();
+    this.#commentSource = comment;
+    this.#commentDirty = false;
     return true;
   }
 
-  private registerMetadataListeners(): void {
-    this.listen(this.commentInput, 'focus', () => {
+  #registerMetadataListeners(): void {
+    this.listen(this.#commentInput, 'focus', () => {
       if (this.element.hasAttribute('data-docked')) this.revealDockedComment();
-      else if (this.element.dataset['presentation'] === 'sheet') this.placeActive();
+      else if (this.element.dataset['presentation'] === 'sheet') this.#placeActive();
     });
-    this.listen(this.commentInput, 'compositionstart', () => {
-      this.hideSuggestions();
+    this.listen(this.#commentInput, 'compositionstart', () => {
+      this.#hideSuggestions();
     });
-    this.cleanups.push(
-      onCommittedInput(this.commentInput, () => {
-        if (this.commentInput.disabled) return;
-        const resized = this.resizeComment();
-        if (resized) this.placeActive();
+    this.#cleanups.push(
+      onCommittedInput(this.#commentInput, () => {
+        if (this.#commentInput.disabled) return;
+        const resized = this.#resizeComment();
+        if (resized) this.#placeActive();
         this.commentChanged();
-        this.updateSuggestions();
+        this.#updateSuggestions();
       }),
     );
-    this.listen(this.commentInput, 'select', () => {
-      this.updateSuggestions();
+    this.listen(this.#commentInput, 'select', () => {
+      this.#updateSuggestions();
     });
-    this.listen(this.commentInput, 'click', () => {
-      this.updateSuggestions();
+    this.listen(this.#commentInput, 'click', () => {
+      this.#updateSuggestions();
     });
-    this.listen(this.commentInput, 'keyup', (event) => {
-      if (isCaretMovementKey(event.key)) this.updateSuggestions();
+    this.listen(this.#commentInput, 'keyup', (event) => {
+      if (isCaretMovementKey(event.key)) this.#updateSuggestions();
     });
-    this.listen(this.commentInput, 'keydown', (event) => {
+    this.listen(this.#commentInput, 'keydown', (event) => {
       if (isComposing(event)) return;
       this.handleSuggestionKey(event);
       if (event.key === 'Escape' && !event.defaultPrevented) {
@@ -314,10 +327,10 @@ export class AnnotationEditorPopover {
         this.close('escape', true);
       }
     });
-    isolateTextEditing(this.commentInput);
+    isolateTextEditing(this.#commentInput);
   }
 
-  private registerDocumentListeners(): void {
+  #registerDocumentListeners(): void {
     this.listenDocument('keydown', (event) => {
       if (this.active === null || event.key !== 'Escape' || isComposing(event)) return;
       event.preventDefault();
@@ -334,12 +347,12 @@ export class AnnotationEditorPopover {
     });
     this.listenDocument('focusin', (event) => {
       if (this.active === null) return;
-      this.cancelFocusAwayTimer();
+      this.#cancelFocusAwayTimer();
       const target = event.target;
       if (target instanceof ownerWindow(this.host).Element && this.element.contains(target)) return;
       if (this.isAnnotationFocusTarget(target)) return;
-      this.focusAwayTimer = ownerWindow(this.host).setTimeout(() => {
-        this.focusAwayTimer = null;
+      this.#focusAwayTimer = ownerWindow(this.host).setTimeout(() => {
+        this.#focusAwayTimer = null;
         if (this.active === null) return;
         const focused = this.host.ownerDocument.activeElement;
         if (
@@ -354,7 +367,7 @@ export class AnnotationEditorPopover {
   }
 
   private revealDockedComment(): void {
-    const scroller = this.dockScroller;
+    const scroller = this.#dockScroller;
     if (scroller === null || scroller.clientHeight === 0) return;
     const visible = scroller.getBoundingClientRect();
     const visual = visibleViewport(scroller.win);
@@ -363,49 +376,49 @@ export class AnnotationEditorPopover {
     if (bottom <= top) return;
     // A keyboard over an unchanged leaf needs extra scroll range for the last card.
     scroller.style.paddingBottom = bottom < visible.bottom ? `${visible.bottom - bottom}px` : '';
-    if (this.element.doc.activeElement !== this.commentInput) return;
+    if (this.element.doc.activeElement !== this.#commentInput) return;
     // scrollIntoView can pan Obsidian's entire workspace during an IME resize.
     const target =
       [this.element.parentElement, this.element].find(
         (item) => item !== null && item.offsetHeight <= bottom - top,
-      ) ?? this.commentInput;
+      ) ?? this.#commentInput;
     const box = target.getBoundingClientRect();
     if (box.top < top) scroller.scrollTop += box.top - top;
     else if (box.bottom > bottom) scroller.scrollTop += box.bottom - bottom;
   }
 
-  private registerViewportListeners(): void {
+  #registerViewportListeners(): void {
     const owner = ownerWindow(this.host);
     const place = (): void => {
-      if (!this.element.hasAttribute('data-docked')) this.scheduleLivePlacement();
+      if (!this.element.hasAttribute('data-docked')) this.#scheduleLivePlacement();
       else this.revealDockedComment();
     };
     owner.addEventListener('resize', place);
-    this.cleanups.push(() => {
+    this.#cleanups.push(() => {
       owner.removeEventListener('resize', place);
     });
     if (owner.visualViewport != null && typeof owner.matchMedia === 'function') {
-      this.cleanups.push(bindViewport(this.element, { onChange: place }));
+      this.#cleanups.push(bindViewport(this.element, { onChange: place }));
     }
     const scroll = (event: Event): void => {
       if (event.target instanceof owner.Element && this.element.contains(event.target)) return;
-      this.scheduleLivePlacement();
+      this.#scheduleLivePlacement();
     };
     this.host.ownerDocument.addEventListener('scroll', scroll, true);
-    this.cleanups.push(() => {
+    this.#cleanups.push(() => {
       this.host.ownerDocument.removeEventListener('scroll', scroll, true);
     });
   }
 
   setAnnotationTargets(targets: AnnotationTargets | undefined): void {
-    this.targets = targets;
+    this.#targets = targets;
   }
 
   private isAnnotationInteractionTarget(target: EventTarget | null): boolean {
     return (
       target instanceof ownerWindow(this.host).Element &&
       this.host.contains(target) &&
-      (this.targets?.isSelectedEditor(target) === true ||
+      (this.#targets?.isSelectedEditor(target) === true ||
         target.closest('.abyss-annotation-card, .abyss-annotation-card-edit') !== null)
     );
   }
@@ -416,7 +429,8 @@ export class AnnotationEditorPopover {
       this.active?.target.kind !== 'selection' &&
       target instanceof ownerWindow(this.host).Element &&
       this.host.contains(target) &&
-      (target.matches('[data-document-viewport]') || this.targets?.isInactiveLayer(target) === true)
+      (target.matches('[data-document-viewport]') ||
+        this.#targets?.isInactiveLayer(target) === true)
     );
   }
 
@@ -430,14 +444,14 @@ export class AnnotationEditorPopover {
 
   get hasPendingChanges(): boolean {
     return (
-      this.commentDirty ||
-      (this.selectionCreation !== null && !this.selectionCreation.completed) ||
-      this.pendingCreationUpdates.size > 0
+      this.#commentDirty ||
+      (this.#selectionCreation !== null && !this.#selectionCreation.completed) ||
+      this.#pendingCreationUpdates.size > 0
     );
   }
 
   async flushPendingChanges(): Promise<boolean> {
-    const creation = this.selectionCreation;
+    const creation = this.#selectionCreation;
     if (creation !== null && !creation.completed) {
       if (creation.settlement === null) return false;
       if (!(await creation.settlement)) return false;
@@ -448,18 +462,18 @@ export class AnnotationEditorPopover {
   }
 
   retryPendingUpdates(): boolean {
-    for (const job of this.pendingCreationUpdates) {
+    for (const job of this.#pendingCreationUpdates) {
       const update = job.pendingUpdate;
       if (update === null || job.request.onUpdate(update) !== false) {
         job.pendingUpdate = null;
-        this.pendingCreationUpdates.delete(job);
+        this.#pendingCreationUpdates.delete(job);
       }
     }
-    return this.pendingCreationUpdates.size === 0;
+    return this.#pendingCreationUpdates.size === 0;
   }
 
   invalidateGeometry(): void {
-    this.scheduleLivePlacement();
+    this.#scheduleLivePlacement();
   }
 
   private persistUpdate(
@@ -472,11 +486,11 @@ export class AnnotationEditorPopover {
   }
 
   private removeSupersededCreationFields(update: AnnotationEditorUpdate): void {
-    for (const job of this.pendingCreationUpdates) {
+    for (const job of this.#pendingCreationUpdates) {
       const pending = job.pendingUpdate;
       if (pending === null || !updatesOverlap(pending, update)) continue;
       job.pendingUpdate = removeAcceptedFields(pending, update);
-      if (job.pendingUpdate === null) this.pendingCreationUpdates.delete(job);
+      if (job.pendingUpdate === null) this.#pendingCreationUpdates.delete(job);
     }
   }
 
@@ -484,34 +498,35 @@ export class AnnotationEditorPopover {
     request: AnnotationEditorPopoverRequest,
     options: AnnotationEditorPopoverOpenOptions = {},
   ): boolean {
-    if (this.destroyed)
+    if (this.#destroyed)
       throw new DOMException('Annotation editor popover destroyed.', 'InvalidStateError');
-    const deferredCloseReason = this.selectionCreation?.deferredCloseReason;
+    const deferredCloseReason = this.#selectionCreation?.deferredCloseReason;
     if (deferredCloseReason !== null && deferredCloseReason !== undefined) return false;
     if (!this.flushPendingMetadata()) return false;
     if (this.updateTouchRange(request)) return true;
-    const focusReturnTarget = this.focusReturnTargetForOpen(
+    const focusReturnTarget = this.#focusReturnTargetForOpen(
       options.focusReturnTarget,
       options.focusReturnTargetOwned === true,
     );
     this.openGeneration += 1;
-    this.cancelFocusAwayTimer();
+    this.#cancelFocusAwayTimer();
     this.active = request;
-    this.activeFocusReturnTarget = focusReturnTarget;
-    this.cancelMetadataTimer();
-    this.commentDirty = false;
-    this.selectionCreation = null;
+    this.#activeFocusReturnTarget = focusReturnTarget;
+    this.#cancelMetadataTimer();
+    this.#commentDirty = false;
+    this.#selectionCreation = null;
     this.selectionCreationState = request.target.kind === 'selection' ? 'draft' : 'materialized';
     this.moveEditor(options.dock);
-    this.populateMetadata(singleAnnotation(request.target));
+    this.#populateMetadata(singleAnnotation(request.target));
     this.render(request);
-    this.element.hidden = false;
+    this.translation.select(initiatingSelection(request));
+    this.element.hidden = this.element.hasAttribute('data-translation-only');
     const anchor = initialAnchor(request);
-    this.placement = { anchor, target: request.target };
-    this.applyViewportConstraints();
-    this.resizeComment();
-    this.place(anchor, request.target);
-    this.observeLiveAnchor(request);
+    this.#placement = { anchor, target: request.target };
+    this.#applyViewportConstraints();
+    this.#resizeComment();
+    this.#place(anchor, request.target);
+    this.#observeLiveAnchor(request);
     if (request.focusComment === true) this.focusComment(request.target);
     return true;
   }
@@ -532,17 +547,19 @@ export class AnnotationEditorPopover {
     )
       return false;
     this.active = request;
-    this.cancelFocusAwayTimer();
-    this.placement = { anchor: initialAnchor(request), target: request.target };
-    this.placeActive();
+    this.#cancelFocusAwayTimer();
+    this.translation.select(request.target.selection);
+    this.element.hidden = request.target.translationOnly === true;
+    this.#placement = { anchor: initialAnchor(request), target: request.target };
+    this.#placeActive();
     return true;
   }
 
   private focusComment(target: AnnotationEditorTarget): void {
-    if (target.kind !== 'annotation' || this.commentInput.disabled) return;
-    const end = this.commentInput.value.length;
-    this.commentInput.setSelectionRange(end, end);
-    this.commentInput.focus({ preventScroll: true });
+    if (target.kind !== 'annotation' || this.#commentInput.disabled) return;
+    const end = this.#commentInput.value.length;
+    this.#commentInput.setSelectionRange(end, end);
+    this.#commentInput.focus({ preventScroll: true });
   }
 
   close(
@@ -553,23 +570,37 @@ export class AnnotationEditorPopover {
     const request = this.active;
     if (request === null) return true;
     if (!this.flushPendingMetadata()) return false;
-    if (this.deferPendingSelectionClose(request, reason, restoreFocus, context)) return true;
-    this.cancelPendingSelectionCreation(request);
-    this.cancelFocusAwayTimer();
+    if (this.#deferPendingSelectionClose(request, reason, restoreFocus, context)) return true;
+    this.#cancelPendingSelectionCreation(request);
+    this.#cancelFocusAwayTimer();
     this.openGeneration += 1;
+    this.translation.clear();
     this.active = null;
-    this.stopLiveAnchor();
-    this.selectionCreation = null;
-    this.placement = null;
+    this.#stopLiveAnchor();
+    this.#selectionCreation = null;
+    this.#placement = null;
     this.element.hidden = true;
     this.moveEditor();
     const restoredFocus = restoreFocus ? this.restoreFocus() : null;
-    if (request.target.kind === 'selection' && this.selectionCreationState === 'draft')
-      this.host.ownerDocument.getSelection()?.removeAllRanges();
-    this.activeFocusReturnTarget = null;
-    this.previousFocus = null;
+    this.#releaseRange(request.target);
+    this.#activeFocusReturnTarget = null;
+    this.#previousFocus = null;
     notifyAnnotationEditorClose(request, reason, closeContext(context, restoredFocus));
     return true;
+  }
+
+  #releaseRange(target: AnnotationEditorTarget): void {
+    if (
+      target.kind === 'selection' &&
+      target.translationOnly !== true &&
+      this.selectionCreationState === 'draft'
+    )
+      this.host.ownerDocument.getSelection()?.removeAllRanges();
+  }
+
+  closeTranslationOnly(): void {
+    const target = this.active?.target;
+    if (target?.kind === 'selection' && target.translationOnly === true) this.close();
   }
 
   updateTarget(target: AnnotationEditorTarget): boolean {
@@ -577,42 +608,43 @@ export class AnnotationEditorPopover {
     if (request === null) return false;
     if (request.target.kind === 'selection' && target.kind === 'annotation') {
       const job =
-        this.selectionCreation ??
+        this.#selectionCreation ??
         this.makeCreationJob(request, this.metadataComment(), this.openGeneration);
-      this.finishSelectionCreation(job, target.annotation);
+      this.#finishSelectionCreation(job, target.annotation);
       return true;
     }
     if (!this.flushPendingMetadata()) return false;
     const next = { ...request, target };
     this.active = next;
-    if (this.placement !== null) this.placement = { ...this.placement, target };
-    this.selectionCreation = null;
+    if (this.#placement !== null) this.#placement = { ...this.#placement, target };
+    this.#selectionCreation = null;
     this.selectionCreationState = target.kind === 'selection' ? 'draft' : 'materialized';
-    this.commentDirty = false;
-    this.populateMetadata(singleAnnotation(target));
+    this.#commentDirty = false;
+    this.#populateMetadata(singleAnnotation(target));
     this.render(next);
-    this.applyViewportConstraints();
-    this.resizeComment();
-    this.placeActive();
+    this.#applyViewportConstraints();
+    this.#resizeComment();
+    this.#placeActive();
     return true;
   }
 
   destroy(): boolean {
-    if (this.destroyed) return true;
+    if (this.#destroyed) return true;
     if (!this.flushPendingMetadata()) return false;
-    this.destroyed = true;
-    this.styleFocus?.unload();
-    this.colorFocus?.unload();
+    this.#destroyed = true;
+    this.#styleFocus?.unload();
+    this.#colorFocus?.unload();
     this.openGeneration += 1;
-    this.cancelMetadataTimer();
-    this.cancelFocusAwayTimer();
+    this.#cancelMetadataTimer();
+    this.#cancelFocusAwayTimer();
+    this.translation.clear();
     this.active = null;
-    this.activeFocusReturnTarget = null;
-    this.stopLiveAnchor();
-    this.selectionCreation = null;
-    this.placement = null;
-    this.dockScroller?.style.removeProperty('padding-bottom');
-    for (const cleanup of this.cleanups.splice(0)) cleanup();
+    this.#activeFocusReturnTarget = null;
+    this.#stopLiveAnchor();
+    this.#selectionCreation = null;
+    this.#placement = null;
+    this.#dockScroller?.style.removeProperty('padding-bottom');
+    for (const cleanup of this.#cleanups.splice(0)) cleanup();
     this.element.remove();
     return true;
   }
@@ -620,32 +652,32 @@ export class AnnotationEditorPopover {
   private render(request: AnnotationEditorPopoverRequest): void {
     const annotation = singleAnnotation(request.target);
     const color = targetColor(request, annotation);
-    this.activeColor = color;
-    this.renderPalette(request.palette, color, request.target.kind === 'multiple');
-    this.renderStyles(request.target);
-    this.renderTargetState(request.target);
-    this.hideSuggestions();
-    this.renderActions(request.target);
+    this.#activeColor = color;
+    this.#renderPalette(request.palette, color, request.target.kind === 'multiple');
+    this.#renderStyles(request.target);
+    this.#renderTargetState(request.target);
+    this.#hideSuggestions();
+    this.#renderActions(request.target);
   }
 
-  private populateMetadata(annotation: DocumentAnnotation | null): void {
-    this.commentSource = annotation?.comment ?? '';
-    replaceFieldValue(this.commentInput, this.commentSource);
+  #populateMetadata(annotation: DocumentAnnotation | null): void {
+    this.#commentSource = annotation?.comment ?? '';
+    replaceFieldValue(this.#commentInput, this.#commentSource);
   }
 
-  private resizeComment(): boolean {
-    const previous = this.commentInput.style.getPropertyValue('--abyss-annotation-comment-height');
-    this.commentInput.setCssProps({ '--abyss-annotation-comment-height': 'auto' });
-    const next = `${String(this.commentInput.scrollHeight)}px`;
-    this.commentInput.setCssProps({
+  #resizeComment(): boolean {
+    const previous = this.#commentInput.style.getPropertyValue('--abyss-annotation-comment-height');
+    this.#commentInput.setCssProps({ '--abyss-annotation-comment-height': 'auto' });
+    const next = `${String(this.#commentInput.scrollHeight)}px`;
+    this.#commentInput.setCssProps({
       '--abyss-annotation-comment-height': next,
     });
     return previous !== next;
   }
 
   private focusedStyle(): string | null {
-    const focused = this.styles.doc.activeElement;
-    return focused !== null && this.styles.contains(focused)
+    const focused = this.#styles.doc.activeElement;
+    return focused !== null && this.#styles.contains(focused)
       ? focused.getAttribute('data-text-style')
       : null;
   }
@@ -658,10 +690,10 @@ export class AnnotationEditorPopover {
       if (restore === style) button.focus({ preventScroll: true });
   }
 
-  private renderStyles(target: AnnotationEditorTarget): void {
+  #renderStyles(target: AnnotationEditorTarget): void {
     const restore = this.focusedStyle();
-    this.styleFocus?.unload();
-    this.styles.replaceChildren();
+    this.#styleFocus?.unload();
+    this.#styles.replaceChildren();
     if (target.kind !== 'annotation' && target.kind !== 'selection') return;
     const type = targetStyle(target);
     if (!isConvertibleAnnotationType(type)) return;
@@ -672,15 +704,15 @@ export class AnnotationEditorPopover {
       ['strikeout', 'strikethrough', 'Strikethrough'],
     ] as const) {
       if (!canChooseStyle(target, style)) continue;
-      const button = createIconButton(this.styles, { icon, label });
+      const button = createIconButton(this.#styles, { icon, label });
       button.dataset['textStyle'] = style;
       controls.set(style, button);
     }
     if (controls.size < 2) {
-      this.styles.replaceChildren();
+      this.#styles.replaceChildren();
       return;
     }
-    const group = (this.styleFocus = new RovingButtons(this.styles, controls, 'filters'));
+    const group = (this.#styleFocus = new RovingButtons(this.#styles, controls, 'filters'));
     const select = (style: ConvertibleAnnotationType): void => {
       group.select(style);
       for (const [key, button] of controls)
@@ -704,33 +736,42 @@ export class AnnotationEditorPopover {
       });
   }
 
-  private renderTargetState(target: AnnotationEditorTarget): void {
+  #renderTargetState(target: AnnotationEditorTarget): void {
     const readOnly = target.kind === 'readonly';
     const multiple = target.kind === 'multiple';
     const commentUnavailable =
       target.kind === 'annotation' && !target.annotation.capabilities.comment.available;
-    this.paletteElement.hidden = readOnly;
-    this.metadataElement.hidden = multiple || readOnly || commentUnavailable;
-    this.commentInput.disabled = this.metadataElement.hidden;
-    this.readOnlyElement.hidden =
+    this.#setEditingControls(target, readOnly || multiple || commentUnavailable);
+    this.#readOnlyElement.hidden =
       !readOnly && !(commentUnavailable && target.annotation.comment.length > 0);
-    this.readOnlyElement.replaceChildren();
-    this.statusElement.hidden = !multiple && !readOnly;
-    this.statusElement.textContent = targetStatus(target);
-    delete this.statusElement.dataset['batchUnavailable'];
-    if (multiple) this.statusElement.dataset['batchUnavailable'] = '';
-    this.element.setAttribute('aria-label', targetDialogLabel(target));
+    this.#readOnlyElement.replaceChildren();
+    this.#statusElement.hidden = !multiple && !readOnly;
+    this.#statusElement.textContent = targetStatus(target);
+    delete this.#statusElement.dataset['batchUnavailable'];
+    if (multiple) this.#statusElement.dataset['batchUnavailable'] = '';
     if (readOnly || commentUnavailable) this.renderReadOnly(target.annotation);
   }
 
-  private renderPalette(
+  #setEditingControls(target: AnnotationEditorTarget, hideComment: boolean): void {
+    const translationOnly = target.kind === 'selection' && target.translationOnly === true;
+    this.element.toggleAttribute('data-translation-only', translationOnly);
+    this.#paletteElement.hidden = target.kind === 'readonly' || translationOnly;
+    this.#metadataElement.hidden = hideComment || translationOnly;
+    this.#commentInput.disabled = this.#metadataElement.hidden;
+    this.element.setAttribute(
+      'aria-label',
+      translationOnly ? 'Translation' : targetDialogLabel(target),
+    );
+  }
+
+  #renderPalette(
     palette: readonly AnnotationPaletteEntry[],
     activeColor: string,
     disableBatch: boolean,
   ): void {
-    this.colorFocus?.unload();
-    this.colorFocus = undefined;
-    this.paletteElement.replaceChildren();
+    this.#colorFocus?.unload();
+    this.#colorFocus = undefined;
+    this.#paletteElement.replaceChildren();
     const buttons = new Map<string, HTMLButtonElement>();
     for (const entry of palette) {
       if (buttons.has(entry.color)) continue;
@@ -744,22 +785,22 @@ export class AnnotationEditorPopover {
       button.setAttribute('aria-label', label);
       button.setAttribute('aria-pressed', String(entry.color === activeColor));
       if (disableBatch) this.disableBatchAction(button);
-      this.paletteElement.append(button);
+      this.#paletteElement.append(button);
       if (!button.disabled) buttons.set(entry.color, button);
     }
     if (buttons.size === 0) return;
-    this.colorFocus = new RovingButtons(this.paletteElement, buttons, 'palette');
-    if (buttons.has(activeColor)) this.colorFocus.select(activeColor);
+    this.#colorFocus = new RovingButtons(this.#paletteElement, buttons, 'palette');
+    if (buttons.has(activeColor)) this.#colorFocus.select(activeColor);
   }
 
   private updatePressedColor(): void {
-    this.colorFocus?.select(this.activeColor);
-    this.paletteElement
+    this.#colorFocus?.select(this.#activeColor);
+    this.#paletteElement
       .querySelectorAll<HTMLButtonElement>('[data-editor-color]')
       .forEach((button) => {
         button.setAttribute(
           'aria-pressed',
-          String(button.dataset['editorColor'] === this.activeColor),
+          String(button.dataset['editorColor'] === this.#activeColor),
         );
       });
   }
@@ -768,21 +809,21 @@ export class AnnotationEditorPopover {
     const request = this.active;
     if (request?.target.kind !== 'selection') return;
     if (this.selectionCreationState !== 'draft') {
-      if (this.selectionCreation?.request === request)
-        this.selectionCreation.draft = this.captureCreationDraft(comment);
+      if (this.#selectionCreation?.request === request)
+        this.#selectionCreation.draft = this.#captureCreationDraft(comment);
       return;
     }
     const generation = this.openGeneration;
     const style = textStyle ?? selectionStyle(request.target.selection);
     const job = this.makeCreationJob(request, comment, generation);
-    this.selectionCreation = job;
+    this.#selectionCreation = job;
     this.selectionCreationState = 'pending';
-    for (const button of Array.from(this.styles.children))
+    for (const button of Array.from(this.#styles.children))
       button.setAttribute('aria-disabled', 'true');
     try {
       const result = request.onCreate({
         ...(style === undefined ? {} : { textStyle: style }),
-        color: this.activeColor,
+        color: this.#activeColor,
         comment,
         selection: request.target.selection,
       });
@@ -792,12 +833,12 @@ export class AnnotationEditorPopover {
           if (annotation === 'dismissed') {
             if (generation === this.openGeneration && this.active === request) {
               this.selectionCreationState = 'draft';
-              this.renderStyles(request.target);
+              this.#renderStyles(request.target);
             }
             return false;
           }
           if (annotation !== 'created' && annotation !== null && annotation !== undefined) {
-            this.finishSelectionCreation(job, annotation);
+            this.#finishSelectionCreation(job, annotation);
             return true;
           }
           return false;
@@ -805,18 +846,18 @@ export class AnnotationEditorPopover {
         .catch((cause: unknown) => {
           if (!job.cancelled && generation === this.openGeneration && this.active === request) {
             this.selectionCreationState = 'draft';
-            this.renderStyles(request.target);
+            this.#renderStyles(request.target);
             console.error('[abyss-documents] Could not create selection annotation', { cause });
           }
           return false;
         })
         .finally(() => {
-          this.finishDeferredSelectionClose(job);
+          this.#finishDeferredSelectionClose(job);
         });
     } catch (cause) {
       this.selectionCreationState = 'draft';
-      this.renderStyles(request.target);
-      this.selectionCreation = null;
+      this.#renderStyles(request.target);
+      this.#selectionCreation = null;
       throw cause;
     }
   }
@@ -831,7 +872,7 @@ export class AnnotationEditorPopover {
       deferredCloseContext: undefined,
       completed: false,
       deferredCloseReason: null,
-      draft: this.captureCreationDraft(comment),
+      draft: this.#captureCreationDraft(comment),
       generation,
       pendingUpdate: null,
       request,
@@ -839,41 +880,38 @@ export class AnnotationEditorPopover {
     };
   }
 
-  private captureCreationDraft(comment: string): AnnotationCreationDraft {
+  #captureCreationDraft(comment: string): AnnotationCreationDraft {
     return {
-      color: this.activeColor,
+      color: this.#activeColor,
       comment,
     };
   }
 
-  private finishSelectionCreation(
-    job: AnnotationCreationJob,
-    annotation: DocumentAnnotation,
-  ): void {
+  #finishSelectionCreation(job: AnnotationCreationJob, annotation: DocumentAnnotation): void {
     if (job.cancelled || job.completed) return;
     job.completed = true;
     const { draft, request } = job;
     if (job.generation !== this.openGeneration || this.active !== request) {
-      this.persistCreatedDraft(job, annotation);
+      this.#persistCreatedDraft(job, annotation);
       return;
     }
     const next = { ...request, target: { annotation, kind: 'annotation' as const } };
     this.active = next;
-    if (this.placement !== null) this.placement = { ...this.placement, target: next.target };
-    this.selectionCreation = null;
+    if (this.#placement !== null) this.#placement = { ...this.#placement, target: next.target };
+    this.#selectionCreation = null;
     this.selectionCreationState = 'materialized';
     // The selection and its annotation share the live field, including an unfinished IME draft.
     this.render(next);
-    this.resizeComment();
-    this.commentSource = draft.comment;
-    this.activeColor = draft.color;
+    this.#resizeComment();
+    this.#commentSource = draft.comment;
+    this.#activeColor = draft.color;
     this.updatePressedColor();
-    this.commentDirty = false;
-    this.persistCreatedDraft(job, annotation);
-    this.placeActive();
+    this.#commentDirty = false;
+    this.#persistCreatedDraft(job, annotation);
+    this.#placeActive();
   }
 
-  private persistCreatedDraft(job: AnnotationCreationJob, annotation: DocumentAnnotation): boolean {
+  #persistCreatedDraft(job: AnnotationCreationJob, annotation: DocumentAnnotation): boolean {
     const { color, comment } = job.draft;
     const update: AnnotationEditorUpdate = {
       annotations: [annotation],
@@ -882,10 +920,10 @@ export class AnnotationEditorPopover {
     };
     if (update.color === undefined && update.comment === undefined) return true;
     job.pendingUpdate = update;
-    this.pendingCreationUpdates.add(job);
+    this.#pendingCreationUpdates.add(job);
     if (job.request.onUpdate(update) === false) return false;
     job.pendingUpdate = null;
-    this.pendingCreationUpdates.delete(job);
+    this.#pendingCreationUpdates.delete(job);
     return true;
   }
 
@@ -897,18 +935,18 @@ export class AnnotationEditorPopover {
       request.target.kind === 'multiple'
     )
       return;
-    this.committedComment = this.commentInput.value;
-    this.commentDirty = true;
+    this.#committedComment = this.#commentInput.value;
+    this.#commentDirty = true;
     if (request.target.kind === 'selection') {
       const comment = this.metadataComment();
-      if (this.selectionCreationState === 'draft' && comment === this.commentSource) {
-        this.commentDirty = false;
+      if (this.selectionCreationState === 'draft' && comment === this.#commentSource) {
+        this.#commentDirty = false;
         return;
       }
       this.createSelection(comment);
       if (this.selectionCreationState !== 'draft') {
         request.onSelectionPreview?.({
-          color: this.activeColor,
+          color: this.#activeColor,
           comment,
           selection: request.target.selection,
         });
@@ -919,26 +957,26 @@ export class AnnotationEditorPopover {
       annotations: [request.target.annotation],
       comment: this.metadataComment(),
     });
-    this.cancelMetadataTimer();
-    this.metadataTimer = ownerWindow(this.host).setTimeout(() => {
-      this.metadataTimer = null;
+    this.#cancelMetadataTimer();
+    this.#metadataTimer = ownerWindow(this.host).setTimeout(() => {
+      this.#metadataTimer = null;
       this.persistMetadata();
     }, METADATA_DEBOUNCE_MS);
   }
 
   private metadataComment(): string {
-    return this.commentDirty ? this.committedComment : this.commentSource;
+    return this.#commentDirty ? this.#committedComment : this.#commentSource;
   }
 
   private persistMetadata(): boolean {
     const request = this.active;
-    if (request?.target.kind !== 'annotation' || !this.commentDirty) return true;
+    if (request?.target.kind !== 'annotation' || !this.#commentDirty) return true;
     const annotation = request.target.annotation;
     const comment = this.metadataComment();
     const revert = (): void => {
       request.onPreviewRevert?.({
         annotations: [annotation],
-        comment: this.commentSource,
+        comment: this.#commentSource,
       });
     };
     try {
@@ -950,136 +988,139 @@ export class AnnotationEditorPopover {
       revert();
       throw cause;
     }
-    this.commentSource = comment;
-    this.commentDirty = false;
+    this.#commentSource = comment;
+    this.#commentDirty = false;
     return true;
   }
 
-  private updateSuggestions(): void {
-    if (composingText(this.commentInput)) return;
-    const cursor = this.commentInput.selectionStart;
-    if (this.linkSuggestions === null || cursor !== this.commentInput.selectionEnd) {
-      this.hideSuggestions();
+  #updateSuggestions(): void {
+    if (composingText(this.#commentInput)) return;
+    const cursor = this.#commentInput.selectionStart;
+    if (this.linkSuggestions === null || cursor !== this.#commentInput.selectionEnd) {
+      this.#hideSuggestions();
       return;
     }
-    const token = annotationCaretTokenAtCursor(this.commentInput.value, cursor);
+    const token = annotationCaretTokenAtCursor(this.#commentInput.value, cursor);
     if (token === null) {
-      this.hideSuggestions();
+      this.#hideSuggestions();
       return;
     }
-    this.suggestionOrigin = { open: token.open, query: token.query };
-    this.suggestionItems = this.linkSuggestions.suggest(token.kind, token.query, this.sourcePath);
-    this.suggestionIndex = this.suggestionItems.length > 0 ? 0 : -1;
-    this.suggestionsElement.replaceChildren();
-    for (const [index, suggestion] of this.suggestionItems.entries()) {
+    this.#suggestionOrigin = { open: token.open, query: token.query };
+    this.#suggestionItems = this.linkSuggestions.suggest(token.kind, token.query, this.sourcePath);
+    this.#suggestionIndex = this.#suggestionItems.length > 0 ? 0 : -1;
+    this.#suggestionsElement.replaceChildren();
+    for (const [index, suggestion] of this.#suggestionItems.entries()) {
       const option = ownerWindow(this.host).createDiv();
       option.dataset['suggestionIndex'] = String(index);
-      option.id = `${this.suggestionsElement.id}-option-${index}`;
-      option.setAttribute('aria-selected', String(index === this.suggestionIndex));
+      option.id = `${this.#suggestionsElement.id}-option-${index}`;
+      option.setAttribute('aria-selected', String(index === this.#suggestionIndex));
       option.setAttribute('role', 'option');
       option.textContent = suggestion.display;
-      this.suggestionsElement.append(option);
+      this.#suggestionsElement.append(option);
     }
-    this.suggestionsElement.hidden = this.suggestionItems.length === 0;
-    this.commentInput.setAttribute('aria-expanded', String(!this.suggestionsElement.hidden));
-    this.updateSuggestionSelection();
-    this.placeActive();
+    this.#suggestionsElement.hidden = this.#suggestionItems.length === 0;
+    this.#commentInput.setAttribute('aria-expanded', String(!this.#suggestionsElement.hidden));
+    this.#updateSuggestionSelection();
+    this.#placeActive();
   }
 
   private handleSuggestionKey(event: KeyboardEvent): void {
-    if (this.suggestionsElement.hidden !== false) return;
+    if (this.#suggestionsElement.hidden !== false) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      this.hideSuggestions();
+      this.#hideSuggestions();
       return;
     }
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       event.stopPropagation();
       const direction = event.key === 'ArrowDown' ? 1 : -1;
-      this.suggestionIndex =
-        (this.suggestionIndex + direction + this.suggestionItems.length) %
-        this.suggestionItems.length;
-      this.updateSuggestionSelection();
-      const active = this.suggestionsElement.querySelector<HTMLElement>('[aria-selected="true"]');
+      this.#suggestionIndex =
+        (this.#suggestionIndex + direction + this.#suggestionItems.length) %
+        this.#suggestionItems.length;
+      this.#updateSuggestionSelection();
+      const active = this.#suggestionsElement.querySelector<HTMLElement>('[aria-selected="true"]');
       if (typeof active?.scrollIntoView === 'function') active.scrollIntoView({ block: 'nearest' });
       return;
     }
-    if (event.key !== 'Enter' || this.suggestionIndex < 0) return;
+    if (event.key !== 'Enter' || this.#suggestionIndex < 0) return;
     event.preventDefault();
     event.stopPropagation();
-    this.chooseSuggestion(this.suggestionIndex);
+    this.chooseSuggestion(this.#suggestionIndex);
   }
 
   private chooseSuggestion(index: number): void {
-    const suggestion = this.suggestionItems[index];
-    const cursor = this.commentInput.selectionStart;
+    const suggestion = this.#suggestionItems[index];
+    const cursor = this.#commentInput.selectionStart;
     if (
       suggestion === undefined ||
-      cursor !== this.commentInput.selectionEnd ||
-      this.suggestionOrigin === null
+      cursor !== this.#commentInput.selectionEnd ||
+      this.#suggestionOrigin === null
     ) {
-      this.hideSuggestions();
+      this.#hideSuggestions();
       return;
     }
-    const token = annotationCaretTokenAtCursor(this.commentInput.value, cursor);
-    if (token?.open !== this.suggestionOrigin.open || token.query !== this.suggestionOrigin.query) {
-      this.hideSuggestions();
+    const token = annotationCaretTokenAtCursor(this.#commentInput.value, cursor);
+    if (
+      token?.open !== this.#suggestionOrigin.open ||
+      token.query !== this.#suggestionOrigin.query
+    ) {
+      this.#hideSuggestions();
       return;
     }
     const replacement = replaceAnnotationSuggestion(
-      this.commentInput.value,
+      this.#commentInput.value,
       cursor,
       suggestion.insertion,
     );
     if (replacement === null) return;
-    replaceFieldValue(this.commentInput, replacement.value);
-    const resized = this.resizeComment();
-    if (resized) this.placeActive();
-    this.commentInput.setSelectionRange(replacement.cursor, replacement.cursor);
-    this.hideSuggestions();
+    replaceFieldValue(this.#commentInput, replacement.value);
+    const resized = this.#resizeComment();
+    if (resized) this.#placeActive();
+    this.#commentInput.setSelectionRange(replacement.cursor, replacement.cursor);
+    this.#hideSuggestions();
     this.commentChanged();
-    this.commentInput.focus();
+    this.#commentInput.focus();
   }
 
-  private updateSuggestionSelection(): void {
-    this.suggestionsElement.querySelectorAll('[role="option"]').forEach((option, index) => {
-      option.setAttribute('aria-selected', String(index === this.suggestionIndex));
+  #updateSuggestionSelection(): void {
+    this.#suggestionsElement.querySelectorAll('[role="option"]').forEach((option, index) => {
+      option.setAttribute('aria-selected', String(index === this.#suggestionIndex));
     });
-    const active = this.suggestionsElement.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (active === null) this.commentInput.removeAttribute('aria-activedescendant');
-    else this.commentInput.setAttribute('aria-activedescendant', active.id);
+    const active = this.#suggestionsElement.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (active === null) this.#commentInput.removeAttribute('aria-activedescendant');
+    else this.#commentInput.setAttribute('aria-activedescendant', active.id);
   }
 
-  private hideSuggestions(): void {
-    const visible = this.suggestionsElement.hidden === false;
-    this.suggestionIndex = -1;
-    this.suggestionItems = [];
-    this.suggestionOrigin = null;
-    this.suggestionsElement.replaceChildren();
-    this.suggestionsElement.hidden = true;
-    this.commentInput.setAttribute('aria-expanded', 'false');
-    this.commentInput.removeAttribute('aria-activedescendant');
-    if (visible) this.placeActive();
+  #hideSuggestions(): void {
+    const visible = this.#suggestionsElement.hidden === false;
+    this.#suggestionIndex = -1;
+    this.#suggestionItems = [];
+    this.#suggestionOrigin = null;
+    this.#suggestionsElement.replaceChildren();
+    this.#suggestionsElement.hidden = true;
+    this.#commentInput.setAttribute('aria-expanded', 'false');
+    this.#commentInput.removeAttribute('aria-activedescendant');
+    if (visible) this.#placeActive();
   }
 
-  private cancelMetadataTimer(): void {
-    if (this.metadataTimer === null) return;
-    ownerWindow(this.host).clearTimeout(this.metadataTimer);
-    this.metadataTimer = null;
+  #cancelMetadataTimer(): void {
+    if (this.#metadataTimer === null) return;
+    ownerWindow(this.host).clearTimeout(this.#metadataTimer);
+    this.#metadataTimer = null;
   }
 
-  private cancelFocusAwayTimer(): void {
-    if (this.focusAwayTimer === null) return;
-    ownerWindow(this.host).clearTimeout(this.focusAwayTimer);
-    this.focusAwayTimer = null;
+  #cancelFocusAwayTimer(): void {
+    if (this.#focusAwayTimer === null) return;
+    ownerWindow(this.host).clearTimeout(this.#focusAwayTimer);
+    this.#focusAwayTimer = null;
   }
 
   private flushPendingMetadata(): boolean {
-    this.cancelMetadataTimer();
+    this.#cancelMetadataTimer();
     if (!this.retryPendingUpdates()) return false;
-    return !this.commentDirty || this.persistMetadata();
+    return !this.#commentDirty || this.persistMetadata();
   }
 
   private capturePreviousFocus(): void {
@@ -1087,32 +1128,32 @@ export class AnnotationEditorPopover {
     const owner = ownerWindow(this.host);
     const focusTarget = focusableTarget(active, owner);
     if (focusTarget !== null && !this.element.contains(focusTarget))
-      this.previousFocus = focusTarget;
+      this.#previousFocus = focusTarget;
   }
 
-  private focusReturnTargetForOpen(
+  #focusReturnTargetForOpen(
     requested: HTMLElement | undefined,
     targetOwned: boolean,
   ): HTMLElement | null {
     const target =
-      requested !== undefined && (this.activeFocusReturnTarget === requested || targetOwned)
+      requested !== undefined && (this.#activeFocusReturnTarget === requested || targetOwned)
         ? requested
         : null;
     if (this.active === null) {
-      this.previousFocus = null;
+      this.#previousFocus = null;
       if (target === null) this.capturePreviousFocus();
     } else if (requested !== undefined && target === null) this.capturePreviousFocus();
     return target;
   }
 
   private restoreFocus(): HTMLElement | null {
-    if (this.activeFocusReturnTarget?.isConnected === true) {
-      this.activeFocusReturnTarget.focus();
-      return this.activeFocusReturnTarget;
+    if (this.#activeFocusReturnTarget?.isConnected === true) {
+      this.#activeFocusReturnTarget.focus();
+      return this.#activeFocusReturnTarget;
     }
-    if (this.previousFocus?.isConnected === true) {
-      this.previousFocus.focus();
-      return this.previousFocus;
+    if (this.#previousFocus?.isConnected === true) {
+      this.#previousFocus.focus();
+      return this.#previousFocus;
     }
     if (this.host.isConnected) {
       this.host.tabIndex = -1;
@@ -1123,12 +1164,12 @@ export class AnnotationEditorPopover {
     return null;
   }
 
-  private renderActions(target: AnnotationEditorTarget): void {
-    this.actionsElement.replaceChildren();
+  #renderActions(target: AnnotationEditorTarget): void {
+    this.#actionsElement.replaceChildren();
     if (target.kind === 'selection') {
       const button = this.contextAction('Dismiss selection', 'x');
       button.dataset['action'] = 'dismiss-selection';
-      this.actionsElement.append(button);
+      this.#actionsElement.append(button);
       return;
     }
     if (target.kind !== 'annotation' && target.kind !== 'multiple') return;
@@ -1139,21 +1180,21 @@ export class AnnotationEditorPopover {
     ) {
       const copy = this.contextAction('Copy image', 'copy');
       copy.dataset['action'] = 'copy-image';
-      this.actionsElement.append(copy);
+      this.#actionsElement.append(copy);
     }
     const label = target.kind === 'multiple' ? 'Delete annotations' : 'Delete annotation';
     const button = this.contextAction(label, 'trash-2');
     button.dataset['action'] = 'delete-annotation';
     button.dataset['agentConfirm'] = label;
     if (target.kind === 'multiple') this.disableBatchAction(button);
-    this.actionsElement.append(button);
+    this.#actionsElement.append(button);
   }
 
   private contextAction(
     label: string,
     icon: 'trash-2' | 'x' | 'copy' | 'clipboard-copy',
   ): HTMLButtonElement {
-    const button = createIconButton(this.actionsElement, {
+    const button = createIconButton(this.#actionsElement, {
       label,
       icon,
       classes: ['abyss-annotation-editor-delete'],
@@ -1166,7 +1207,7 @@ export class AnnotationEditorPopover {
     const actionLabel = button.getAttribute('aria-label');
     button.disabled = true;
     button.setAttribute('aria-disabled', 'true');
-    button.setAttribute('aria-describedby', this.statusElement.id);
+    button.setAttribute('aria-describedby', this.#statusElement.id);
     button.title = UNSAFE_BATCH_REASON;
     setTooltip(button, UNSAFE_BATCH_REASON, { delay: 250 });
     if (actionLabel !== null) button.setAttribute('aria-label', actionLabel);
@@ -1178,7 +1219,7 @@ export class AnnotationEditorPopover {
     value.dataset['field'] = 'comment';
     value.setAttribute('aria-label', 'Comment');
     value.textContent = annotation.comment;
-    this.readOnlyElement.append(value);
+    this.#readOnlyElement.append(value);
   }
 
   private deleteTarget(): void {
@@ -1195,20 +1236,20 @@ export class AnnotationEditorPopover {
     this.close('external');
   }
 
-  private cancelPendingSelectionCreation(request: AnnotationEditorPopoverRequest): void {
+  #cancelPendingSelectionCreation(request: AnnotationEditorPopoverRequest): void {
     if (request.target.kind !== 'selection' || this.selectionCreationState !== 'pending') return;
-    if (this.selectionCreation?.request === request) this.selectionCreation.cancelled = true;
+    if (this.#selectionCreation?.request === request) this.#selectionCreation.cancelled = true;
     this.selectionCreationState = 'draft';
   }
 
-  private deferPendingSelectionClose(
+  #deferPendingSelectionClose(
     request: AnnotationEditorPopoverRequest,
     reason: AnnotationEditorCloseReason,
     restoreFocus: boolean,
     context: AnnotationEditorCloseContext | undefined,
   ): boolean {
     if (reason !== 'click-away' && reason !== 'focus-away') return false;
-    const job = this.selectionCreation;
+    const job = this.#selectionCreation;
     if (
       request.target.kind !== 'selection' ||
       this.selectionCreationState !== 'pending' ||
@@ -1217,27 +1258,28 @@ export class AnnotationEditorPopover {
       return false;
     job.deferredCloseContext = context;
     job.deferredCloseReason = reason;
-    this.cancelFocusAwayTimer();
+    this.#cancelFocusAwayTimer();
     this.openGeneration += 1;
+    this.translation.clear();
     this.active = null;
-    this.stopLiveAnchor();
-    this.placement = null;
-    this.commentDirty = false;
+    this.#stopLiveAnchor();
+    this.#placement = null;
+    this.#commentDirty = false;
     this.element.hidden = true;
     this.host.ownerDocument.getSelection()?.removeAllRanges();
     if (restoreFocus) this.restoreFocus();
-    this.activeFocusReturnTarget = null;
-    this.previousFocus = null;
+    this.#activeFocusReturnTarget = null;
+    this.#previousFocus = null;
     return true;
   }
 
-  private finishDeferredSelectionClose(job: AnnotationCreationJob): void {
+  #finishDeferredSelectionClose(job: AnnotationCreationJob): void {
     const reason = job.deferredCloseReason;
     if (reason === null) return;
     const context = job.deferredCloseContext;
     job.deferredCloseContext = undefined;
     job.deferredCloseReason = null;
-    if (this.selectionCreation === job) this.selectionCreation = null;
+    if (this.#selectionCreation === job) this.#selectionCreation = null;
     notifyAnnotationEditorClose(job.request, reason, context);
   }
 
@@ -1246,8 +1288,8 @@ export class AnnotationEditorPopover {
     if (this.element.parentElement === destination) return;
     if (this.element.hasAttribute('data-docked'))
       this.element.parentElement?.removeAttribute('data-editing');
-    this.dockScroller?.style.removeProperty('padding-bottom');
-    this.dockScroller = dock?.closest<HTMLElement>('[data-annotation-scroll-host]') ?? null;
+    this.#dockScroller?.style.removeProperty('padding-bottom');
+    this.#dockScroller = dock?.closest<HTMLElement>('[data-annotation-scroll-host]') ?? null;
     destination.append(this.element);
     dock?.setAttribute('data-editing', '');
     this.element.toggleAttribute('data-docked', dock !== undefined);
@@ -1261,43 +1303,88 @@ export class AnnotationEditorPopover {
   applyCardAction(action: 'comment' | 'color' | 'delete'): void {
     if (this.active?.target.kind !== 'annotation') return;
     if (action === 'delete') this.deleteTarget();
-    else if (action === 'comment') this.commentInput.focus({ preventScroll: true });
-    else this.paletteElement.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
+    else if (action === 'comment') this.#commentInput.focus({ preventScroll: true });
+    else this.#paletteElement.querySelector<HTMLElement>('[tabindex="0"]')?.focus();
   }
 
-  private place(anchor: DOMRect, target: AnnotationEditorTarget): void {
+  #place(focus: DOMRect, target: AnnotationEditorTarget): void {
+    const anchor = selectionExtent(focus, target);
     if (this.element.hasAttribute('data-docked')) return;
     const owner = ownerWindow(this.host);
     const viewport = documentViewportBounds(this.host, this.element, owner);
-    this.applyViewportConstraints(viewport);
+    this.#applyViewportConstraints(viewport);
+    const sheet = this.element.dataset['presentation'] === 'sheet';
+    const result = this.translation.element;
+    const visible = result.hasChildNodes();
     const bounds = this.element.getBoundingClientRect();
-    if (this.element.dataset['presentation'] === 'sheet') {
-      this.placeSheet(anchor, target, viewport, bounds);
+    const controls = this.#controlsHeight(bounds);
+    const below = viewport.bottom - anchor.bottom - POPOVER_ANCHOR_GAP;
+    const above = anchor.top - viewport.top - POPOVER_ANCHOR_GAP;
+    const reserve = this.translation.pending ? 96 : 0;
+    const flip = below < controls + reserve && (reserve === 0 || above > below);
+    if (sheet) {
+      this.#placeSheet(anchor, target, viewport, { bounds, controls, reserve });
       return;
     }
+    const height = this.#fitTranslation(
+      flip,
+      visible,
+      (flip ? above : below) - controls,
+      bounds.height,
+    );
     this.element.style.removeProperty('bottom');
     const x = anchor.left;
     const y = anchor.bottom + POPOVER_ANCHOR_GAP;
-    const placedY =
-      y + bounds.height > viewport.bottom ? anchor.top - POPOVER_ANCHOR_GAP - bounds.height : y;
+    const placedY = flip ? anchor.top - POPOVER_ANCHOR_GAP - height : y;
     this.element.dataset['overflow'] = 'scroll';
     this.element.style.left = `${clamp(x, viewport.left, viewport.right - bounds.width) - viewport.originLeft}px`;
-    this.element.style.top = `${clamp(placedY, viewport.top, viewport.bottom - bounds.height) - viewport.originTop}px`;
+    this.element.style.top = `${clamp(placedY, viewport.top, viewport.bottom - height) - viewport.originTop}px`;
   }
 
-  private placeSheet(
+  // A delayed result grows away from the controls. Measure their height independently.
+  #controlsHeight(bounds: DOMRect): number {
+    const result = this.translation.element;
+    if (!result.hasChildNodes()) return bounds.height;
+    if (this.element.hasAttribute('data-translation-only'))
+      return (
+        bounds.height -
+        Math.max(
+          result.getBoundingClientRect().height,
+          this.#actionsElement.getBoundingClientRect().height,
+        )
+      );
+    const gap = Number.parseFloat(ownerWindow(this.host).getComputedStyle(this.element).rowGap);
+    return bounds.height - result.getBoundingClientRect().height - (Number.isFinite(gap) ? gap : 0);
+  }
+
+  #fitTranslation(up: boolean, visible: boolean, space: number, height: number): number {
+    this.element.toggleAttribute('data-translate-up', up && visible);
+    if (!visible) return height;
+    this.translation.element.style.maxHeight = `${Math.max(44, Math.min(160, space - 12))}px`;
+    return this.element.getBoundingClientRect().height;
+  }
+
+  #placeSheet(
     anchor: DOMRect,
     target: AnnotationEditorTarget,
     viewport: FixedViewportBounds,
-    bounds: DOMRect,
+    { bounds, controls, reserve }: { bounds: DOMRect; controls: number; reserve: number },
   ): void {
     this.element.style.left = `${viewport.left + (viewport.right - viewport.left - bounds.width) / 2 - viewport.originLeft}px`;
-    const bottom = Math.max(viewport.top, viewport.bottom - bounds.height);
+    const threshold = viewport.bottom - controls - reserve;
     const above =
       target.kind === 'selection' &&
-      this.element.doc.activeElement !== this.commentInput &&
-      anchor.bottom + (this.element.querySelector('button')?.offsetHeight ?? 0) > bottom &&
-      anchor.top > viewport.top + bounds.height;
+      this.element.doc.activeElement !== this.#commentInput &&
+      anchor.bottom + (this.element.querySelector('button')?.offsetHeight ?? 0) > threshold &&
+      anchor.top > viewport.top + controls + reserve;
+    const space = above ? anchor.top - viewport.top : viewport.bottom - anchor.bottom;
+    const height = this.#fitTranslation(
+      !above,
+      this.translation.element.hasChildNodes(),
+      space - controls,
+      bounds.height,
+    );
+    const bottom = Math.max(viewport.top, viewport.bottom - height);
     const parent = this.element.offsetParent;
     // Let layout follow the keyboard even while the PDF renderer is busy.
     if (!above && parent !== null) {
@@ -1309,39 +1396,39 @@ export class AnnotationEditorPopover {
     }
   }
 
-  private placeActive(): void {
-    const placement = this.placement;
+  #placeActive(): void {
+    const placement = this.#placement;
     if (placement === null || this.active === null) return;
-    this.place(placement.anchor, placement.target);
+    this.#place(placement.anchor, placement.target);
   }
 
-  private observeLiveAnchor(request: AnnotationEditorPopoverRequest): void {
-    this.anchorResizeObserver?.disconnect();
+  #observeLiveAnchor(request: AnnotationEditorPopoverRequest): void {
+    this.#anchorResizeObserver?.disconnect();
     if (this.element.hasAttribute('data-docked')) {
       // Obsidian may shrink just the sidebar when the software keyboard opens.
-      if (this.dockScroller !== null) this.anchorResizeObserver?.observe(this.dockScroller);
-      this.anchorResizeObserver?.observe(this.element);
+      if (this.#dockScroller !== null) this.#anchorResizeObserver?.observe(this.#dockScroller);
+      this.#anchorResizeObserver?.observe(this.element);
       return;
     }
     if (request.resolveAnchor === undefined) return;
     const viewport = this.host.querySelector<HTMLElement>('[data-document-viewport]');
-    if (viewport !== null) this.anchorResizeObserver?.observe(viewport);
+    if (viewport !== null) this.#anchorResizeObserver?.observe(viewport);
   }
 
-  private scheduleLivePlacement(): void {
-    if (this.active === null || this.anchorFrame !== null) return;
+  #scheduleLivePlacement(): void {
+    if (this.active === null || this.#anchorFrame !== null) return;
     const owner = ownerWindow(this.host);
-    this.anchorFrame = owner.requestAnimationFrame(() => {
-      this.anchorFrame = null;
-      this.refreshLivePlacement();
+    this.#anchorFrame = owner.requestAnimationFrame(() => {
+      this.#anchorFrame = null;
+      this.#refreshLivePlacement();
     });
   }
 
-  private refreshLivePlacement(): void {
+  #refreshLivePlacement(): void {
     const request = this.active;
     if (request === null || this.element.hasAttribute('data-docked')) return;
     const viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host));
-    this.applyViewportConstraints(viewport);
+    this.#applyViewportConstraints(viewport);
     // Keyboard animation may temporarily detach the page during a refit.
     // A focused sheet is anchored to the viewport until editing finishes.
     const editingSheet =
@@ -1353,24 +1440,24 @@ export class AnnotationEditorPopover {
         this.close('external');
         return;
       }
-      this.placement = { anchor: rect, target: request.target };
+      this.#placement = { anchor: rect, target: request.target };
     }
-    this.resizeComment();
-    this.placeActive();
+    this.#resizeComment();
+    this.#placeActive();
   }
 
-  private cancelAnchorFrame(): void {
-    if (this.anchorFrame === null) return;
-    ownerWindow(this.host).cancelAnimationFrame(this.anchorFrame);
-    this.anchorFrame = null;
+  #cancelAnchorFrame(): void {
+    if (this.#anchorFrame === null) return;
+    ownerWindow(this.host).cancelAnimationFrame(this.#anchorFrame);
+    this.#anchorFrame = null;
   }
 
-  private stopLiveAnchor(): void {
-    this.cancelAnchorFrame();
-    this.anchorResizeObserver?.disconnect();
+  #stopLiveAnchor(): void {
+    this.#cancelAnchorFrame();
+    this.#anchorResizeObserver?.disconnect();
   }
 
-  private applyViewportConstraints(
+  #applyViewportConstraints(
     viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host)),
   ): void {
     if (this.element.hasAttribute('data-docked')) {
@@ -1393,7 +1480,7 @@ export class AnnotationEditorPopover {
     listener: (event: HTMLElementEventMap[K]) => void,
   ): void {
     target.addEventListener(type, listener);
-    this.cleanups.push(() => {
+    this.#cleanups.push(() => {
       target.removeEventListener(type, listener);
     });
   }
@@ -1403,7 +1490,7 @@ export class AnnotationEditorPopover {
     listener: (event: DocumentEventMap[K]) => void,
   ): void {
     this.host.ownerDocument.addEventListener(type, listener);
-    this.cleanups.push(() => {
+    this.#cleanups.push(() => {
       this.host.ownerDocument.removeEventListener(type, listener);
     });
   }
@@ -1474,13 +1561,15 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(value, Math.max(min, max)));
 }
 
-function isEditablePointerTarget(
+function allowsTextSelection(
   target: EventTarget | null,
   owner: ReturnType<typeof ownerWindow>,
 ): boolean {
   if (!(target instanceof owner.Element)) return false;
   return (
-    target.closest('input, textarea, [contenteditable]:not([contenteditable="false"])') !== null
+    target.closest(
+      'input, textarea, .abyss-translation, [contenteditable]:not([contenteditable="false"])',
+    ) !== null
   );
 }
 
@@ -1643,6 +1732,19 @@ function anchorInViewport(rect: DOMRect, viewport: FixedViewportBounds): boolean
     rect.bottom > viewport.top &&
     rect.top < viewport.bottom
   );
+}
+
+// The live anchor follows the focus line during a scroll. Keep the other
+// selected lines clear as well, including a backwards cross-page selection.
+function selectionExtent(focus: DOMRect, target: AnnotationEditorTarget): DOMRect {
+  if (target.kind !== 'selection') return focus;
+  const { clientRects } = target.selection;
+  const first = clientRects[0];
+  if (first === undefined || clientRects.length < 2) return focus;
+  const last = selectionAnchorRect(target.selection);
+  const top = Math.min(0, first.top - last.top);
+  const bottom = Math.max(0, first.bottom - last.bottom);
+  return new DOMRect(focus.x, focus.top + top, focus.width, focus.height + bottom - top);
 }
 
 function selectionAnchorRect(selection: TextSelection): TextSelection['clientRect'] {

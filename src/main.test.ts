@@ -8,6 +8,7 @@ import {
   TFile as MockTFile,
   View as MockView,
   Notice,
+  ToggleComponent,
   WorkspaceLeaf,
 } from 'obsidian-test-mocks/obsidian';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1404,6 +1405,61 @@ describe('AbyssDocumentsPlugin', () => {
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
 
+  it('waits for a delayed disable before reopening translation settings', async () => {
+    const entries = capturedMenuItems();
+    const session = documentSession('translation');
+    Object.assign(session.session, {
+      capabilities: new Set(['text-selection']),
+      annotationCapabilities: { canCopyText: true, readOnlyReason: null },
+    });
+    Object.assign(session.viewport, { selectionObserver: { onSelection: () => () => undefined } });
+    const reader = await loadedReader(DEFAULT_DATA, session);
+    const refresh = vi.spyOn(reader.view, 'refreshReadingSettings');
+    vi.spyOn(reader.plugin.app.workspace, 'getLeavesOfType').mockReturnValue([
+      { view: reader.view },
+    ] as unknown as ReturnType<typeof reader.plugin.app.workspace.getLeavesOfType>);
+    const toggles = vi.spyOn(ToggleComponent.prototype, 'constructor3__');
+    const dialogs: ReaderPreferencesModal[] = [];
+    vi.spyOn(ReaderPreferencesModal.prototype, 'open').mockImplementation(function (
+      this: ReaderPreferencesModal,
+    ) {
+      this.onOpen();
+      dialogs.push(this);
+    });
+    let finish!: () => void;
+    reader.saveData.mockReturnValueOnce(
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+    );
+    reader.view.contentEl.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    const menu = entries.find((entry) => entry.title === 'Translation…');
+    if (menu === undefined) throw new Error('Missing translation settings');
+    menu.click();
+    await vi.waitFor(() => {
+      expect(dialogs).toHaveLength(1);
+    });
+    const toggle = toggles.mock.contexts[0];
+    if (!(toggle instanceof ToggleComponent)) throw new Error('Missing switch');
+    toggle.onClick();
+    dialogs[0]?.contentEl.querySelector<HTMLButtonElement>('[data-action=save]')?.click();
+    dialogs[0]?.onClose();
+    menu.click();
+    await vi.waitFor(() => {
+      expect(reader.saveData).toHaveBeenCalledOnce();
+    });
+    expect(dialogs).toHaveLength(1);
+    finish();
+    await vi.waitFor(() => {
+      expect(dialogs).toHaveLength(2);
+    });
+    const reopened = toggles.mock.contexts[1];
+    if (!(reopened instanceof ToggleComponent)) throw new Error('Missing switch');
+    expect(reopened.getValue()).toBe(false);
+    expect(refresh).toHaveBeenCalledWith('translation');
+    dialogs[1]?.onClose();
+    if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
+  });
   it('applies a custom paper choice through the reader and refreshes other leaves', async () => {
     const entries = capturedMenuItems();
     const session = documentSession('theme');

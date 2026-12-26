@@ -1,4 +1,4 @@
-import { Notice, setIcon, type App } from 'obsidian';
+import { Notice, Setting, setIcon, type App } from 'obsidian';
 import {
   ANNOTATION_TOOLS,
   DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
@@ -16,9 +16,17 @@ import { ChoiceModal } from './choice-modal.js';
 import { createIconButton, updateIconButtonLabel } from './icon-button.js';
 import { DEFAULT_CUSTOM_PROFILE } from './reading-profiles.js';
 import { SortableRows } from './sortable-rows.js';
+import {
+  DEFAULT_TRANSLATION,
+  LANGUAGE_FALLBACKS,
+  TRANSLATION_LANGUAGES,
+  translationTarget,
+  type TranslationSettings,
+} from './translation-languages.js';
 
 interface Preferences {
   readonly annotationFormat?: string;
+  readonly translation?: TranslationSettings;
   readonly palette: readonly AnnotationPaletteEntry[];
   readonly custom: PageColors;
   readonly tools: readonly WritableAnnotationTool[];
@@ -31,6 +39,7 @@ type Change =
   | Pick<Preferences, 'custom'>
   | Pick<Preferences, 'palette'>
   | ToolPreferences
+  | { readonly translation: TranslationSettings }
   | { readonly annotationFormat: string };
 type Draft = () => Change | { error: string };
 
@@ -263,6 +272,36 @@ function customDraft(host: HTMLElement, colors: PageColors): Draft {
       : { custom: { background: paper.value, foreground: ink.value } };
 }
 
+function translationDraft(host: HTMLElement, value = DEFAULT_TRANSLATION): Draft {
+  const translation = { ...value };
+  const toggleLabel = 'Translate selections';
+  new Setting(host)
+    .setName(toggleLabel)
+    .setDesc('When enabled, the reader automatically sends selected text to Google Translate.')
+    .addToggle((toggle) => {
+      toggle.toggleEl.setAttribute('aria-label', toggleLabel);
+      toggle.setValue(value.enabled).onChange((enabled) => {
+        translation.enabled = enabled;
+      });
+    });
+  const label = 'Translate to';
+  new Setting(host).setName(label).addDropdown((dropdown) => {
+    dropdown.selectEl.setAttribute('aria-label', label);
+    const locale = translationTarget('auto');
+    const names = new Intl.DisplayNames(locale, { type: 'language', fallback: 'none' });
+    const name = (code: string): string => names.of(code) ?? LANGUAGE_FALLBACKS[code] ?? code;
+    dropdown.addOption('auto', `Obsidian language (${name(locale)})`);
+    const choices = TRANSLATION_LANGUAGES.map((code) => ({ code, label: name(code) }));
+    const order = new Intl.Collator(locale);
+    for (const choice of choices.sort((a, b) => order.compare(a.label, b.label)))
+      dropdown.addOption(choice.code, choice.label);
+    dropdown.setValue(value.targetLanguage).onChange((target) => {
+      translation.targetLanguage = target;
+    });
+  });
+  return () => ({ translation });
+}
+
 function formatDraft(host: HTMLElement, value = DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE): Draft {
   host.createDiv({
     cls: 'abyss-tool-hint',
@@ -342,10 +381,11 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
 
   private busy(active: boolean): void {
     this.committing = active;
+    this.contentEl.inert = active;
     this.contentEl.setAttribute('aria-busy', String(active));
-    for (const control of this.contentEl.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
-      'input,button,textarea',
-    ))
+    for (const control of this.contentEl.querySelectorAll<
+      HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement
+    >('input,button,textarea,select'))
       control.disabled = active;
   }
 
@@ -354,6 +394,7 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
     this.setTitle(
       {
         annotationFormat: 'Annotation format',
+        translation: 'Translation',
         tools: 'Customize tools',
         palette: 'Annotation colors',
         custom: 'Custom theme',
@@ -417,6 +458,7 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
     const palette = this.section === 'palette';
     let draft: Draft;
     if (this.section === 'annotationFormat') draft = formatDraft(host, data.annotationFormat);
+    else if (this.section === 'translation') draft = translationDraft(host, data.translation);
     else if (palette) {
       draft = paletteDraft(host, data.palette, (order) => {
         this.order?.unload();
@@ -458,6 +500,8 @@ export class ReaderPreferencesModal extends ChoiceModal<boolean> {
     save.addClass('mod-cta');
     const actions = this.actions(reset, save);
     host.append(actions);
-    host.querySelector<HTMLElement>('input,textarea')?.focus({ preventScroll: true });
+    host
+      .querySelector<HTMLElement>('input,textarea,[role=switch],select')
+      ?.focus({ preventScroll: true });
   }
 }

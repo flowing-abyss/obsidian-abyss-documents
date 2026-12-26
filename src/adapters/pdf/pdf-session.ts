@@ -30,6 +30,7 @@ const PDF_READ_CAPABILITIES: readonly DocumentCapability[] = [
   'reading-colors',
   'outline',
   'text-search',
+  'text-selection',
   'existing-annotations',
 ];
 

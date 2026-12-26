@@ -326,6 +326,44 @@ describe('ReaderShell', () => {
     expect(press('2')).toBe(false);
     shell.destroy();
   });
+  it('offers only translation in More for a narrow read-only selection surface', () => {
+    const entries = captureMenuItems();
+    const host = document.body.createDiv();
+    const send = vi.fn();
+    const shell = new ReaderShell(host, send);
+    const root = shell.toolbar.root;
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 44));
+    shell.configureSurface(
+      {
+        tabs: [],
+        pages: false,
+        layout: false,
+        zoom: false,
+        appearance: false,
+        annotationTools: false,
+        writable: false,
+        exportAnnotations: false,
+        translation: true,
+      },
+      undefined,
+    );
+    shell.toolbar.setPreferences({ background: '#ffffff', foreground: '#000000' }, []);
+    const more = root.querySelector<HTMLButtonElement>('[data-control=overflow]');
+    expect(root.hidden).toBe(false);
+    expect(more?.hidden).toBe(false);
+    more?.click();
+    expect(entries.map((entry) => entry.title)).toEqual(['Translation…']);
+    entries[0]?.click();
+    expect(send).toHaveBeenCalledExactlyOnceWith({
+      type: 'edit-preferences',
+      section: 'translation',
+    });
+    shell.configureSurface({ ...shell.features, translation: false }, undefined);
+    expect(root.hidden).toBe(true);
+    shell.destroy();
+    host.remove();
+  });
+
   it('keeps Customize tools reachable at 320px with no pinned tools and ignores stale choices', () => {
     const entries = captureMenuItems();
     const host = document.body.createDiv();

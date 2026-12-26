@@ -8,6 +8,11 @@ import {
 import { annotationTemplateError } from './reader/annotation-template.js';
 import { DEFAULT_CUSTOM_PROFILE } from './reader/reading-profiles.js';
 import {
+  DEFAULT_TRANSLATION,
+  TRANSLATION_LANGUAGES,
+  type TranslationSettings,
+} from './reader/translation-languages.js';
+import {
   ANNOTATION_TOOLS,
   DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
   DEFAULT_PALETTE,
@@ -22,6 +27,7 @@ import {
 export interface PluginData extends ReadingPreferences {
   readonly schemaVersion: 3;
   readonly annotationFormat: string;
+  readonly translation?: TranslationSettings;
   readonly tools: readonly WritableAnnotationTool[];
   readonly toolOrder?: readonly WritableAnnotationTool[];
   readonly palette: readonly AnnotationPaletteEntry[];
@@ -31,6 +37,7 @@ export interface PluginData extends ReadingPreferences {
 export const DEFAULT_DATA: PluginData = {
   schemaVersion: 3,
   annotationFormat: DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
+  translation: DEFAULT_TRANSLATION,
   tools: DEFAULT_TOOLS,
   palette: DEFAULT_PALETTE,
   custom: {
@@ -132,10 +139,18 @@ function readData(value: unknown): PluginData {
   if (data['schemaVersion'] !== DEFAULT_DATA.schemaVersion) return DEFAULT_DATA;
   const palette = data['palette'];
   const toolOrder = readTools(data['toolOrder']);
+  const { enabled, targetLanguage } = record(data['translation']);
   const { background, foreground } = record(data['custom']);
   return {
     schemaVersion: DEFAULT_DATA.schemaVersion,
     annotationFormat: readAnnotationFormat(data),
+    translation: {
+      enabled: enabled !== false,
+      targetLanguage:
+        typeof targetLanguage === 'string' && TRANSLATION_LANGUAGES.includes(targetLanguage)
+          ? targetLanguage
+          : DEFAULT_TRANSLATION.targetLanguage,
+    },
     tools: readTools(data['tools']) ?? DEFAULT_TOOLS,
     ...(toolOrder === undefined ? {} : { toolOrder }),
     custom:

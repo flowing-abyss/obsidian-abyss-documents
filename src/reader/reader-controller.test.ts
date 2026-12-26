@@ -2950,6 +2950,128 @@ describe('ReaderController', () => {
     await controller.close();
   });
 
+  it.each([true, false, undefined])(
+    'limits automatic translation to copyable selections (copy=%s)',
+    async (canCopyText) => {
+      const [file] = files('Books/Selection.pdf');
+      if (file === undefined) throw new Error('Missing fixture');
+      const view = interactiveViewport();
+      const doc = session(file.path, view);
+      Object.assign(doc.value, {
+        annotationCapabilities: { canCopyText, readOnlyReason: null },
+        capabilities: new Set(['annotation-write', 'text-selection']),
+      });
+      const shell = capturingShellFactory();
+      const translate = vi.fn(async () => ({ text: 'Перевод', alternatives: ['вариант'] }));
+      const editPreferences = vi.fn(async () => true);
+      const settings = { enabled: true, targetLanguage: 'ru' };
+      const controller = new ReaderController(
+        new DocumentAdapterRegistry([adapterFor(file.path, doc).value]),
+        shell.createShell,
+        undefined,
+        { translation: { translate, settings: () => settings }, editPreferences },
+      );
+      await controller.open(file, createDiv());
+      shell.send({ type: 'edit-preferences', section: 'translation' });
+      expect(editPreferences).toHaveBeenCalledTimes(canCopyText === true ? 1 : 0);
+      view.emitSelection(pdfSelection());
+      const root = shell.created.root;
+      const comment = root.querySelector('textarea');
+      expect(comment).not.toBeNull();
+      if (canCopyText === true) {
+        await vi.waitFor(() => {
+          expect(root.querySelector('.abyss-translation')?.textContent).toBe('Переводвариант');
+        });
+        expect(translate).toHaveBeenCalledExactlyOnceWith(
+          'Selected text',
+          'ru',
+          expect.any(AbortSignal),
+        );
+        expect(root.querySelector('textarea')).toBe(comment);
+        settings.targetLanguage = 'de';
+        controller.refreshReadingSettings('translation');
+        await vi.waitFor(() => {
+          expect(translate).toHaveBeenLastCalledWith(
+            'Selected text',
+            'de',
+            expect.any(AbortSignal),
+          );
+        });
+        settings.enabled = false;
+        controller.refreshReadingSettings('translation');
+        expect(root.querySelector('.abyss-translation')?.textContent).toBe('');
+        view.emitSelection(pdfSelection('second'));
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 240));
+      expect(translate).toHaveBeenCalledTimes(canCopyText === true ? 2 : 0);
+      expect(view.commitSelection).not.toHaveBeenCalled();
+      await controller.close();
+    },
+  );
+
+  it('uses the selection feed without requiring annotation writes, releases it on close', async () => {
+    const [file] = files('Books/Read.epub');
+    if (file === undefined) throw new Error('Missing fixture');
+    const view = viewport();
+    const doc = session(file.path, view);
+    Object.assign(doc.value, {
+      annotationCapabilities: { canCopyText: true, readOnlyReason: { message: 'Read only' } },
+      capabilities: new Set(['text-selection']),
+    });
+    const listeners = new Set<(s: PdfTextSelection | null) => void>();
+    const retain = vi.fn(() => true);
+    const release = vi.fn(() => true);
+    const emit = (selection: PdfTextSelection | null) => {
+      listeners.forEach((listener) => {
+        listener(selection);
+      });
+    };
+    Object.assign(view.value, {
+      selectionObserver: {
+        retain,
+        release,
+        onSelection(listener: (s: PdfTextSelection | null) => void) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      },
+    });
+    const shell = capturingShellFactory();
+    const settings = { enabled: true, targetLanguage: 'fr' };
+    const translate = vi.fn(async () => ({ text: 'Texte', alternatives: [] }));
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, doc).value]),
+      shell.createShell,
+      undefined,
+      { translation: { translate, settings: () => settings } },
+    );
+    controller.setTranslationActive(false);
+    await controller.open(file, createDiv());
+    emit(pdfSelection());
+    expect(shell.created.annotationEditorOpen).toBe(false);
+    expect(retain).not.toHaveBeenCalled();
+    controller.setTranslationActive(true);
+    const source = pdfSelection();
+    emit(source);
+    await vi.waitFor(() => {
+      expect(shell.created.root.querySelector('.abyss-translation')?.textContent).toBe('Texte');
+    });
+    expect(shell.created.root.querySelector('.abyss-annotation-editor-comment:enabled')).toBeNull();
+    expect(shell.created.root.querySelector('[data-editor-color]')).toBeNull();
+    expect(retain).toHaveBeenCalledExactlyOnceWith(source.token);
+    emit(null);
+    expect(release).toHaveBeenCalledExactlyOnceWith(source.token);
+    expect(shell.created.annotationEditorOpen).toBe(false);
+    controller.setTranslationActive(false);
+    emit(pdfSelection());
+    expect(shell.created.annotationEditorOpen).toBe(false);
+    controller.setTranslationActive(true);
+    emit(pdfSelection());
+    await controller.close();
+    expect(listeners.size).toBe(0);
+    expect(translate).toHaveBeenCalledTimes(1);
+  });
+
   it('integrates selection-first actions and Quick Highlight without intercepting native drawing tools', async () => {
     const [pdf] = files('Books/Selection-first.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');

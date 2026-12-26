@@ -409,7 +409,10 @@ export class AnnotationInteractionController {
     } else this.interaction.releaseSelection?.(selection.token);
   }
 
-  private handleAnnotationFocus(focus: AnnotationFocus | null): void {
+  private handleAnnotationFocus(
+    focus: AnnotationFocus | null,
+    stickySelection?: TextSelection,
+  ): void {
     if (this.ignoreAnnotationFocus(focus)) return;
     const first = focus?.annotations[0];
     if (focus === null || first === undefined) {
@@ -427,6 +430,7 @@ export class AnnotationInteractionController {
     let opened: boolean;
     try {
       const request: AnnotationEditorPopoverRequest = {
+        stickySelection,
         color: first.color ?? undefined,
         focusComment: focus.focusComment,
         onClose: (reason, context) => {
@@ -594,7 +598,10 @@ export class AnnotationInteractionController {
     this.interaction.releaseSelection?.(creation.selection.token);
     if (!materializeEditor && this.stickyArmed && this.queuedStickySelection === null) {
       const { left: x, bottom: y } = creation.selection.clientRect;
-      this.handleAnnotationFocus({ annotations: [result], editable: true, position: { x, y } });
+      this.handleAnnotationFocus(
+        { annotations: [result], editable: true, position: { x, y } },
+        creation.selection,
+      );
     }
   }
 

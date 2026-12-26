@@ -1,5 +1,9 @@
 import type { TFile } from 'obsidian';
-import type { AnnotationEditor, AnnotationInteraction } from './annotation-interaction.js';
+import type {
+  AnnotationEditor,
+  AnnotationInteraction,
+  TextSelection,
+} from './annotation-interaction.js';
 import type { AnnotationGeometry, AnnotationSink, DocumentAnnotation } from './annotations.js';
 import type { ReaderLayout, ReaderScale, ReadingAppearance } from './reading.js';
 
@@ -11,6 +15,7 @@ export type DocumentCapability =
   | 'reading-colors'
   | 'outline'
   | 'text-search'
+  | 'text-selection'
   | 'annotation-snapshots'
   | 'existing-annotations'
   | 'annotation-write'
@@ -153,6 +158,12 @@ export interface DocumentViewport {
   restoreReadingAnchor?(location: DocumentLocation): void;
   indicateAnnotation?(id: string): boolean;
   indicateLocation?(location: DocumentLocation, target: NavigationTarget): void;
+  readonly selectionObserver?: {
+    onSelection(listener: (selection: TextSelection | null) => void): () => void;
+    retain?(token: string): boolean;
+    release?(token: string): boolean;
+    resolveAnchor?(token: string): DOMRect | null;
+  };
   readonly annotationTargets?: AnnotationTargets;
   readonly annotationEditor?: AnnotationEditor | null;
   readonly annotationInteraction?: AnnotationInteraction | null;

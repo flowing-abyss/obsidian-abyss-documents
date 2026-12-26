@@ -143,6 +143,7 @@
 }
 
 .abyss-documents .abyss-option-preview[data-preview='format'],
+.abyss-documents .abyss-option-preview[data-preview='translation'],
 .abyss-documents .abyss-option-preview[data-preview='tools'],
 .abyss-documents .abyss-option-preview[data-preview='export'] {
   --icon-size: var(--icon-s);

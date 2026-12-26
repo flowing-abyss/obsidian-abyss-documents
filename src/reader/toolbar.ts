@@ -21,7 +21,7 @@ import { applyInputHints } from './text-editing-guard.js';
 export type ReaderToolbarIntent =
   | {
       readonly type: 'edit-preferences';
-      readonly section: 'palette' | 'custom' | 'tools' | 'annotationFormat';
+      readonly section: 'palette' | 'custom' | 'tools' | 'annotationFormat' | 'translation';
     }
   | { readonly type: 'toggle-image-inversion' }
   | { readonly type: 'toggle-sidebar' }
@@ -225,19 +225,22 @@ export class ReaderToolbar {
 
   setPreferences(custom: PageColors, palette: readonly AnnotationPaletteEntry[]): void {
     this.preferences = { custom, palette };
-    this.updateOverflow(this.available);
+    this.setFeatures(this.available);
   }
 
   private canEditAnnotationPreferences(features: ReaderFeatures): boolean {
     return features.writable && this.preferences !== undefined;
   }
 
-  private updateOverflow(features: ReaderFeatures): void {
-    const persistent =
-      features.layout ||
-      features.appearance ||
+  private hasDocumentActions(features: ReaderFeatures): boolean {
+    return (
       features.exportAnnotations ||
-      this.canEditAnnotationPreferences(features);
+      (this.preferences !== undefined && (features.writable || features.translation === true))
+    );
+  }
+
+  private updateOverflow(features: ReaderFeatures): void {
+    const persistent = features.layout || features.appearance || this.hasDocumentActions(features);
     this.overflow.hidden = !(persistent || features.zoom || features.writable);
     if (persistent) delete this.overflow.dataset['overflow'];
     else if (features.zoom && features.writable) this.overflow.dataset['overflow'] = 'both';
@@ -442,32 +445,36 @@ export class ReaderToolbar {
   }
 
   private addDocumentActions(menu: Menu): void {
-    const palette = this.available.writable ? this.preferences?.palette : undefined;
-    if (palette === undefined && !this.available.exportAnnotations) return;
-    if (this.available.layout || this.available.appearance) menu.addSeparator();
-    if (palette !== undefined) {
-      menu.addItem((item) =>
-        item
-          .setTitle(this.paletteTitle(palette))
-          .setSection('abyss-documents-actions')
-          .onClick(() => {
-            this.onIntent({ type: 'edit-preferences', section: 'palette' });
-          }),
-      );
-    }
-    if (this.preferences !== undefined) {
-      const { title, preview } = this.previewTitle('format', 'Annotation format…');
-      setIcon(preview, 'text-quote');
+    if (!this.hasDocumentActions(this.available)) return;
+    const { layout, appearance, writable, exportAnnotations, translation } = this.available;
+    if (layout || appearance) menu.addSeparator();
+    const add = (
+      section: 'translation' | 'palette' | 'annotationFormat',
+      title: DocumentFragment,
+    ): void => {
       menu.addItem((item) =>
         item
           .setTitle(title)
           .setSection('abyss-documents-actions')
           .onClick(() => {
-            this.onIntent({ type: 'edit-preferences', section: 'annotationFormat' });
+            this.onIntent({ type: 'edit-preferences', section });
           }),
       );
+    };
+    if (this.preferences !== undefined) {
+      if (translation === true) {
+        const { title, preview } = this.previewTitle('translation', 'Translation…');
+        setIcon(preview, 'languages');
+        add('translation', title);
+      }
+      if (writable) add('palette', this.paletteTitle(this.preferences.palette));
+      if (writable || exportAnnotations) {
+        const { title, preview } = this.previewTitle('format', 'Annotation format…');
+        setIcon(preview, 'text-quote');
+        add('annotationFormat', title);
+      }
     }
-    if (this.available.exportAnnotations) this.addExportChoice(menu);
+    if (exportAnnotations) this.addExportChoice(menu);
   }
 
   private paletteTitle(palette: readonly AnnotationPaletteEntry[]): DocumentFragment {

@@ -1,6 +1,6 @@
 import { isComposing } from '@ui-sdk/core';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
-import type { AnnotationTargets } from '../document-core/document.js';
+import type { AnnotationTargets, DocumentViewport } from '../document-core/document.js';
 import type { ReaderLayout } from '../document-core/reading.js';
 import type { AnnotationPaletteEntry, WritableAnnotationTool } from '../settings.js';
 import { FocusReturn, PoliteAnnouncer } from './a11y.js';
@@ -24,6 +24,7 @@ import type { AnnotationSuggestionProvider } from './link-suggestions.js';
 import { PageTurns } from './page-turns.js';
 import { type ReaderFeatures } from './reader-features.js';
 import type { ObsidianTheme } from './reading-profiles.js';
+import type { SelectionTranslation } from './selection-translation.js';
 import { ReaderSidebar, type ReaderSidebarCallbacks, type ReaderSidebarTab } from './sidebar.js';
 import { ReaderToolbar, type ReaderToolbarIntent } from './toolbar.js';
 
@@ -206,6 +207,36 @@ export class ReaderShell implements AnnotationInteractionHost {
 
   get annotationToolbar(): AnnotationToolbar | null {
     return this.annotationToolbarValue;
+  }
+
+  get translation(): SelectionTranslation {
+    return this.annotationEditor.translation;
+  }
+
+  observeReadOnlySelection(observer: NonNullable<DocumentViewport['selectionObserver']>): void {
+    const palette: readonly AnnotationPaletteEntry[] = [];
+    this.cleanups.push(
+      observer.onSelection((selection) => {
+        if (selection === null || !this.translation.enabled) {
+          this.annotationEditor.closeTranslationOnly();
+          return;
+        }
+        const opened = this.openAnnotationEditor({
+          target: { kind: 'selection', selection, translationOnly: true },
+          palette,
+          resolveAnchor:
+            observer.resolveAnchor !== undefined
+              ? () => observer.resolveAnchor?.(selection.token) ?? null
+              : undefined,
+          onClose: () => observer.release?.(selection.token),
+          onUpdate: () => false,
+          onCreate: () => 'dismissed',
+          onDelete: () => false,
+        });
+        // Selecting a translation replaces the native document range.
+        if (opened) observer.retain?.(selection.token);
+      }),
+    );
   }
 
   get annotationEditorOpen(): boolean {

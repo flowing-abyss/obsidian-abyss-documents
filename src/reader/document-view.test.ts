@@ -405,6 +405,23 @@ describe('AbyssDocumentView', () => {
     view.unload();
   });
 
+  it('does not resume translation in the most recent PDF when a sidebar has focus', () => {
+    const setTranslationActive = vi.fn();
+    const { view, leaf } = viewFixture({ ...controller().reader, setTranslationActive });
+    const workspace = view.app.workspace;
+    vi.spyOn(workspace, 'getMostRecentLeaf').mockReturnValue(leaf);
+    const active = vi.spyOn(workspace, 'getActiveViewOfType').mockReturnValue(null);
+    const owner = view.contentEl.doc;
+    view.load();
+    vi.spyOn(owner, 'hidden', 'get').mockReturnValue(false);
+    owner.dispatchEvent(new Event('visibilitychange'));
+    expect(setTranslationActive).toHaveBeenLastCalledWith(false);
+    active.mockReturnValue(view);
+    owner.dispatchEvent(new Event('visibilitychange'));
+    expect(setTranslationActive).toHaveBeenLastCalledWith(true);
+    view.unload();
+  });
+
   it('requests a reading position checkpoint only when moving to the background', () => {
     const checkpointReadingPosition = vi.fn();
     const { view } = viewFixture({ ...controller().reader, checkpointReadingPosition });

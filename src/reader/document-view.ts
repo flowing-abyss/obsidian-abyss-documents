@@ -31,8 +31,9 @@ export interface ReaderViewController {
   supportsTab?(tab: 'outline' | 'search'): boolean;
   showOutline(): void;
   searchDocument(): void;
-  refreshReadingSettings(field?: keyof ReadingPreferences): void;
+  refreshReadingSettings(field?: keyof ReadingPreferences | 'translation'): void;
   resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean>;
+  setTranslationActive?(active: boolean): void;
   setReadingMode?(enabled: boolean): void;
   checkpointReadingPosition?(): void;
   canSaveDocument?(): boolean;
@@ -68,6 +69,9 @@ export class AbyssDocumentView extends FileView {
     const owner = this.contentEl.doc;
     this.contentEl.addClass('abyss-documents');
     this.registerDomEvent(owner, 'visibilitychange', () => {
+      this.controller.setTranslationActive?.(
+        !owner.hidden && this.app.workspace.getActiveViewOfType(AbyssDocumentView) === this,
+      );
       if (owner.hidden) this.controller.checkpointReadingPosition?.();
     });
     this.watchTabChanges();
@@ -108,10 +112,12 @@ export class AbyssDocumentView extends FileView {
   private watchTabChanges(): void {
     const workspace = this.app.workspace;
     let active = workspace.getMostRecentLeaf() === this.leaf;
+    this.controller.setTranslationActive?.(active);
     this.registerEvent(
       workspace.on('active-leaf-change', (leaf) => {
         const wasActive = active;
         active = leaf === this.leaf;
+        this.controller.setTranslationActive?.(active);
         if (wasActive && !active) {
           this.controller.setReadingMode?.(false);
           this.controller.checkpointReadingPosition?.();
@@ -269,7 +275,7 @@ export class AbyssDocumentView extends FileView {
     this.controller.setAnnotationLoadTestFault(fault);
   }
 
-  refreshReadingSettings(field?: keyof ReadingPreferences): void {
+  refreshReadingSettings(field?: keyof ReadingPreferences | 'translation'): void {
     this.controller.refreshReadingSettings(field);
   }
 

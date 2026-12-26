@@ -8,6 +8,7 @@ import {
   AnnotationEditorPopover,
   type AnnotationEditorUpdate,
 } from './annotation-editor-popover.js';
+import type { Translate } from './translation.js';
 
 const iconMocks = vi.hoisted(() => ({ setIcon: vi.fn(), setTooltip: vi.fn() }));
 
@@ -104,6 +105,144 @@ function editComment(popover: AnnotationEditorPopover, value: string): void {
 }
 
 describe('AnnotationEditorPopover', () => {
+  it('keeps the annotation controls mounted and ignores a late translation when touch handles move', async () => {
+    vi.useFakeTimers();
+    try {
+      const popover = new AnnotationEditorPopover(document.body.createDiv());
+      const first = deferred<{ text: string; alternatives: string[] }>();
+      const translate = vi
+        .fn<Translate>()
+        .mockReturnValueOnce(first.promise)
+        .mockResolvedValueOnce({ text: '<b>Ouvrage</b>', alternatives: ['livre', 'volume'] });
+      popover.translation.service = {
+        translate,
+        settings: () => ({ enabled: true, targetLanguage: 'fr' }),
+      };
+      const show = (token: string): void => {
+        popover.open(
+          editorRequest({
+            kind: 'selection',
+            selection: { ...selection(), token, text: token, adjustable: true },
+          }),
+        );
+      };
+      show('initial');
+      const control = popover.element.querySelector('textarea');
+      await vi.advanceTimersByTimeAsync(250);
+      show('adjusted');
+      show('final');
+      await vi.advanceTimersByTimeAsync(250);
+      expect(translate).toHaveBeenCalledTimes(2);
+      expect(translate.mock.calls[0]?.[2].aborted).toBe(true);
+      first.resolve({ text: 'obsolete', alternatives: [] });
+      await vi.advanceTimersByTimeAsync(1);
+      expect(popover.translation.element.textContent).toBe('<b>Ouvrage</b>livre · volume');
+      expect(popover.translation.element.querySelector('b')).toBeNull();
+      const lines = Array.from(popover.translation.element.children);
+      expect(lines).toHaveLength(2);
+      for (const line of lines) {
+        const pointer = new Event('pointerdown', { bubbles: true, cancelable: true });
+        line.dispatchEvent(pointer);
+        expect(pointer.defaultPrevented).toBe(false);
+      }
+      expect(popover.isOpen).toBe(true);
+      expect(translate).toHaveBeenCalledTimes(2);
+      expect(popover.element.querySelector('textarea')).toBe(control);
+      popover.open(editorRequest({ kind: 'annotation', annotation: editableAnnotation() }));
+      expect(popover.translation.element.textContent).toBe('');
+      popover.destroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('contains failures and oversized selections inside the current panel without disclosing text', async () => {
+    const popover = new AnnotationEditorPopover(document.body.createDiv());
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const translate = vi.fn().mockRejectedValue(new Error('Sensitive'));
+    popover.translation.service = {
+      translate,
+      settings: () => ({ enabled: true, targetLanguage: 'ru' }),
+    };
+    for (const text of ['Sensitive', 'x'.repeat(5001)]) {
+      popover.open(editorRequest({ kind: 'selection', selection: { ...selection(), text } }));
+      await vi.waitFor(() => {
+        expect(popover.translation.element.textContent).toBe(
+          text.length > 5000 ? 'Select up to 5,000 characters.' : 'Translation unavailable.',
+        );
+      });
+    }
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('Sensitive');
+    expect(popover.isOpen).toBe(true);
+    popover.destroy();
+  });
+
+  it('drops skipped read-only translations and deactivates pending results without clearing the range', async () => {
+    const popover = new AnnotationEditorPopover(document.body.createDiv());
+    const selectionRange = document.getSelection();
+    if (selectionRange === null) throw new Error('Missing selection');
+    const remove = vi.spyOn(selectionRange, 'removeAllRanges');
+    const settings = { enabled: true, targetLanguage: 'en' };
+    popover.translation.service = {
+      translate: vi.fn().mockResolvedValue(null),
+      settings: () => settings,
+    };
+    const show = (): void => {
+      popover.open(
+        editorRequest({ kind: 'selection', selection: selection(), translationOnly: true }),
+      );
+    };
+    show();
+    await vi.waitFor(() => {
+      expect(popover.isOpen).toBe(false);
+    });
+    show();
+    settings.enabled = false;
+    popover.translation.refresh();
+    expect(popover.isOpen).toBe(false);
+    settings.enabled = true;
+    show();
+    popover.translation.setActive(false);
+    expect(popover.isOpen).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    popover.destroy();
+  });
+  it('keeps controls above the first selected line as a delayed result expands upward', async () => {
+    const host = document.body.createDiv();
+    const viewport = host.createDiv({ attr: { 'data-document-viewport': '' } });
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 500, 700));
+    const editor = new AnnotationEditorPopover(host);
+    const translate = vi.fn<Translate>().mockResolvedValue({ text: 'texte', alternatives: [] });
+    editor.translation.service = {
+      translate,
+      settings: () => ({ enabled: true, targetLanguage: 'fr' }),
+    };
+    const result = editor.translation.element;
+    vi.spyOn(result, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 250, result.hasChildNodes() ? 80 : 0),
+    );
+    vi.spyOn(editor.element, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, 270, result.hasChildNodes() ? 220 : 140),
+    );
+    const first = new DOMRect(40, 400, 300, 20);
+    const last = new DOMRect(40, 610, 140, 20);
+    editor.open(
+      editorRequest({
+        kind: 'selection',
+        selection: { ...selection(), text: 'The science of\nreading', clientRects: [first, last] },
+      }),
+    );
+    const top = Number.parseFloat(editor.element.style.top);
+    expect(top + 140).toBeLessThan(400);
+    await vi.waitFor(() => {
+      expect(result.textContent).toBe('texte');
+    });
+    expect(translate.mock.calls[0]?.[0]).toBe('The science of reading');
+    expect(editor.element.hasAttribute('data-translate-up')).toBe(true);
+    expect(Number.parseFloat(editor.element.style.top) + 80).toBe(top);
+    editor.destroy();
+    host.remove();
+  });
   it('switches one text mark in place without dropping the pending comment or accepting a failed switch', () => {
     const popover = new AnnotationEditorPopover(document.body.createDiv());
     const annotation = editableAnnotation();

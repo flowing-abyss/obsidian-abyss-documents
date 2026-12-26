@@ -1885,3 +1885,58 @@
   outline: 2px solid var(--interactive-accent);
   outline-offset: 2px;
 }
+
+.abyss-documents .abyss-translation {
+  grid-column: 1 / -1;
+
+  /* stylelint-disable-next-line property-no-vendor-prefix -- Older iOS WebViews require the prefixed form to enable text selection. */
+  -webkit-user-select: text;
+  user-select: text;
+  cursor: text;
+  min-width: 0;
+  max-height: 160px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: var(--size-2-1) var(--size-4-1);
+  font-size: var(--font-ui-medium);
+  line-height: 1.45;
+  color: var(--text-normal);
+  white-space: pre-wrap;
+
+  /* The local layers cover each shadow when that edge of the text is visible. */
+  background:
+    linear-gradient(var(--background-primary) 40%, transparent) top / 100% 14px no-repeat local,
+    linear-gradient(transparent, var(--background-primary) 60%) bottom / 100% 14px no-repeat local,
+    linear-gradient(var(--background-modifier-border), transparent) top / 100% 5px no-repeat scroll,
+    linear-gradient(transparent, var(--background-modifier-border)) bottom / 100% 5px no-repeat
+      scroll;
+}
+
+.abyss-documents .abyss-translation-terms {
+  font-size: var(--font-ui-small);
+  color: var(--text-muted);
+}
+
+.abyss-documents .abyss-translation:empty {
+  display: none;
+}
+
+.abyss-documents [data-translate-up] > .abyss-translation {
+  grid-row: 1;
+}
+
+.abyss-documents
+  [data-translate-up]
+  > :is(.abyss-annotation-editor-actions, .abyss-annotation-editor-palette) {
+  grid-row: 2;
+}
+
+.abyss-documents [data-translation-only] > .abyss-translation {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.abyss-documents [data-translation-only] > .abyss-annotation-editor-actions {
+  grid-row: 1;
+}

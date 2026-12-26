@@ -110,6 +110,7 @@ import {
 } from './reading-profiles.js';
 import type { SaveConflictAction } from './save-conflict-modal.js';
 import { SaveFailureNoticeBoundary } from './save-failure-boundary.js';
+import type { TranslationService } from './selection-translation.js';
 import type { ReaderSidebarCallbacks, ReaderSidebarTab } from './sidebar.js';
 
 export type ShellFactory = (
@@ -189,8 +190,9 @@ const DEFAULT_PROFILE_STATE: ReaderProfileState = {
 };
 
 interface ReaderControllerServices {
+  readonly translation?: TranslationService;
   readonly editPreferences?: (
-    section: 'tools' | 'palette' | 'custom' | 'annotationFormat',
+    section: 'tools' | 'palette' | 'custom' | 'annotationFormat' | 'translation',
     available: readonly WritableAnnotationTool[],
   ) => Promise<boolean>;
   readonly annotationCache?: AnnotationCache;
@@ -477,6 +479,7 @@ export class ReaderController {
   }
 
   private requestOpen(file: TFile, host: HTMLElement, discardCurrent: boolean): Promise<void> {
+    this.clearTranslation();
     this.lifecycleRequestGeneration += 1;
     this.activeOpen?.abort();
     const abortController = new AbortController();
@@ -485,6 +488,7 @@ export class ReaderController {
   }
 
   async close(): Promise<void> {
+    this.clearTranslation();
     // Capture a pending scroll while the host can still be measured.
     const ownsPosition = this.ownsReadingPosition();
     if (ownsPosition) this.cancelPositionTimer?.();
@@ -529,6 +533,17 @@ export class ReaderController {
     return this.session !== null && this.shell?.features.tabs.includes(tab) === true;
   }
 
+  #translationActive = true;
+
+  private clearTranslation(): void {
+    this.shell?.translation.clear();
+  }
+
+  setTranslationActive(active: boolean): void {
+    this.#translationActive = active;
+    this.shell?.translation.setActive(active);
+  }
+
   setReadingMode(enabled: boolean): void {
     this.shell?.setReadingMode(enabled);
   }
@@ -542,10 +557,14 @@ export class ReaderController {
   }
 
   private syncReadingPreference(
-    field: keyof ReadingPreferences,
+    field: keyof ReadingPreferences | 'translation',
     viewport: DocumentViewport,
     shell: ReaderShell,
   ): void {
+    if (field === 'translation') {
+      shell.translation.refresh();
+      return;
+    }
     if (field === 'layout' && shell.features.layout) {
       const layout = this.profileState.layout;
       if (
@@ -570,7 +589,7 @@ export class ReaderController {
     else viewport.imagesInverted = saved;
   }
 
-  refreshReadingSettings(field?: keyof ReadingPreferences): void {
+  refreshReadingSettings(field?: keyof ReadingPreferences | 'translation'): void {
     const viewport = this.viewport;
     const shell = this.shell;
     const session = this.session;
@@ -853,9 +872,19 @@ export class ReaderController {
     if (this.services.annotationTransfer !== undefined && hasAnnotationListing(session))
       viewport.setAnnotationDrag?.((target) => this.preparePageDrag(target, session, shell));
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
+    this.activateTranslation(viewport, shell);
     if (canWriteAnnotations(session)) this.activateNativeSave(session);
     this.observeEditorClose(session, shell);
     return unsubscribeViewport;
+  }
+
+  private activateTranslation(viewport: DocumentViewport, shell: ReaderShell): void {
+    const service = this.services.translation;
+    if (shell.features.translation !== true || service === undefined) return;
+    shell.translation.service = service;
+    shell.translation.setActive(this.#translationActive);
+    if (this.annotationInteractionController === null && viewport.selectionObserver !== undefined)
+      shell.observeReadOnlySelection(viewport.selectionObserver);
   }
 
   private configurePreferences(shell: ReaderShell): void {
@@ -2282,7 +2311,7 @@ export class ReaderController {
   }
 
   private editPreferences(
-    section: 'tools' | 'custom' | 'palette' | 'annotationFormat',
+    section: 'tools' | 'custom' | 'palette' | 'annotationFormat' | 'translation',
     features: ReaderFeatures,
   ): void {
     const available = {
@@ -2290,6 +2319,7 @@ export class ReaderController {
       palette: features.writable,
       tools: features.writable,
       annotationFormat: features.writable || features.exportAnnotations,
+      translation: features.translation === true,
     };
     if (!available[section]) return;
     const session = this.session;

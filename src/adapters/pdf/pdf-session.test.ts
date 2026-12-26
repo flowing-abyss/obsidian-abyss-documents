@@ -211,6 +211,7 @@ describe('PdfDocumentSession', () => {
         'reading-colors',
         'outline',
         'text-search',
+        'text-selection',
         'existing-annotations',
         'annotation-write',
       ]),

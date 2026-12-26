@@ -9,6 +9,37 @@ function setup(value: unknown) {
   return { store: new PluginDataStore(persistence), ...persistence };
 }
 describe('reader preferences', () => {
+  it('follows the Obsidian language by default without rewriting older data', async () => {
+    for (const data of [null, { schemaVersion: 3 }]) {
+      const { store, saveData } = setup(data);
+      expect((await store.load()).translation).toEqual({ enabled: true, targetLanguage: 'auto' });
+      expect(saveData).not.toHaveBeenCalled();
+    }
+  });
+
+  it('keeps translation off across unrelated changes and discards unknown fields', async () => {
+    const { store, saveData } = setup({
+      schemaVersion: 3,
+      translation: { enabled: false, targetLanguage: 'fr', extra: 'discard' },
+    });
+    await store.load();
+    await store.update((data) => ({ ...data, profile: 'dark' }));
+    const saved = saveData.mock.calls[0]?.[0];
+    expect(saved?.translation).toEqual({ enabled: false, targetLanguage: 'fr' });
+    expect((await setup(saved).store.load()).translation).toEqual(saved?.translation);
+  });
+
+  it.each([['invalid'], [null], [['fr']]])(
+    'keeps translation off with malformed language %j',
+    async (targetLanguage) => {
+      const { store } = setup({
+        schemaVersion: 3,
+        translation: { enabled: false, targetLanguage },
+      });
+      expect((await store.load()).translation).toEqual({ enabled: false, targetLanguage: 'auto' });
+    },
+  );
+
   it('defaults just the format when a stored template is invalid', async () => {
     const { store } = setup({ schemaVersion: 3, annotationFormat: '{{typo}}', tools: [] });
     const data = await store.load();

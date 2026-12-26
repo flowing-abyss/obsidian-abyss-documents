@@ -44,6 +44,8 @@ import { DEFAULT_CUSTOM_PROFILE } from './reader/reading-profiles.js';
 import { SaveConflictModal } from './reader/save-conflict-modal.js';
 import { SaveFailureNoticeBoundary } from './reader/save-failure-boundary.js';
 import { SaveRecoveryModal } from './reader/save-recovery-modal.js';
+import { DEFAULT_TRANSLATION } from './reader/translation-languages.js';
+import { createTranslator } from './reader/translation.js';
 import type { WritableAnnotationTool } from './settings.js';
 
 export const PLUGIN_ID = 'abyss-documents';
@@ -437,6 +439,10 @@ export default class AbyssDocumentsPlugin extends Plugin {
     });
     const profileState = this.createReaderState(store);
     const editPreferences = this.preferenceEditor(store);
+    const translation = {
+      translate: createTranslator(),
+      settings: () => store.snapshot.translation ?? DEFAULT_TRANSLATION,
+    };
     const saveFailureBoundary = new SaveFailureNoticeBoundary();
     this.register(() => {
       this.store = null;
@@ -456,6 +462,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
             annotationCache,
             annotationExporter,
             editPreferences,
+            translation,
             annotationTransfer,
             saveFailureBoundary,
             saveCoordinator,
@@ -580,12 +587,12 @@ export default class AbyssDocumentsPlugin extends Plugin {
     const dismiss = (): void => current?.close();
     this.register(dismiss);
     return async (
-      section: 'palette' | 'custom' | 'tools' | 'annotationFormat',
+      section: 'palette' | 'custom' | 'tools' | 'annotationFormat' | 'translation',
       available: readonly WritableAnnotationTool[],
     ): Promise<boolean> => {
       const request = ++revision;
       dismiss();
-      if (section === 'tools') {
+      if (section === 'tools' || section === 'translation') {
         await store.waitForWrites();
         if (request !== revision || this.store !== store) return false;
       }
@@ -596,7 +603,9 @@ export default class AbyssDocumentsPlugin extends Plugin {
         async (change) => {
           await store.update((data) => ({ ...data, ...change }));
           for (const leaf of this.app.workspace.getLeavesOfType(DOCUMENT_VIEW_TYPE)) {
-            if (leaf.view instanceof AbyssDocumentView) leaf.view.refreshReadingSettings();
+            if (!(leaf.view instanceof AbyssDocumentView)) continue;
+            if (section === 'translation') leaf.view.refreshReadingSettings('translation');
+            else leaf.view.refreshReadingSettings();
           }
         },
       );

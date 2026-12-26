@@ -17,6 +17,7 @@ export interface ReaderFeatures {
   readonly appearance: boolean;
   readonly annotationTools: boolean;
   readonly writable: boolean;
+  readonly translation?: boolean;
   readonly exportAnnotations: boolean;
 }
 
@@ -49,6 +50,7 @@ export function readerFeatures(
     appearance: capabilities.has('reading-colors') && viewport.setReadingColors !== undefined,
     annotationTools:
       writable || (annotations && session.annotationCapabilities?.readOnlyReason != null),
+    ...translationFeature(session, viewport),
     writable,
     exportAnnotations: listing && canExport,
   };
@@ -106,4 +108,19 @@ function supportsZoom(session: DocumentSession, viewport: DocumentViewport): boo
     viewport.setScale !== undefined &&
     viewport.stepScale !== undefined
   );
+}
+
+function translationFeature(
+  session: DocumentSession,
+  viewport: DocumentViewport,
+): Pick<ReaderFeatures, 'translation'> {
+  if (
+    !session.capabilities.has('text-selection') ||
+    session.annotationCapabilities?.canCopyText !== true
+  )
+    return {};
+  return viewport.selectionObserver !== undefined ||
+    (canWriteAnnotations(session) && viewport.annotationInteraction != null)
+    ? { translation: true }
+    : {};
 }
