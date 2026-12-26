@@ -109,6 +109,7 @@ export function adaptPdfjsWorkerSource(source) {
 export function compactPdfjsWorker(source, transformSync) {
   return transformSync(adaptPdfjsWorkerSource(source), {
     minify: true,
+    treeShaking: true,
     legalComments: 'inline',
   }).code;
 }
