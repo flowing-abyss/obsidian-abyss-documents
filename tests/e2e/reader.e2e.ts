@@ -63,6 +63,15 @@ function activeReaderDescendant(selector: string): string {
   return `${activeReaderLeafSelector} ${selector}`;
 }
 
+async function openSidebarAfterAnnotationLink(): Promise<void> {
+  await $(activeReaderDescendant('.page [data-abyss-annotation-selected]')).waitForExist({
+    timeout: 10_000,
+  });
+  await expect($(activeReaderDescendant('[data-region="sidebar"]'))).not.toBeDisplayed();
+  await $(activeReaderDescendant('[data-control="sidebar"]')).click();
+  await $(activeReaderDescendant('[data-tab="annotations"]')).click();
+}
+
 async function openPdf(path: string): Promise<void> {
   const openState = await browser.executeObsidian(
     async ({ app }, input) => {
@@ -1946,6 +1955,7 @@ describe('PDF reader foundation', () => {
     );
     await target.waitForClickable({ timeout: 5000 });
     await target.click();
+    await openSidebarAfterAnnotationLink();
     await expect($('.abyss-annotation-card[aria-current="true"]')).toHaveText(
       expect.stringContaining('Existing text note'),
       { wait: 7000 },
@@ -2004,11 +2014,14 @@ describe('PDF reader foundation', () => {
     await renderedLink.waitForClickable({ timeout: 10_000 });
     await renderedLink.click();
     try {
+      await openSidebarAfterAnnotationLink();
       await browser.waitUntil(
         async () =>
           browser.execute(
             () =>
-              document.querySelectorAll('.abyss-annotation-card[aria-current="true"]').length === 1,
+              document.querySelector(
+                '.abyss-annotation-card[data-annotation-id="7R"][aria-current="true"]',
+              ) !== null,
           ),
         { timeout: 10_000, timeoutMsg: 'Exported annotation deep link did not select its target.' },
       );

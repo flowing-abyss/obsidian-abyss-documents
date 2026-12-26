@@ -25,7 +25,7 @@ function saveAndReopen(bytes, changes) {
     const first = open(Buffer.from(input, 'base64'));
     const pdf = await first.promise;
     for (const change of changes) {
-      pdf.annotationStorage.setValue('pdfjs_internal_editor_' + change.abyssId, change);
+      pdf.annotationStorage.setValue('pdfjs_internal_editor_' + change.abyssId + '@' + change.pageIndex, change);
     }
     let saved;
     try {
@@ -48,6 +48,7 @@ function saveAndReopen(bytes, changes) {
     }
     const result = {
       annotations,
+      secondPage: (await second.promise).numPages > 1 ? await (await (await second.promise).getPage(2)).getAnnotations() : [],
       display: await painted('display'),
       print: await painted('print'),
       pendingPrint: pending.fnArray.filter(fn => fn === OPS.beginAnnotation).length,
@@ -398,4 +399,34 @@ describe('incremental PDF markup', () => {
     );
     expect(() => adaptPdfjsWorkerSource(changed)).toThrow(/markup/i);
   });
+});
+
+it('round trips linked highlight fragments as standard objects on distinct pages', async () => {
+  const pdf = await PDFDocument.create();
+  pdf.addPage([200, 200]);
+  pdf.addPage([200, 200]);
+  const parts = [0, 1].map((pageIndex) => ({
+    ...changes[5],
+    pageIndex,
+    abyssKind: 'highlight',
+    annotationType: 9,
+    abyssSpan: [pageIndex, 2],
+  }));
+  const result = saveAndReopen(await pdf.save(), parts);
+  expect(result.annotations).toMatchObject([
+    { abyssSpan: [0, 2], abyssKind: 'highlight', abyssQuote: quote },
+  ]);
+  expect(result.secondPage).toMatchObject([
+    { abyssSpan: [1, 2], abyssKind: 'highlight', abyssQuote: quote },
+  ]);
+  const changed = saveAndReopen(
+    result.bytes,
+    parts.map((p, i) => ({
+      ...p,
+      id: [result.annotations, result.secondPage][i][0].id,
+      comment: 'edited',
+    })),
+  );
+  for (const page of [changed.annotations, changed.secondPage])
+    expect(page).toMatchObject([{ contentsObj: { str: 'edited' } }]);
 });

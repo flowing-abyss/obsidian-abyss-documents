@@ -387,7 +387,8 @@ export class AnnotationEditorPopover {
     if (owner.visualViewport != null && typeof owner.matchMedia === 'function') {
       this.cleanups.push(bindViewport(this.element, { onChange: place }));
     }
-    const scroll = (): void => {
+    const scroll = (event: Event): void => {
+      if (event.target instanceof owner.Element && this.element.contains(event.target)) return;
       this.scheduleLivePlacement();
     };
     this.host.ownerDocument.addEventListener('scroll', scroll, true);
@@ -662,7 +663,7 @@ export class AnnotationEditorPopover {
     this.styleFocus?.unload();
     this.styles.replaceChildren();
     if (target.kind !== 'annotation' && target.kind !== 'selection') return;
-    const type = target.kind === 'annotation' ? target.annotation.type : 'highlight';
+    const type = targetStyle(target);
     if (!isConvertibleAnnotationType(type)) return;
     const controls = new Map<ConvertibleAnnotationType, HTMLButtonElement>();
     for (const [style, icon, label] of [
@@ -772,6 +773,7 @@ export class AnnotationEditorPopover {
       return;
     }
     const generation = this.openGeneration;
+    const style = textStyle ?? selectionStyle(request.target.selection);
     const job = this.makeCreationJob(request, comment, generation);
     this.selectionCreation = job;
     this.selectionCreationState = 'pending';
@@ -779,7 +781,7 @@ export class AnnotationEditorPopover {
       button.setAttribute('aria-disabled', 'true');
     try {
       const result = request.onCreate({
-        ...(textStyle === undefined ? {} : { textStyle }),
+        ...(style === undefined ? {} : { textStyle: style }),
         color: this.activeColor,
         comment,
         selection: request.target.selection,
@@ -1579,11 +1581,24 @@ function commonColor(annotations: readonly DocumentAnnotation[]): string {
   return annotations.every((annotation) => annotation.color === first) ? first : '';
 }
 
+function targetStyle(
+  target: Extract<AnnotationEditorTarget, { kind: 'annotation' | 'selection' }>,
+): DocumentAnnotation['type'] {
+  if (target.kind === 'selection') return selectionStyle(target.selection) ?? 'highlight';
+  return target.annotation.type;
+}
+
+function selectionStyle(selection: TextSelection): ConvertibleAnnotationType | undefined {
+  return selection.preferredMarkup?.style;
+}
+
 function targetColor(
   request: AnnotationEditorPopoverRequest,
   annotation: DocumentAnnotation | null,
 ): string {
   if (request.target.kind === 'multiple') return commonColor(request.target.annotations);
+  if (request.target.kind === 'selection' && request.target.selection.preferredMarkup !== undefined)
+    return request.target.selection.preferredMarkup.color;
   return annotation?.color ?? request.color ?? request.palette[0]?.color ?? DEFAULT_COLOR;
 }
 

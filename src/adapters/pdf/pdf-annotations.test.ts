@@ -447,3 +447,33 @@ describe('extractAnnotations', () => {
     timeout.mockRestore();
   });
 });
+
+it('joins only complete and consistent managed spans, keeping the first page link', async () => {
+  const raw = {
+    abyssId: 'abc',
+    abyssKind: 'highlight',
+    annotationType: 9,
+    rect: [0, 0, 20, 10],
+    color: [255, 0, 0],
+  };
+  const a = { ...raw, id: '10R', abyssSpan: [0, 2], abyssQuote: 'left' };
+  const b = { ...raw, id: '11R', abyssSpan: [1, 2], abyssQuote: 'right' };
+  async function extract(next: Array<Record<string, unknown>>) {
+    const rows: DocumentAnnotation[] = [];
+    await extractAnnotations(
+      { numPages: 2, getPage: async (i) => page(i === 1 ? [a] : next) },
+      new AbortController().signal,
+      (b) => rows.push(...b),
+    );
+    return rows;
+  }
+  expect(await extract([b])).toMatchObject([
+    { identity: { id: 'abc@0', linkId: '10R' }, selectedText: 'left\nright' },
+  ]);
+  expect(await extract([])).toMatchObject([
+    { selectedText: 'left', capabilities: { deletion: { available: false } } },
+  ]);
+  expect(await extract([{ ...b, contentsObj: { str: 'different' } }])).toHaveLength(2);
+  expect(await extract([b, b])).toHaveLength(3);
+  expect(await extract([{ ...b, abyssSpan: [2, 2] }])).toHaveLength(2);
+});

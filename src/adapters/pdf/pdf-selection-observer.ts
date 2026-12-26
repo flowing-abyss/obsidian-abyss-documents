@@ -1,12 +1,16 @@
 import type {
   SelectionRect as PdfSelectionRect,
-  TextSelection as PdfTextSelection,
+  TextSelection,
 } from '../../document-core/annotation-interaction.js';
 import { PdfTextDrag } from './pdf-text-drag.js';
-export type { TextSelection as PdfTextSelection } from '../../document-core/annotation-interaction.js';
+export interface PdfTextSelection extends TextSelection {
+  readonly segments?: readonly TextSelection[];
+}
+
 export interface PdfSelectionObserver {
   onSelection(listener: (selection: PdfTextSelection | null) => void): () => void;
   validate(token: string): 'current' | 'stale';
+  current?(token: string): PdfTextSelection | null;
   restore?(token: string): 'current' | 'stale';
   retain?(token: string): boolean;
   release?(token: string): boolean;
@@ -21,19 +25,22 @@ interface SelectionIdentity {
   readonly anchorOffset: number;
   readonly focusNode: Node;
   readonly focusOffset: number;
-  readonly textLayer: Element;
+  readonly layers: readonly HTMLElement[];
+  readonly backward: boolean;
   readonly text: string;
   readonly pageIndex: number;
 }
 
-interface ActiveSelection extends SelectionIdentity {
+interface ActiveSelection extends CapturedSelection {
   readonly token: string;
 }
 
+type PageSelection = Omit<TextSelection, 'input' | 'token'>;
+
 interface CapturedSelection extends SelectionIdentity {
-  readonly clientRect: PdfSelectionRect;
-  readonly clientRects: readonly PdfSelectionRect[];
+  readonly pages: readonly PageSelection[];
   readonly input: PdfTextSelection['input'];
+  readonly adjustable: boolean;
 }
 
 interface PendingSelectionPublication {
@@ -67,7 +74,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
   private touchGesture = false;
   private adjustable = false;
   private suppressPointerSelection = false;
-  private selectionPreview: HTMLElement | null = null;
+  private readonly selectionPreviews: HTMLElement[] = [];
   private retainedToken: string | null = null;
   private destroyed = false;
 
@@ -104,12 +111,19 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     return 'current';
   }
 
+  current(token: string): PdfTextSelection | null {
+    const active = this.active;
+    if (active?.token !== token) return null;
+    const captured = this.captureSelection();
+    if (captured === null || !sameSelection(captured, active)) return null;
+    return publishedSelection({ ...active, pages: captured.pages });
+  }
+
   restore(token: string): 'current' | 'stale' {
     const active = this.active;
-    if (this.destroyed || token !== active?.token) return 'stale';
+    if (token !== active?.token || this.currentRange(active) === null) return 'stale';
     const selection = this.ownerDocument.getSelection();
-    if (selection === null || !active.anchorNode.isConnected || !active.focusNode.isConnected)
-      return 'stale';
+    if (selection === null) return 'stale';
     this.preserveCommentCaret();
     try {
       selection.setBaseAndExtent(
@@ -151,9 +165,10 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
 
   resolveAnchor(token: string): DOMRect | null {
     const active = this.active;
-    if (!this.canResolveAnchor(token, active)) return null;
-    const range = rangeFromSelectionIdentity(this.ownerDocument, active);
-    if (range?.toString() !== active.rangeText) return null;
+    if (token !== active?.token) return null;
+    const range = this.currentRange(active);
+    if (range === null) return null;
+    if (active.layers.length > 1) return focusRect(active, range);
     const rects = Array.from(range.getClientRects());
     rects.reverse();
     const rect =
@@ -161,39 +176,29 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     return rect.width === 0 && rect.height === 0 ? null : DOMRect.fromRect(rect);
   }
 
-  private canResolveAnchor(
-    token: string,
-    active: ActiveSelection | null,
-  ): active is ActiveSelection {
-    return (
-      !this.destroyed &&
-      token === active?.token &&
-      active.anchorNode.isConnected &&
-      active.focusNode.isConnected &&
-      closestTextLayer(active.anchorNode, this.root) === active.textLayer &&
-      closestTextLayer(active.focusNode, this.root) === active.textLayer &&
-      this.isCurrentTextLayer(active)
-    );
+  handlePageChange(pageIndex: number): void {
+    // Scrolling can change PDF.js's current page before the next pointer or
+    // native handle update. Explicit navigation already invalidates in goTo.
+    if (this.pointerGesture?.cancelled === false || this.touchGesture) return;
+    const selection = this.pendingPublication?.selection ?? this.active;
+    if (selection !== null && this.hasCurrentLayers(selection)) {
+      const margin = selection.adjustable ? 1 : 0;
+      if (selection.pages.some((page) => Math.abs(page.pageIndex - pageIndex) <= margin)) return;
+    }
+    this.invalidate();
   }
 
   handleTextLayerRendered(pageIndex: number): void {
     if (this.destroyed) return;
     const pending = this.pendingPublication;
     if (pending !== null) {
-      if (pending.pageIndex !== pageIndex) return;
-      if (pending.selection !== null && !this.isCurrentTextLayer(pending.selection)) {
-        this.pendingPublication = null;
-        this.suppressPointerSelection = true;
-        this.cancelFrame();
-        this.publishCapturedSelection(null);
-        return;
-      }
+      if (pending.pageIndex !== pageIndex && !includesPage(pending.selection, pageIndex)) return;
       this.publishPendingSelection();
       return;
     }
     const active = this.active;
-    if (active?.pageIndex !== pageIndex) return;
-    if (this.isCurrentTextLayer(active)) return;
+    if (!includesPage(active, pageIndex)) return;
+    if (this.hasCurrentLayers(active)) return;
     this.dismissPublishedSelection();
   }
 
@@ -237,7 +242,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     if (this.selectionChangeIsSuppressed()) return;
     if (this.pendingPublication !== null && this.input !== 'keyboard' && !this.adjustable) return;
     const publication = this.capturePendingPublication();
-    this.syncSelectionPreview();
+    this.syncSelectionPreview(publication.selection !== null);
     if (this.shouldKeepPublishedSelection(publication)) return;
     this.schedulePublication(publication);
   };
@@ -271,6 +276,11 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     if (publication === null) return;
     this.pendingPublication = null;
     this.cancelFrame();
+    if (publication.selection !== null && !this.hasCurrentLayers(publication.selection)) {
+      this.suppressPointerSelection = true;
+      this.publishCapturedSelection(null);
+      return;
+    }
     this.publishCapturedSelection(publication.selection);
   }
 
@@ -310,7 +320,10 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     this.adjustable = true;
     this.touchGesture = false;
     this.pointerGesture = null;
-    this.schedulePublication(publication);
+    this.schedulePublication({
+      ...publication,
+      selection: { ...publication.selection, adjustable: true },
+    });
   };
 
   private readonly onKeyDown = (): void => {
@@ -394,15 +407,7 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     this.active = { ...selection, token };
     this.retainedToken = null;
     this.renderSelectionPreview(selection);
-    this.emit({
-      token,
-      text: selection.text,
-      pageIndex: selection.pageIndex,
-      clientRect: selection.clientRect,
-      clientRects: selection.clientRects,
-      input: selection.input,
-      ...(this.adjustable ? { adjustable: true } : {}),
-    });
+    this.emit(publishedSelection(this.active));
   }
 
   private capturePendingPublication(event?: Event): PendingSelectionPublication {
@@ -417,48 +422,74 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
   private captureSelection(): CapturedSelection | null {
     const identity = this.selectionIdentity();
     if (identity === null) return null;
-    const range = this.ownerDocument.getSelection()?.getRangeAt(0) ?? null;
-    return {
-      ...identity,
-      clientRect: selectionRect(range),
-      clientRects: selectionRects(range),
-      input: this.input,
-    };
+    const range = this.ownerDocument.getSelection()?.getRangeAt(0);
+    if (range === undefined) return null;
+    const pages = capturePages(identity, range);
+    if (pages === null) return null;
+    return { ...identity, pages, input: this.input, adjustable: this.adjustable };
   }
 
   private selectionIdentity(): SelectionIdentity | null {
     const selection = this.ownerDocument.getSelection();
-    if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) return null;
+    if (!hasRange(selection)) return null;
     const { anchorNode, anchorOffset, focusNode, focusOffset } = selection;
-    if (anchorNode === null || focusNode === null) return null;
     const text = selection.toString();
     if (text.trim().length === 0) return null;
     const anchorLayer = closestTextLayer(anchorNode, this.root);
     const focusLayer = closestTextLayer(focusNode, this.root);
-    // PDF.js 6.5.438 highlightSelection only accepts one text layer, so a
-    // cross-page selection has no palette instead of risking an invalid action.
-    // Source: https://raw.githubusercontent.com/mozilla/pdf.js/v6.5.438/src/display/editor/tools.js
-    if (anchorLayer === null || anchorLayer !== focusLayer) return null;
-    const pageIndex = selectionPageIndex(anchorLayer);
+    if (anchorLayer === null || focusLayer === null) return null;
+    const range = selection.getRangeAt(0);
+    const backward = range.startContainer === focusNode && range.startOffset === focusOffset;
+    const pageIndex = selectionPageIndex(backward ? focusLayer : anchorLayer);
     if (pageIndex === null) return null;
-    return {
+    const layers =
+      anchorLayer === focusLayer
+        ? [anchorLayer]
+        : Array.from(this.root.querySelectorAll<HTMLElement>('.textLayer')).filter((layer) =>
+            range.intersectsNode(layer),
+          );
+    const identity = {
       anchorNode,
       anchorOffset,
       focusNode,
       focusOffset,
-      textLayer: anchorLayer,
-      rangeText: selection.getRangeAt(0).toString(),
+      backward,
+      layers,
+      rangeText: range.toString(),
       text,
       pageIndex,
     };
+    return this.hasCurrentLayers(identity) ? identity : null;
   }
 
-  private isCurrentTextLayer(selection: SelectionIdentity): boolean {
-    const { textLayer } = selection;
-    if (!textLayer.isConnected || !this.root.contains(textLayer)) return false;
-    const page = textLayer.closest<HTMLElement>('[data-page-number]');
-    if (page === null || !this.root.contains(page)) return false;
-    return page.querySelector('.textLayer') === textLayer;
+  private hasCurrentLayers(selection: SelectionIdentity): boolean {
+    const { layers, backward, anchorNode, focusNode, pageIndex } = selection;
+    return (
+      layers[backward ? layers.length - 1 : 0]?.contains(anchorNode) === true &&
+      layers[backward ? 0 : layers.length - 1]?.contains(focusNode) === true &&
+      layers.every((layer, index) => {
+        const page = layer.closest('[data-page-number]');
+        return (
+          layer.isConnected &&
+          this.root.contains(page) &&
+          page?.querySelector('.textLayer') === layer &&
+          selectionPageIndex(layer) === pageIndex + index
+        );
+      })
+    );
+  }
+
+  private currentRange(selection: SelectionIdentity): Range | null {
+    if (!this.hasCurrentLayers(selection)) return null;
+    const range = this.ownerDocument.createRange();
+    const { backward, anchorNode, anchorOffset, focusNode, focusOffset } = selection;
+    try {
+      range.setStart(backward ? focusNode : anchorNode, backward ? focusOffset : anchorOffset);
+      range.setEnd(backward ? anchorNode : focusNode, backward ? anchorOffset : focusOffset);
+    } catch {
+      return null;
+    }
+    return range.toString() === selection.rangeText ? range : null;
   }
 
   private emit(selection: PdfTextSelection | null): void {
@@ -478,7 +509,14 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
 
   private renderSelectionPreview(selection: CapturedSelection): void {
     this.clearSelectionPreview();
-    const textLayer = selection.textLayer as HTMLElement;
+    selection.layers.forEach((textLayer, index) => {
+      const page = selection.pages[index];
+      if (page !== undefined) this.renderPagePreview(textLayer, page);
+    });
+    this.syncSelectionPreview(this.ownerDocument.getSelection()?.isCollapsed === false);
+  }
+
+  private renderPagePreview(textLayer: HTMLElement, selection: PageSelection): void {
     const layerBounds = textLayer.getBoundingClientRect();
     const scaleX =
       layerBounds.width > 0 && textLayer.clientWidth > 0
@@ -504,20 +542,17 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
       preview.remove();
       return;
     }
-    this.selectionPreview = preview;
-    this.syncSelectionPreview();
+    this.selectionPreviews.push(preview);
   }
 
-  private syncSelectionPreview(): void {
-    if (this.selectionPreview === null) return;
-    const native = this.selectionIdentity();
+  private syncSelectionPreview(native: boolean): void {
     // Only paint the fallback when the native text selection disappears.
-    this.selectionPreview.hidden = native !== null;
+    for (const preview of this.selectionPreviews) preview.hidden = native;
   }
 
   private clearSelectionPreview(): void {
-    this.selectionPreview?.remove();
-    this.selectionPreview = null;
+    for (const preview of this.selectionPreviews) preview.remove();
+    this.selectionPreviews.length = 0;
   }
 
   private cancelFrame(): void {
@@ -588,11 +623,22 @@ function pointOutside(point: { readonly x: number; readonly y: number }, bounds:
   );
 }
 
-function closestTextLayer(node: Node, root: HTMLElement): Element | null {
+function closestTextLayer(node: Node, root: HTMLElement): HTMLElement | null {
   if (!root.contains(node)) return null;
   const element = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
-  const textLayer = element?.closest('.textLayer') ?? null;
+  const textLayer = element?.closest<HTMLElement>('.textLayer') ?? null;
   return textLayer !== null && root.contains(textLayer) ? textLayer : null;
+}
+
+function hasRange(
+  selection: Selection | null,
+): selection is Selection & { anchorNode: Node; focusNode: Node } {
+  return (
+    selection?.rangeCount === 1 &&
+    !selection.isCollapsed &&
+    selection.anchorNode !== null &&
+    selection.focusNode !== null
+  );
 }
 
 function selectionPageIndex(textLayer: Element): number | null {
@@ -602,53 +648,117 @@ function selectionPageIndex(textLayer: Element): number | null {
   return Number.isInteger(pageNumber) && pageNumber >= 1 ? pageNumber - 1 : null;
 }
 
+function includesPage(
+  selection: CapturedSelection | null,
+  pageIndex: number,
+): selection is CapturedSelection {
+  return selection?.pages.some((page) => page.pageIndex === pageIndex) === true;
+}
+
+function focusRect({ layers, backward }: SelectionIdentity, range: Range): DOMRect | null {
+  const layer = layers[backward ? 0 : layers.length - 1];
+  if (layer === undefined) return null;
+  const { clientRects } = selectedTextRuns(layer, range);
+  const rect = clientRects[backward ? 0 : clientRects.length - 1];
+  return rect === undefined ? null : new DOMRect(rect.left, rect.top, rect.width, rect.height);
+}
+
+function publishedSelection(active: ActiveSelection): PdfTextSelection {
+  const { token, input, adjustable, pages, pageIndex, backward } = active;
+  const segments = pages.map((page) => ({
+    ...page,
+    token,
+    input,
+    ...(adjustable ? { adjustable } : {}),
+  }));
+  const focus = segments[backward ? 0 : segments.length - 1];
+  if (focus === undefined) throw new DOMException('Missing selection page.');
+  if (segments.length === 1) return focus;
+  const clientRects = backward ? [...focus.clientRects].reverse() : focus.clientRects;
+  return {
+    ...focus,
+    segments,
+    pageIndex,
+    clientRects,
+    clientRect: clientRects[clientRects.length - 1] ?? focus.clientRect,
+    text: segments.map((page) => page.text).join('\n'),
+  };
+}
+
+function capturePages(identity: SelectionIdentity, range: Range): PageSelection[] | null {
+  const { pageIndex, text, layers } = identity;
+  if (layers.length === 1)
+    return [
+      { pageIndex, text, clientRect: selectionRect(range), clientRects: selectionRects(range) },
+    ];
+  const pages: PageSelection[] = [];
+  for (const layer of layers) {
+    const runs = selectedTextRuns(layer, range);
+    const clientRect = runs.clientRects[0];
+    if (clientRect === undefined || runs.text.length === 0) return null;
+    pages.push({ ...runs, clientRect, pageIndex: pageIndex + pages.length });
+  }
+  return pages;
+}
+
+// A cross-page DOM range also covers the canvases, annotation layers and PDF.js
+// end markers. Measure only selected text nodes so none becomes a highlight quad.
+function selectedTextRuns(
+  layer: HTMLElement,
+  range: Range,
+): Pick<PageSelection, 'text' | 'clientRects'> {
+  const doc = layer.ownerDocument;
+  const walker = doc.createTreeWalker(
+    layer,
+    NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
+    (node) => {
+      if (node.nodeType === Node.TEXT_NODE || node.nodeName === 'BR')
+        return NodeFilter.FILTER_ACCEPT;
+      return (node as Element).matches('.editToolbar,.endOfContent,[data-abyss-selection-preview]')
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_SKIP;
+    },
+  );
+  const slice = doc.createRange();
+  const clientRects: PdfSelectionRect[] = [];
+  let text = '';
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (!range.intersectsNode(node)) continue;
+    if (node.nodeName === 'BR') {
+      text += '\n';
+      continue;
+    }
+    slice.selectNodeContents(node);
+    if (node === range.startContainer) slice.setStart(node, range.startOffset);
+    if (node === range.endContainer) slice.setEnd(node, range.endOffset);
+    text += slice.toString();
+    clientRects.push(...selectionRects(slice).filter((rect) => rect.width > 0 && rect.height > 0));
+  }
+  return { text: text.trim(), clientRects };
+}
+
 function sameSelection(left: SelectionIdentity, right: SelectionIdentity): boolean {
   return (
     left.anchorNode === right.anchorNode &&
     left.anchorOffset === right.anchorOffset &&
     left.focusNode === right.focusNode &&
     left.focusOffset === right.focusOffset &&
-    left.textLayer === right.textLayer &&
+    left.layers.length === right.layers.length &&
+    left.layers.every((layer, index) => layer === right.layers[index]) &&
     left.text === right.text &&
     left.pageIndex === right.pageIndex
   );
 }
 
-function rangeFromSelectionIdentity(
-  ownerDocument: Document,
-  selection: SelectionIdentity,
-): Range | null {
-  const anchor = ownerDocument.createRange();
-  const focus = ownerDocument.createRange();
-  const range = ownerDocument.createRange();
-  try {
-    anchor.setStart(selection.anchorNode, selection.anchorOffset);
-    anchor.collapse(true);
-    focus.setStart(selection.focusNode, selection.focusOffset);
-    focus.collapse(true);
-    const anchorFirst = anchor.compareBoundaryPoints(Range.START_TO_START, focus) <= 0;
-    range.setStart(
-      anchorFirst ? selection.anchorNode : selection.focusNode,
-      anchorFirst ? selection.anchorOffset : selection.focusOffset,
-    );
-    range.setEnd(
-      anchorFirst ? selection.focusNode : selection.anchorNode,
-      anchorFirst ? selection.focusOffset : selection.anchorOffset,
-    );
-  } catch {
-    return null;
-  }
-  return range;
-}
-
-function selectionRect(range: Range | null): PdfSelectionRect {
-  if (range === null) return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+function selectionRect(range: Range): PdfSelectionRect {
+  if (typeof range.getBoundingClientRect !== 'function')
+    return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
   const { left, top, right, bottom, width, height } = range.getBoundingClientRect();
   return { left, top, right, bottom, width, height };
 }
 
-function selectionRects(range: Range | null): readonly PdfSelectionRect[] {
-  if (range === null || typeof range.getClientRects !== 'function') return [];
+function selectionRects(range: Range): readonly PdfSelectionRect[] {
+  if (typeof range.getClientRects !== 'function') return [];
   return Array.from(range.getClientRects(), ({ left, top, right, bottom, width, height }) => ({
     left,
     top,

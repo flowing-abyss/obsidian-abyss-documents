@@ -537,10 +537,7 @@ export class AnnotationsPanel {
   setResolutionError(kind: 'ambiguous' | 'unresolved', path: string): void {
     this.contextStatus.hidden = false;
     this.contextStatus.setAttribute('role', 'alert');
-    this.contextStatus.textContent =
-      kind === 'ambiguous'
-        ? `The link in ${path} matches more than one annotation.`
-        : `The linked annotation in ${path} could not be found.`;
+    this.contextStatus.textContent = annotationResolutionError(kind, path);
   }
 
   setInlineEditor(id?: string): void {
@@ -1895,6 +1892,12 @@ function nonEmpty(value: string | null | undefined): string | null {
   if (value === null || value === undefined) return null;
   const trimmed = value.trim();
   return trimmed.length === 0 ? null : trimmed;
+}
+
+export function annotationResolutionError(kind: 'ambiguous' | 'unresolved', path: string): string {
+  return kind === 'ambiguous'
+    ? `The link in ${path} matches more than one annotation.`
+    : `The linked annotation in ${path} could not be found.`;
 }
 
 export function annotationLocation(annotation: DocumentAnnotation): DocumentLocation | null {

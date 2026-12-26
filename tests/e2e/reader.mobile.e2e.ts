@@ -177,6 +177,37 @@ describe('PDF reader foundation on Android', () => {
     await expect($('[data-pinch-capable="true"]')).toExist();
   });
 
+  it('zooms the PDF in and out with two native touch points', async () => {
+    await openPdf('Documents/text-12-pages.pdf');
+    await waitForFirstPage();
+    const viewport = '[data-document-viewport]';
+    const pageWidth = () =>
+      browser.execute(
+        () => document.querySelector<HTMLElement>('[data-page-number="1"]')?.offsetWidth ?? 0,
+      );
+    const { x, y } = await nativeCenter(viewport);
+    const side = Math.round(Math.min(x, y) * 0.85);
+    const area = {
+      left: x - Math.floor(side / 2),
+      top: y - Math.floor(side / 2),
+      width: side,
+      height: side,
+      percent: 0.45,
+      speed: Math.round(side * 0.7),
+    };
+    const before = await pageWidth();
+    await browser.execute('mobile: pinchOpenGesture', area);
+    await browser.waitUntil(async () => (await pageWidth()) > before * 1.1, {
+      timeoutMsg: 'Pinch open did not enlarge the PDF',
+    });
+    const enlarged = await pageWidth();
+    await browser.execute('mobile: pinchCloseGesture', area);
+    await browser.waitUntil(async () => (await pageWidth()) < enlarged * 0.95, {
+      timeoutMsg: 'Pinch close did not shrink the PDF',
+    });
+    expect(await browser.execute(() => visualViewport?.scale)).toBe(1);
+  });
+
   it('hides and restores the controls with a double tap without remounting the PDF', async () => {
     await openPdf('Documents/text-12-pages.pdf');
     await waitForFirstPage();
@@ -756,6 +787,80 @@ describe('PDF reader foundation on Android', () => {
     await expect(field).toBeFocused();
     await expect(field).toHaveValue('Unicode annotation #résumé [[Café note]]');
   });
+
+  for (const placement of ['sheet', 'sidebar']) {
+    it(`scrolls a long comment independently in the ${placement}`, async () => {
+      const path = `Documents/e2e-comment-${placement}.pdf`;
+      await resetWorkingPdf('Documents/unicode-annotations.pdf', path);
+      await openPdf(path);
+      await waitForFirstPage();
+      if (placement === 'sidebar') {
+        await $('[data-control="sidebar"]').click();
+        await $('[data-tab="annotations"]').click();
+        await $('.abyss-annotation-card').waitForDisplayed({ timeout: 10_000 });
+        await browser.execute('mobile: longClickGesture', {
+          ...(await nativeCenter('.abyss-annotation-card')),
+          duration: 650,
+        });
+        await chooseCardAction('comment');
+      } else {
+        const mark = '.annotationLayer .highlightAnnotation';
+        await $(mark).waitForDisplayed();
+        await browser.execute('mobile: clickGesture', await nativeCenter(mark));
+      }
+
+      const selector = `[data-presentation="${placement}"] textarea[aria-label="Comment"]`;
+      await expect($(selector)).toBeFocused();
+      await browser.execute((query) => {
+        const field = document.querySelector<HTMLTextAreaElement>(query);
+        if (field === null) throw new Error('Missing comment');
+        field.value = 'Long comment line\n'.repeat(48);
+        field.setSelectionRange(0, 0);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }, selector);
+      await browser.waitUntil(async () =>
+        browser.execute((query) => {
+          const field = document.querySelector<HTMLTextAreaElement>(query);
+          return (
+            field !== null &&
+            field.scrollHeight > field.clientHeight &&
+            field.scrollTop === 0 &&
+            !document.body.hasClass('keyboard-animating')
+          );
+        }, selector),
+      );
+      const outerScroll = () =>
+        browser.execute(() =>
+          Array.from(
+            document.querySelectorAll(
+              '[data-document-viewport], [data-annotation-scroll-host], [data-annotation-editor-popover]',
+            ),
+            (element) => element.scrollTop,
+          ),
+        );
+      const { x, y } = await nativeCenter(selector);
+      const dy = await browser.execute((query) => {
+        const box = document.querySelector(query)?.getBoundingClientRect();
+        if (box === undefined) throw new Error('Missing comment box');
+        return Math.round((box.height * devicePixelRatio) / 3);
+      }, selector);
+      const before = await outerScroll();
+      await browser.execute('mobile: shell', {
+        command: 'input',
+        args: ['touchscreen', 'swipe', x, y + dy, x, y - dy, 850].map(String),
+      });
+      await browser.waitUntil(
+        async () =>
+          browser.execute(
+            (query) => (document.querySelector(query)?.scrollTop ?? 0) > 10,
+            selector,
+          ),
+        { timeoutMsg: 'Swiping the comment did not scroll its text.' },
+      );
+      expect(await outerScroll()).toEqual(before);
+      await expect($(selector)).toBeFocused();
+    });
+  }
 
   it('keeps the annotation comment focused and visible after the keyboard opens', async () => {
     await openPdf('Documents/unicode-annotations.pdf');

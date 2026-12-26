@@ -525,15 +525,15 @@ export class AnnotationInteractionController {
     this.activeAbort = abort;
     try {
       this.options.onSelectionCreateStart?.(creation);
+      const parameters = {
+        color: creation.color,
+        ...(creation.textStyle === undefined ? {} : { textStyle: creation.textStyle }),
+      };
       const result = await this.interaction.commitSelection(
         creation.selection.token,
         creation.comment.length === 0
-          ? {
-              color: creation.color,
-              kind: 'highlight',
-              ...(creation.textStyle === undefined ? {} : { textStyle: creation.textStyle }),
-            }
-          : { color: creation.color, kind: 'comment', seed: creation.comment },
+          ? { ...parameters, kind: 'highlight' }
+          : { ...parameters, kind: 'comment', seed: creation.comment },
         abort.signal,
       );
       this.finishSelectionCreation({ abort, creation, materializeEditor, result, revision });

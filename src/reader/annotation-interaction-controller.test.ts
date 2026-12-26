@@ -347,6 +347,23 @@ describe('AnnotationInteractionController', () => {
     expect(test.states).toHaveLength(statesBefore + 2);
   });
 
+  it('sends the preferred style with a committed touch comment', async () => {
+    const test = fixture();
+    const selection = textSelection('line');
+    test.emitSelection(selection);
+    await test.opened[0]?.onCreate({
+      selection,
+      color: '#113344',
+      comment: 'Note',
+      textStyle: 'strikeout',
+    });
+    expect(test.commitSelection).toHaveBeenCalledWith(
+      'line',
+      { kind: 'comment', textStyle: 'strikeout', color: '#113344', seed: 'Note' },
+      expect.any(AbortSignal),
+    );
+  });
+
   it('passes the requested style into creation and selects the resulting text mark', async () => {
     const test = fixture();
     const selection = textSelection('line');

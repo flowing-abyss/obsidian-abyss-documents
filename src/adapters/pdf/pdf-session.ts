@@ -87,7 +87,7 @@ export class PdfDocumentSession implements DocumentSession {
       annotationAccess.openedBaseToken?.sha256 ??
       pdf.fingerprints[1] ??
       this.descriptor.fingerprint;
-    this.annotationCacheKey = `pdf-markup-5:${revision}`;
+    this.annotationCacheKey = `pdf-markup-6:${revision}`;
     this.capabilities = new Set([
       ...PDF_READ_CAPABILITIES,
       ...(annotationAccess.annotationCapabilities.readOnlyReason === null

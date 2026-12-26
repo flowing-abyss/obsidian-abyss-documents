@@ -12,7 +12,7 @@ import type { PdfAnnotationCapabilities } from './pdf-annotation-capabilities.js
 import { extractAnnotations } from './pdf-annotations.js';
 import type { PdfCommentEditor } from './pdf-comment-bridge.js';
 import type { PdfRuntime } from './pdf-runtime.js';
-import type { PdfTextSelection } from './pdf-selection-observer.js';
+import type { PdfSelectionObserver, PdfTextSelection } from './pdf-selection-observer.js';
 import { PdfTextSearch } from './pdf-text-search.js';
 import { createPdfDocumentViewport, PdfDocumentViewport } from './pdf-viewport.js';
 
@@ -572,6 +572,35 @@ async function readingViewport() {
   return { ...fixture, eventBus, viewer, linkService, root, first, page, geometry };
 }
 
+function touch(
+  target: HTMLElement,
+  type: string,
+  ...points: Array<[number, number, HTMLElement?]>
+): Event {
+  const event = Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
+    touches: points.map(([clientX, clientY, node], identifier) => ({
+      identifier,
+      clientX,
+      clientY,
+      target: node ?? target,
+    })),
+  });
+  target.dispatchEvent(event);
+  return event;
+}
+
+async function pinchViewport() {
+  const fixture = await readingViewport();
+  const { eventBus, viewer } = fixture;
+  const updateScale = vi.fn(({ scaleFactor }: { scaleFactor: number }) => {
+    viewer.currentScale = Math.round(viewer.currentScale * scaleFactor * 100) / 100;
+    eventBus.dispatch('scalechanging', { scale: viewer.currentScale });
+  });
+  Object.assign(viewer, { updateScale });
+  eventBus.dispatch('pagesinit', {});
+  return { ...fixture, updateScale };
+}
+
 function mountAnnotationIds(host: HTMLElement, pageNumber: number, ids: readonly string[]): void {
   const page = host.querySelector<HTMLElement>(`[data-page-number="${String(pageNumber)}"]`);
   if (page === null) throw new Error(`Expected page ${String(pageNumber)}.`);
@@ -634,6 +663,119 @@ async function annotationBarrierFixture(
 }
 
 describe('PdfDocumentViewport', () => {
+  it('zooms around the previous pinch midpoint inside an offset pane and follows both fingers', async () => {
+    const { viewport, root, page, viewer, updateScale } = await pinchViewport();
+    const events: ViewportEvent[] = [];
+    viewport.onEvent((event) => events.push(event));
+    vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(80, 120, 800, 600));
+    vi.spyOn(root, 'offsetLeft', 'get').mockReturnValue(5);
+    vi.spyOn(root, 'offsetTop', 'get').mockReturnValue(8);
+    const layer = page.div.createDiv({ cls: 'textLayer' });
+
+    expect(touch(layer, 'touchstart', [140, 180]).defaultPrevented).toBe(false);
+    expect(touch(layer, 'touchmove', [140, 190]).defaultPrevented).toBe(false);
+    expect(touch(layer, 'touchstart', [140, 190], [240, 190]).defaultPrevented).toBe(true);
+    expect(touch(layer, 'touchmove', [100, 210], [300, 210]).defaultPrevented).toBe(true);
+    expect(updateScale).toHaveBeenCalledWith(
+      expect.objectContaining({ origin: [115, 78], pan: [10, 20], scaleFactor: 2 }),
+    );
+    expect(events).toContainEqual({ type: 'scale-change', scale: 2 });
+    touch(layer, 'touchmove', [200, 185], [200, 235]);
+    expect(events).toContainEqual({ type: 'scale-change', scale: 0.5 });
+    touch(layer, 'touchend', [200, 185]);
+    expect(touch(layer, 'touchmove', [200, 175]).defaultPrevented).toBe(false);
+    viewport.stepScale(1);
+    expect(viewer.currentScale).toBeCloseTo(0.6);
+  });
+
+  it('lets a pinch reverse immediately at either zoom limit', async () => {
+    const { viewport, root, viewer } = await pinchViewport();
+    viewport.setScale(20);
+    touch(root, 'touchstart', [30, 50], [130, 50]);
+    touch(root, 'touchmove', [30, 50], [230, 50]);
+    expect(viewer.currentScale).toBe(25);
+    touch(root, 'touchmove', [30, 50], [190, 50]);
+    expect(viewer.currentScale).toBe(20);
+    touch(root, 'touchend');
+
+    viewport.setScale(0.2);
+    touch(root, 'touchstart', [30, 50], [330, 50]);
+    touch(root, 'touchmove', [30, 50], [130, 50]);
+    expect(viewer.currentScale).toBeCloseTo(0.1);
+    touch(root, 'touchmove', [30, 50], [180, 50]);
+    expect(viewer.currentScale).toBeCloseTo(0.15);
+  });
+
+  it('keeps fit mode on a two-finger pan and accumulates small pinch steps at low zoom', async () => {
+    const { root, viewer, updateScale } = await pinchViewport();
+    const panBy = vi.fn();
+    Object.assign(viewer, { panBy, currentScale: 0.2 });
+    touch(root, 'touchstart', [10, 50], [210, 50]);
+    touch(root, 'touchmove', [15, 60], [215, 60]);
+    expect(updateScale).not.toHaveBeenCalled();
+    expect(panBy).toHaveBeenCalledWith(5, 10);
+    touch(root, 'touchmove', [14, 60], [216, 60]);
+    expect(panBy).toHaveBeenCalledOnce();
+    for (let distance = 202; distance <= 220; distance += 2)
+      touch(root, 'touchmove', [15, 60], [15 + distance, 60]);
+    expect(viewer.currentScale).toBeCloseTo(0.22);
+  });
+
+  it('leaves pinch gestures to native editors, drawing tools and touches outside the PDF', async () => {
+    const { root, page, host, updateScale } = await pinchViewport();
+    const editor = page.div.createDiv({ cls: 'annotationEditorLayer' }).createDiv({
+      cls: 'inkEditor selectedEditor',
+    });
+    const field = page.div.createEl('input');
+    for (const other of [editor, field, host]) {
+      expect(touch(page.div, 'touchstart', [10, 10, other], [90, 10]).defaultPrevented).toBe(false);
+      expect(touch(page.div, 'touchmove', [10, 10, other], [170, 10]).defaultPrevented).toBe(false);
+      touch(page.div, 'touchend');
+    }
+    for (const attribute of ['data-inking', 'data-drawing-markup']) {
+      root.toggleAttribute(attribute, true);
+      expect(touch(root, 'touchstart', [10, 10], [90, 10]).defaultPrevented).toBe(false);
+      root.removeAttribute(attribute);
+    }
+    expect(updateScale).not.toHaveBeenCalled();
+  });
+
+  it('does not pinch uninitialized pages or take over a cancelled touchstart', async () => {
+    const { page, eventBus } = await readingViewport();
+    expect(touch(page.div, 'touchstart', [10, 10], [90, 10]).defaultPrevented).toBe(false);
+    eventBus.dispatch('pagesinit', {});
+    page.div.addEventListener(
+      'touchstart',
+      (event) => {
+        event.preventDefault();
+      },
+      { once: true },
+    );
+    touch(page.div, 'touchstart', [10, 10], [90, 10]);
+    expect(touch(page.div, 'touchmove', [10, 10], [170, 10]).defaultPrevented).toBe(false);
+    expect(touch(page.div, 'touchstart', [10, 10], [10, 10]).defaultPrevented).toBe(false);
+  });
+
+  it('ends a pinch on cancellation, an extra finger, window blur or viewport destruction', async () => {
+    const { viewport, root, updateScale } = await pinchViewport();
+    const start = () => touch(root, 'touchstart', [10, 10], [90, 10]).defaultPrevented;
+    const move = () => touch(root, 'touchmove', [10, 10], [170, 10]).defaultPrevented;
+    expect(start()).toBe(true);
+    touch(root, 'touchcancel');
+    expect(move()).toBe(false);
+    expect(start()).toBe(true);
+    touch(root, 'touchmove', [10, 10], [90, 10], [110, 10]);
+    expect(move()).toBe(false);
+    expect(start()).toBe(true);
+    root.win.dispatchEvent(new Event('blur'));
+    expect(move()).toBe(false);
+    expect(start()).toBe(true);
+    await viewport.destroy();
+    expect(move()).toBe(false);
+    expect(start()).toBe(false);
+    expect(updateScale).not.toHaveBeenCalled();
+  });
+
   it('uses the PDF.js mobile canvas budget and native text selection on phones', async () => {
     const mobile = Platform.isMobile;
     Platform.isMobile = true;
@@ -2994,7 +3136,7 @@ describe('PdfDocumentViewport', () => {
     }
     const uiManager = annotationManager();
     eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
-    vi.spyOn(fixture.viewport.selectionObserver, 'validate').mockReturnValue('current');
+    stubCurrentSelection(fixture.viewport.selectionObserver);
     let outcome: unknown = 'pending';
     void interaction
       .commitSelection('current', { kind: 'highlight', color: '#ffd400' })
@@ -3024,7 +3166,7 @@ describe('PdfDocumentViewport', () => {
     }
     const uiManager = annotationManager();
     eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
-    vi.spyOn(fixture.viewport.selectionObserver, 'validate').mockReturnValue('current');
+    stubCurrentSelection(fixture.viewport.selectionObserver);
     const committing = interaction
       .commitSelection('current', { kind: 'highlight', color: '#ffd400' })
       .catch((cause: unknown) => cause);
@@ -3071,7 +3213,7 @@ describe('PdfDocumentViewport', () => {
     }
     const uiManager = annotationManager();
     eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager });
-    vi.spyOn(fixture.viewport.selectionObserver, 'validate').mockReturnValue('current');
+    stubCurrentSelection(fixture.viewport.selectionObserver);
     const committing = interaction
       .commitSelection('current', { kind: 'highlight', color: '#ffd400' })
       .catch((cause: unknown) => cause);
@@ -5666,3 +5808,15 @@ it('identifies the scrolling surface and native annotation targets for the share
   expect(viewport.annotationTargets.isFocusSink(nested)).toBe(false);
   await viewport.destroy();
 });
+
+function stubCurrentSelection(observer: PdfSelectionObserver): void {
+  vi.spyOn(observer, 'validate').mockReturnValue('current');
+  vi.spyOn(observer, 'current').mockReturnValue({
+    token: 'current',
+    pageIndex: 0,
+    text: 'Text',
+    input: 'pointer',
+    clientRect: { left: 1, top: 2, right: 3, bottom: 4, width: 2, height: 2 },
+    clientRects: [],
+  });
+}

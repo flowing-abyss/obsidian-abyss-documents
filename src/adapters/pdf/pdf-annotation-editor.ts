@@ -640,7 +640,12 @@ export class PdfAnnotationEditor {
         selectionObserver.release?.(selection.token);
         return;
       }
-      listener(selection);
+      const preferredMarkup = markup.preferredMarkup;
+      listener(
+        selection?.adjustable === true && preferredMarkup !== undefined
+          ? { ...selection, preferredMarkup }
+          : selection,
+      );
     });
   }
 
@@ -736,6 +741,9 @@ export class PdfAnnotationEditor {
           }
           if (!this.isCurrentActivation(activation)) return 'cancelled';
         }
+        const markup = this.dependencies.markup;
+        if (markup !== undefined && markup.missingPages(id).length > 0)
+          return this.focusSpan(activation, source, markup);
         const projected = await this.resolveProjectedAnnotation(id, activation);
         if (!this.isCurrentActivation(activation) || projected === null) return 'cancelled';
         return this.focusResolvedAnnotation(id, source, projected, activation);
@@ -922,9 +930,28 @@ export class PdfAnnotationEditor {
     const page = await waitWithSignal(this.dependencies.pdf.getPage(pageIndex + 1), signal);
     const records = await waitWithSignal(page.getAnnotations({ intent: 'display' }), signal);
     if (!this.isCurrentActivation(activation)) return 'cancelled';
-    if (activation.focusActivation?.kind === 'root-click') activation.focusActivation.stop();
     markup.load(records, pageIndex);
-    return markup.activate(activation.id, source) ? 'editable' : 'cancelled';
+    return this.focusSpan(activation, source, markup);
+  }
+
+  private async focusSpan(
+    activation: AnnotationActivation,
+    source: PdfAnnotationActivationSource,
+    markup: PdfMarkup,
+  ): Promise<PdfAnnotationActivationResult> {
+    const { id, signal } = activation;
+    for (const index of markup.missingPages(id)) {
+      if (index >= this.dependencies.pdf.numPages) return 'cancelled';
+      const page = await waitWithSignal(this.dependencies.pdf.getPage(index + 1), signal);
+      const records = await waitWithSignal(page.getAnnotations({ intent: 'display' }), signal);
+      if (!this.isCurrentActivation(activation)) return 'cancelled';
+      markup.load(records, index);
+    }
+    if (activation.focusActivation?.kind === 'root-click') {
+      if (activation.focusActivation.controller.signal.aborted) return 'cancelled';
+      activation.focusActivation.stop();
+    }
+    return markup.activate(id, source) ? 'editable' : 'cancelled';
   }
 
   private focusResolvedAnnotation(
@@ -1871,6 +1898,22 @@ export class PdfAnnotationEditor {
     const manager = this.requireManager();
     if (this.logicalMode !== 'neutral') return 'dismissed';
     if (signal?.aborted === true) throw abortReason(signal);
+    return this.commitRestoredSelection(token, action, manager, signal);
+  }
+
+  private async commitRestoredSelection(
+    token: string,
+    action: PdfSelectionAction,
+    manager: PdfAnnotationUiManager,
+    signal?: AbortSignal,
+  ): Promise<DocumentAnnotation | 'dismissed'> {
+    const { selectionObserver, markup } = this.dependencies;
+    const selection = selectionObserver.current?.(token);
+    if (selection === null) return 'dismissed';
+    if (selection !== undefined && usesManagedText(selection, action)) {
+      if (markup === undefined) return 'dismissed';
+      return markup.createText(selection.segments ?? [selection], action, selection.clientRect);
+    }
     const defaultPreparation = this.prepareGlobalHighlightDefault(manager, action.color, signal);
     if (defaultPreparation !== null) {
       await defaultPreparation;
@@ -2480,7 +2523,10 @@ export class PdfAnnotationEditor {
   }
 
   focusMarkup(focus: PdfAnnotationFocus): void {
-    if (this.activeActivation?.id !== focus.annotations.map(documentAnnotationId)[0])
+    const id = this.activeActivation?.id;
+    const canonical =
+      id === undefined ? undefined : (this.dependencies.markup?.primary(id)?.key ?? id);
+    if (canonical !== focus.annotations.map(documentAnnotationId)[0])
       this.cancelAnnotationActivation('Another PDF annotation was selected.');
     this.emitAnnotationFocus(focus);
   }
@@ -4678,4 +4724,13 @@ function waitWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
       },
     );
   });
+}
+
+function usesManagedText(selection: PdfTextSelection, action: PdfSelectionAction): boolean {
+  return (
+    selection.segments !== undefined ||
+    (action.kind === 'comment' &&
+      action.textStyle !== undefined &&
+      action.textStyle !== 'highlight')
+  );
 }

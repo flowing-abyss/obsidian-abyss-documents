@@ -147,6 +147,8 @@ export function createMarkupClass() {
       const { dict } = params;
       this.data.abyssKind = dict.get('AbyssKind').name;
       this.data.abyssId = stringToPDFString(dict.get('NM'));
+      const span = dict.get('AbyssSpan');
+      if (validNumbers(span, 2)) this.data.abyssSpan = span;
       const quote = dict.get('AbyssQuote');
       if (typeof quote === 'string') this.data.abyssQuote = stringToPDFString(quote);
       // Keep skewed Z-order quads intact. PDF.js otherwise takes their bounding boxes.
@@ -179,6 +181,7 @@ export function createMarkupClass() {
       dict.set('Contents', stringToAsciiOrUTF16BE(comment));
       dict.delete('RC');
       dict.setIfDefined('AbyssQuote', stringToAsciiOrUTF16BE(abyssQuote));
+      dict.setIfArray('AbyssSpan', annotation.abyssSpan);
       dict.setIfArray('QuadPoints', annotation.quadPoints);
       dict.set('Border', abyssKind === 'area' ? [0, 0, 2, [4, 3]] : [0, 0, 2]);
       if (abyssKind === 'arrow') {

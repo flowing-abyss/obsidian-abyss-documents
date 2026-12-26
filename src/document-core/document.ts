@@ -135,6 +135,7 @@ export interface AnnotationTargets {
 export type NavigationTarget = { readonly label: string };
 
 export interface AnnotationDragTarget {
+  readonly continuationOf?: { readonly id: string; readonly pageIndex: number };
   readonly id: string;
   readonly pageIndex: number | null;
 }

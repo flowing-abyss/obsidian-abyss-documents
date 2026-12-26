@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AnnotationFocus, TextSelection } from '../../document-core/annotation-interaction.js';
 import { PdfMarkup } from './pdf-markup.js';
 
-function setup(raw: unknown[] = []) {
+function setup(raw: unknown[] = [], separatePages = false) {
   const root = document.createElement('div'),
     div = document.createElement('div');
   root.tabIndex = 0;
@@ -28,10 +28,11 @@ function setup(raw: unknown[] = []) {
   const focus = vi.fn<(focus: AnnotationFocus) => void>(),
     change = vi.fn(),
     fail = vi.fn();
+  const next = separatePages ? root.createDiv({ cls: 'page' }) : div;
   const layer = new PdfMarkup({
     root,
     storage,
-    view: () => view,
+    view: (index) => (index === 1 ? { ...view, div: next } : view),
     command: (cmd, undo) => {
       commands.push({ cmd, undo });
       cmd();
@@ -118,6 +119,8 @@ describe('PDF markup tools', () => {
       };
       expect(s.layer.selection(selection)).toBe(false);
       s.layer.setTool(tool);
+      expect(s.layer.selection({ ...selection, adjustable: true })).toBe(false);
+      expect(s.layer.preferredMarkup).toEqual({ style: tool, color: s.layer.color });
       expect(s.layer.selection(selection)).toBe(true);
       expect(s.annotation()).toMatchObject({ selectedText: 'two lines', type: tool });
       expect(s.focus.mock.lastCall?.[0].focusComment).not.toBe(true);
@@ -397,5 +400,136 @@ it('uses owner-window fallback for WebViews without randomUUID, handles storage 
   s.pointer('pointerdown', 30, 20, { pointerId: 2 });
   expect(s.layer.pending).toBe(false);
   mock.mockRestore();
+  s.layer.destroy();
+});
+
+it('treats a two-page highlight as one operation through edit, undo, reopen and delete', () => {
+  const s = setup([], true);
+  const r = { left: 10, top: 60, right: 100, bottom: 80, width: 90, height: 20 };
+  const segments: TextSelection[] = ['first', 'next'].map((text, pageIndex) => ({
+    text,
+    pageIndex,
+    clientRect: r,
+    clientRects: [r],
+    input: 'touch',
+    token: 'span',
+  }));
+  const annotation = s.layer.createText(segments, {
+    kind: 'comment',
+    color: '#ff8800',
+    seed: 'Note',
+  });
+  expect(annotation).toMatchObject({
+    selectedText: 'first\nnext',
+    comment: 'Note',
+    anchor: { pageIndex: 0 },
+  });
+  const parts = s.storage.setValue.mock.calls.map(([, p], i) => ({
+    ...p,
+    id: `${i + 1}1R`,
+    contentsObj: { str: 'Note' },
+  }));
+  expect(parts).toMatchObject([
+    { abyssSpan: [0, 2], pageIndex: 0 },
+    { abyssSpan: [1, 2], pageIndex: 1 },
+  ]);
+  expect(s.commands).toHaveLength(1);
+  expect(s.change).toHaveBeenCalledTimes(1);
+  const keys = Array.from(
+    s.root.querySelectorAll('[data-abyss-markup]'),
+    (n) => n.getAttribute('data-annotation-id') ?? '',
+  );
+  const [first = '', second = ''] = keys;
+  const paths = s.root.querySelectorAll('[data-abyss-markup]');
+  const [a, b] = Array.from(paths);
+  if (a === undefined || b === undefined) throw new Error('Missing fragments');
+  vi.spyOn(a, 'getBoundingClientRect').mockReturnValue(new DOMRect(50, -500, 100, 20));
+  vi.spyOn(b, 'getBoundingClientRect').mockReturnValue(new DOMRect(50, 200, 100, 20));
+  expect(s.layer.activate(second, { kind: 'root-click' })).toBe(true);
+  expect(s.layer.anchor(first)?.top).toBe(200);
+  expect(s.annotation()).toEqual(annotation);
+  expect(
+    s.layer.update(first, { color: '#abcdef', textStyle: 'underline', comment: 'change' }),
+  ).toBe(true);
+  expect(s.storage.setValue.mock.calls.slice(-2).map(([, p]) => p)).toMatchObject(
+    [0, 1].map((pageIndex) => ({ abyssKind: 'underline', comment: 'change', pageIndex })),
+  );
+  s.commands[1]?.undo();
+  expect(s.root.querySelectorAll('.abyss-pdf-highlight')).toHaveLength(2);
+  s.commands[0]?.undo();
+  expect(s.storage.remove).toHaveBeenCalledTimes(2);
+  expect(s.root.querySelectorAll('.abyss-pdf-highlight')).toHaveLength(0);
+  s.layer.destroy();
+  const reopened = setup();
+  reopened.layer.load([parts[1]], 1);
+  expect(reopened.layer.has(second)).toBe(false);
+  expect(reopened.layer.missingPages(second)).toEqual([0]);
+  expect(reopened.layer.continuationOf(second)).toEqual({ id: first, pageIndex: 0 });
+  expect(reopened.layer.remove(second)).toBe(false);
+  reopened.layer.load([parts[0]], 0);
+  expect(reopened.layer.activate(second, { kind: 'root-click' })).toBe(true);
+  expect(reopened.annotation()).toMatchObject({
+    identity: { linkId: '11R' },
+    selectedText: 'first\nnext',
+  });
+  expect(reopened.layer.remove(first)).toBe(true);
+  expect(reopened.storage.setValue.mock.calls.map(([, p]) => p)).toMatchObject([
+    { deleted: true, id: '11R' },
+    { deleted: true, id: '21R' },
+  ]);
+  reopened.commands[0]?.undo();
+  expect(reopened.layer.has(second)).toBe(true);
+  reopened.layer.setTool('strikeout');
+  expect(reopened.layer.selection({ ...(segments[0] as TextSelection), segments })).toBe(true);
+  expect(reopened.annotation()?.type).toBe('strikeout');
+  reopened.layer.destroy();
+});
+
+it('rolls back a grouped highlight when its second storage write fails', () => {
+  const s = setup([], true);
+  const r = { left: 10, top: 60, right: 100, bottom: 80, width: 90, height: 20 };
+  const segments: TextSelection[] = [0, 1].map((pageIndex) => ({
+    text: 'note',
+    pageIndex,
+    clientRect: r,
+    clientRects: [r],
+    input: 'touch',
+    token: 'span',
+  }));
+  s.storage.setValue
+    .mockImplementationOnce(() => undefined)
+    .mockImplementationOnce(() => {
+      throw new Error('Second fragment failed');
+    });
+  s.layer.setTool('underline');
+  expect(s.layer.selection({ ...(segments[0] as TextSelection), segments })).toBe(true);
+  expect(s.fail).toHaveBeenCalledWith(
+    expect.objectContaining({ message: 'Second fragment failed' }),
+  );
+  expect(s.root.querySelectorAll('[data-abyss-markup]')).toHaveLength(0);
+  expect(s.storage.remove).toHaveBeenCalledWith(s.storage.setValue.mock.calls[0]?.[0]);
+  expect(s.change).not.toHaveBeenCalled();
+  s.layer.destroy();
+});
+
+it('keeps a styled touch comment on one page free of span metadata', () => {
+  const s = setup();
+  const r = { left: 10, top: 60, right: 100, bottom: 80, width: 90, height: 20 };
+  const part: TextSelection = {
+    text: 'note',
+    pageIndex: 0,
+    clientRect: r,
+    clientRects: [r],
+    input: 'touch',
+    token: 'line',
+  };
+  const created = s.layer.createText([part], {
+    kind: 'comment',
+    textStyle: 'underline',
+    color: '#ffee00',
+    seed: 'Note',
+  });
+  expect(created).toMatchObject({ type: 'underline', comment: 'Note' });
+  expect(s.storage.setValue.mock.calls[0]?.[1]).not.toHaveProperty('abyssSpan');
   s.layer.destroy();
 });

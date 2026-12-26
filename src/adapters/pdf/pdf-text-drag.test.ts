@@ -105,6 +105,40 @@ describe('PDF text drag', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps the last page reached when a margin drag ends between pages', () => {
+    const { page, layer, pointer, drag, down } = setup();
+    const other = document.body.createDiv({ cls: 'page' });
+    down(layer, pointer(16));
+    other.addEventListener(
+      'pointermove',
+      (event) => {
+        drag.move(event);
+      },
+      { once: true },
+    );
+    other.dispatchEvent(
+      new PointerEvent('pointermove', { pointerType: 'mouse', clientX: 67, clientY: 24 }),
+    );
+    const target = other.createDiv({ cls: 'textLayer' }).createSpan({ text: 'again' });
+    vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(30, 20, 50, 16));
+    target.addEventListener(
+      'pointermove',
+      (event) => {
+        drag.move(event);
+      },
+      { once: true },
+    );
+    target.dispatchEvent(
+      new PointerEvent('pointermove', { pointerType: 'mouse', clientX: 67, clientY: 24 }),
+    );
+    expect(document.getSelection()?.toString()).toBe('helloagai');
+    drag.move(pointer(67));
+    expect(document.getSelection()?.toString()).toBe('helloagai');
+    page.remove();
+    other.remove();
+    vi.restoreAllMocks();
+  });
+
   it('leaves exact native presses and distant margins alone', () => {
     const { page, text, layer, pointer, down } = setup();
     for (const [target, x] of [

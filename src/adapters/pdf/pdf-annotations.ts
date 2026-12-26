@@ -17,12 +17,24 @@ import {
 } from '../../document-core/annotations.js';
 import { recordReaderPerformanceSample } from '../../reader-performance.js';
 
+import { completeSpan, readSpan, type Span } from './pdf-markup-span.js';
+
+interface SpanRow {
+  readonly pageIndex: number;
+  readonly abyssSpan: Span;
+  readonly abyssKind: string;
+  readonly color: string | null;
+  readonly comment: string;
+  readonly row: DocumentAnnotation;
+}
+
 type AnnotationBatch = (batch: readonly DocumentAnnotation[]) => void;
 
 interface PdfAnnotationData {
   readonly abyssId?: unknown;
   readonly abyssKind?: unknown;
   readonly abyssQuote?: unknown;
+  readonly abyssSpan?: unknown;
   readonly annotationType?: unknown;
   readonly color?: unknown;
   readonly contentsObj?: unknown;
@@ -127,6 +139,7 @@ export async function extractAnnotations(
   onBatch: AnnotationBatch,
   onPageError: AnnotationPageError = () => undefined,
 ): Promise<void> {
+  const spans = new Map<string, SpanRow[]>();
   let deadline = performance.now() + 50;
   for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
     let source: Awaited<ReturnType<typeof readPageAnnotations>>;
@@ -137,7 +150,35 @@ export async function extractAnnotations(
       onPageError(pageNumber, cause);
       continue;
     }
-    deadline = await extractPageAnnotations(source, pageNumber, { deadline, onBatch, signal });
+    deadline = await extractPageAnnotations(source, pageNumber, {
+      deadline,
+      onBatch,
+      signal,
+      spans,
+    });
+  }
+  flushSpans(spans, signal, onBatch);
+}
+
+function flushSpans(
+  spans: Map<string, SpanRow[]>,
+  signal: AbortSignal,
+  onBatch: AnnotationBatch,
+): void {
+  for (const parts of spans.values()) {
+    throwIfAborted(signal);
+    const first = parts[0];
+    if (first !== undefined && completeSpan(parts)) {
+      onBatch([
+        Object.freeze({
+          ...first.row,
+          selectedText: parts.map((p) => p.row.selectedText).join('\n'),
+        }),
+      ]);
+    } else
+      onBatch(
+        parts.map(({ row }) => Object.freeze({ ...row, capabilities: READ_ONLY_CAPABILITIES })),
+      );
   }
 }
 
@@ -161,6 +202,7 @@ async function extractPageAnnotations(
   pageNumber: number,
   context: {
     readonly deadline: number;
+    readonly spans: Map<string, SpanRow[]>;
     readonly onBatch: AnnotationBatch;
     readonly signal: AbortSignal;
   },
@@ -172,7 +214,9 @@ async function extractPageAnnotations(
   for (const [index, annotation] of source.raw.entries()) {
     throwIfAborted(signal);
     if (!isStructuralAnnotation(annotation.annotationType)) {
-      batch.push(mapPdfAnnotation(annotation, source.page, pageNumber - 1, index));
+      const pageIndex = pageNumber - 1;
+      const row = mapPdfAnnotation(annotation, source.page, pageIndex, index);
+      collectRow(context.spans, batch, { annotation, pageIndex, row });
     }
     if (performance.now() < nextDeadline) continue;
     if (batch.length > 0) flushBatch(batch, onBatch, batchStartedAt);
@@ -490,4 +534,31 @@ function managedIdentity(
         tool: source.abyssKind,
       }
     : null;
+}
+
+function collectRow(
+  spans: Map<string, SpanRow[]>,
+  batch: DocumentAnnotation[],
+  {
+    annotation,
+    pageIndex,
+    row,
+  }: { annotation: PdfAnnotationData; pageIndex: number; row: DocumentAnnotation },
+): void {
+  const abyssSpan = readSpan(annotation.abyssSpan, annotation.abyssKind, pageIndex);
+  if (abyssSpan === undefined || typeof annotation.abyssId !== 'string') {
+    batch.push(row);
+    return;
+  }
+  const key = markupIdentity(annotation.abyssId, pageIndex - abyssSpan[0]);
+  const parts = spans.get(key) ?? [];
+  parts.push({
+    pageIndex,
+    abyssSpan,
+    abyssKind: row.type,
+    comment: row.comment,
+    color: row.color,
+    row,
+  });
+  spans.set(key, parts);
 }

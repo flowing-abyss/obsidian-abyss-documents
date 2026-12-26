@@ -160,6 +160,30 @@ describe('AnnotationEditorPopover', () => {
     );
     popover.destroy();
   });
+  it('keeps the armed style while the user adjusts a touch selection and enters a comment', () => {
+    const popover = new AnnotationEditorPopover(document.body.createDiv());
+    const selected = {
+      ...selection(),
+      adjustable: true,
+      preferredMarkup: { style: 'underline' as const, color: '#5fb236' },
+    };
+    const request = editorRequest({
+      kind: 'selection',
+      selection: selected,
+      styles: ['highlight', 'underline', 'strikeout'],
+    });
+    request.onCreate.mockResolvedValue(editableAnnotation({ type: 'underline' }));
+    popover.open(request);
+    expect(
+      popover.element.querySelector('[data-text-style="underline"]')?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    editComment(popover, 'test');
+    expect(request.onCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ textStyle: 'underline', color: '#5fb236' }),
+    );
+    popover.destroy();
+  });
+
   it('offers all supported styles before creation and creates directly in the chosen style', async () => {
     const popover = new AnnotationEditorPopover(document.body.createDiv());
     const selected = selection();
@@ -856,6 +880,37 @@ describe('AnnotationEditorPopover', () => {
     Reflect.deleteProperty(host.win, 'visualViewport');
     popover.destroy();
     host.remove();
+  });
+
+  it('lets a long comment scroll in the touch sheet without remeasuring it on each frame', async () => {
+    const host = document.body.createDiv();
+    document.body.addClass('is-mobile');
+    const editor = new AnnotationEditorPopover(host);
+    try {
+      const field = editor.element.querySelector('textarea');
+      if (field === null) throw new Error('Expected comment field.');
+      const measure = vi.spyOn(field, 'scrollHeight', 'get').mockReturnValue(840);
+      editor.open({
+        ...editorRequest({
+          kind: 'annotation',
+          annotation: editableAnnotation({ comment: 'Line\n'.repeat(40) }),
+        }),
+        focusComment: true,
+      });
+      await new Promise(requestAnimationFrame);
+      measure.mockClear();
+      field.scrollTop = 320;
+      field.dispatchEvent(new Event('scroll'));
+      await new Promise(requestAnimationFrame);
+
+      expect(measure).not.toHaveBeenCalled();
+      expect(document.activeElement).toBe(field);
+      expect(field.scrollTop).toBe(320);
+    } finally {
+      editor.destroy();
+      host.remove();
+      document.body.removeClass('is-mobile');
+    }
   });
 
   it('coalesces document scrolling into one live-anchor resolution per frame', () => {

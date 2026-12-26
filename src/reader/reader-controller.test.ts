@@ -3624,7 +3624,7 @@ describe('ReaderController', () => {
     expect(adapter.open).toHaveBeenCalledTimes(3);
   });
 
-  it('follows a native PDF reference to its managed annotation and falls back to the page if missing', async () => {
+  it('follows a PDF reference without opening the sidebar and selects the card when requested', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected PDF.');
     const createdViewport = viewport(6);
@@ -3669,7 +3669,7 @@ describe('ReaderController', () => {
     });
     expect(listAnnotations).toHaveBeenCalledOnce();
     expect(indicateAnnotation).toHaveBeenCalledWith('markup@1');
-    expect(shell.created.sidebar?.activeTab).toBe('annotations');
+    expect(shell.created.sidebar?.isOpen).not.toBe(true);
     expect(createdViewport.goTo).toHaveBeenCalledWith({
       coordinateSpace: 'page-points-top-left',
       pageIndex: 1,
@@ -3677,6 +3677,13 @@ describe('ReaderController', () => {
       y: 20,
     });
 
+    shell.send({ type: 'open-sidebar', tab: 'annotations' });
+    expect(
+      shell.created.sidebar?.annotationsPanel?.root.querySelector(
+        '[data-annotation-id="markup@1"][aria-current="true"]',
+      ),
+    ).not.toBeNull();
+    expect(listAnnotations).toHaveBeenCalledOnce();
     await controller.resolveAnnotationLink({
       id: 'missing',
       page: 3,
@@ -3686,6 +3693,39 @@ describe('ReaderController', () => {
       shell.created.sidebar?.annotationsPanel?.root.querySelector('[role="alert"]')?.textContent,
     ).toContain('could not be found');
   });
+
+  it('keeps the existing sidebar tab on a link and reports missing marks without reopening it', async () => {
+    const [pdf] = files('Books/Source.pdf');
+    if (pdf === undefined) throw new Error('Expected PDF.');
+    const createdViewport = viewport(3);
+    const createdSession = session(pdf.path, createdViewport);
+    Object.assign(createdSession.value, {
+      listAnnotations: async (_signal: AbortSignal, sink: AnnotationSink) => {
+        sink([annotationRecord('7R', 0, { kind: 'point', point: { x: 1, y: 2 } })]);
+      },
+    });
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(pdf.path, createdSession).value]),
+      shell.createShell,
+    );
+    await controller.open(pdf, createDiv());
+    shell.send({ type: 'open-sidebar', tab: 'outline' });
+    await expect(controller.resolveAnnotationLink({ id: '7R', page: 1 })).resolves.toBe(true);
+    expect(shell.created.sidebar?.isOpen).toBe(true);
+    expect(shell.created.sidebar?.activeTab).toBe('outline');
+
+    shell.created.closeSidebar();
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    await expect(controller.resolveAnnotationLink({ id: 'missing', page: 2 })).resolves.toBe(false);
+    expect(shell.created.sidebar?.isOpen).toBe(false);
+    expect(createdViewport.goTo).toHaveBeenLastCalledWith({ pageIndex: 1 });
+    expect(notice).toHaveBeenCalledWith(
+      'The linked annotation in Books/Source.pdf could not be found.',
+      undefined,
+    );
+  });
+
   it('navigates fixed-page links and diagnoses unsupported or ambiguous targets', async () => {
     const [pdf] = files('Books/Geometry.pdf');
     if (pdf === undefined) throw new Error('Expected PDF.');
@@ -3849,7 +3889,11 @@ describe('ReaderController', () => {
     if (prepare === undefined) throw new Error('Missing drag handler');
     const setData = vi.fn();
     const drag = { setData } as unknown as DataTransfer;
-    const start = prepare({ id: 'highlight@0', pageIndex: 0 });
+    const start = prepare({
+      id: 'highlight@1',
+      pageIndex: 1,
+      continuationOf: { id: 'highlight@0', pageIndex: 0 },
+    });
     expect(start?.(drag)).toBe(true);
     expect(build).not.toHaveBeenCalled();
     const resolve = deferDrop.mock.calls[0]?.[2].resolve;

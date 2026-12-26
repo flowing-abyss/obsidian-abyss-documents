@@ -9,8 +9,8 @@ interface Fragment {
 }
 
 interface Drag {
-  readonly page: Element;
-  readonly spans: Fragment[];
+  page: Element;
+  spans: Fragment[];
   readonly anchor: Boundary;
   readonly x: number;
   readonly y: number;
@@ -49,7 +49,11 @@ export class PdfTextDrag {
     const { clientX: x, clientY: y } = event;
     if (!this.completed && Math.hypot(drag.x - x, drag.y - y) < 3) return;
     const page = eventPage(event.target);
-    const last = nearest(page !== null && page !== drag.page ? fragments(page) : drag.spans, x, y);
+    if (page !== null && needsFragments(drag, page)) {
+      drag.page = page;
+      drag.spans = fragments(page);
+    }
+    const last = nearest(drag.spans, x, y);
     if (last === undefined) return;
     const end = boundary(last, x, y);
     if (end === null) return;
@@ -155,4 +159,8 @@ function boundary({ node }: Fragment, x: number, y: number): Boundary | null {
     }
   }
   return result;
+}
+
+function needsFragments(drag: Drag, page: Element): boolean {
+  return page !== drag.page || drag.spans[0]?.node.isConnected !== true;
 }

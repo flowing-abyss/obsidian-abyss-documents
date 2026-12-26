@@ -39,6 +39,7 @@ interface FitChoice {
   readonly value: ReaderScale;
 }
 
+const ZOOM_SECTION = 'abyss-documents-zoom';
 const FIT_CHOICES: readonly FitChoice[] = [
   { label: 'Fit width', value: 'page-width' },
   { label: 'Fit page', value: 'page-fit' },
@@ -399,6 +400,7 @@ export class ReaderToolbar {
       menu.addItem((item) => {
         item
           .setTitle(choice.label)
+          .setSection(ZOOM_SECTION)
           .setChecked(choice.value === this.currentScale)
           .onClick(() => {
             this.preferredFit = choice.value;
@@ -411,6 +413,7 @@ export class ReaderToolbar {
   }
 
   private addOverflowChoices(menu: Menu): void {
+    if (this.available.zoom && this.isCompact()) this.addCompactZoomChoices(menu);
     if (this.canEditAnnotationPreferences(this.available)) {
       const { title, preview } = this.previewTitle('tools', 'Customize tools…');
       setIcon(preview, 'sliders-horizontal');
@@ -426,7 +429,6 @@ export class ReaderToolbar {
     }
     if (this.available.writable && this.isNarrowAnnotationToolbar())
       this.annotations?.addCompactChoices(menu);
-    if (this.available.zoom && this.isCompact()) this.addCompactZoomChoices(menu);
     this.addReadingChoices(menu);
   }
 
@@ -497,10 +499,14 @@ export class ReaderToolbar {
 
   private addCompactZoomChoices(menu: Menu): void {
     menu.addItem((item) =>
-      item.setTitle(`Zoom · ${scaleLabel(this.currentScale)}`).setIsLabel(true),
+      item
+        .setSection(ZOOM_SECTION)
+        .setTitle(`Zoom · ${scaleLabel(this.currentScale)}`)
+        .setIsLabel(true),
     );
     menu.addItem((item) => {
       item
+        .setSection(ZOOM_SECTION)
         .setTitle('Zoom out')
         .setIcon('minus')
         .onClick(() => {
@@ -509,6 +515,7 @@ export class ReaderToolbar {
     });
     menu.addItem((item) => {
       item
+        .setSection(ZOOM_SECTION)
         .setTitle('Reset zoom')
         .setIcon('rotate-ccw')
         .setChecked(this.currentScale === 1)
@@ -518,13 +525,14 @@ export class ReaderToolbar {
     });
     menu.addItem((item) => {
       item
+        .setSection(ZOOM_SECTION)
         .setTitle('Zoom in')
         .setIcon('plus')
         .onClick(() => {
           this.onIntent({ type: 'zoom-step', direction: 1 });
         });
     });
-    menu.addItem((item) => item.setTitle('Fit').setIsLabel(true));
+    menu.addItem((item) => item.setSection(ZOOM_SECTION).setTitle('Fit').setIsLabel(true));
     this.addFitChoices(menu);
     menu.addSeparator();
   }

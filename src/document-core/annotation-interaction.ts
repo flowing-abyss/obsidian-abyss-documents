@@ -16,6 +16,7 @@ export interface TextSelection {
   readonly clientRects: readonly SelectionRect[];
   readonly input: 'pointer' | 'touch' | 'keyboard';
   readonly adjustable?: boolean;
+  readonly preferredMarkup?: { readonly style: ConvertibleAnnotationType; readonly color: string };
 }
 
 export interface AnnotationFocusActivation {
@@ -74,7 +75,12 @@ export type SelectionAction =
       readonly color: string;
       readonly textStyle?: ConvertibleAnnotationType;
     }
-  | { readonly kind: 'comment'; readonly color: string; readonly seed: string };
+  | {
+      readonly kind: 'comment';
+      readonly color: string;
+      readonly seed: string;
+      readonly textStyle?: ConvertibleAnnotationType;
+    };
 
 export interface AnnotationInteraction {
   readonly selectionStyles?: readonly ConvertibleAnnotationType[];

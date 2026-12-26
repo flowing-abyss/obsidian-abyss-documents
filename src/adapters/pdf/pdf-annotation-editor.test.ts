@@ -563,6 +563,22 @@ describe('PdfAnnotationEditor lifecycle', () => {
     expect(fixtureValue.modeRequests).toEqual([]);
   });
 
+  it('routes multi-page selection to one managed command before native selection tools', async () => {
+    const result = createdAnnotation('test');
+    const markup = { createText: vi.fn(() => result) };
+    const { editor, eventBus, viewer, selectionObserver } = fixture({
+      markup: markup as unknown as PdfMarkup,
+    });
+    const ui = manager();
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: ui });
+    const segments = [{ pageIndex: 0 }, { pageIndex: 1 }];
+    Object.assign(selectionObserver, { current: () => ({ segments }) });
+    const action = { kind: 'comment' as const, color: '#ffaa00', seed: 'test' };
+    await expect(editor.commitSelection('current', action)).resolves.toBe(result);
+    expect(markup.createText).toHaveBeenCalledWith(segments, action, undefined);
+    expect(ui.commentSelection).not.toHaveBeenCalled();
+  });
+
   it('sets color before one-shot highlight or comment', async () => {
     for (const kind of ['highlight', 'comment'] as const) {
       const fixtureValue = fixture();
@@ -5872,10 +5888,40 @@ describe('PdfAnnotationEditor lifecycle', () => {
     expect(uiManager.delete).toHaveBeenCalledOnce();
   });
 
+  it('loads the missing first fragment and retains activation when focus reports its logical id', async () => {
+    const markup = {
+      missingPages: vi.fn(() => [0]),
+      load: vi.fn(),
+      primary: () => ({ key: 'abc@0' }),
+      activate: vi.fn(() => false),
+    };
+    const { editor, pdf, eventBus, viewer } = fixture({ markup: markup as unknown as PdfMarkup });
+    const getPage = vi.fn(async () => ({ getAnnotations: async () => [] }));
+    Object.assign(pdf, { numPages: 2, getPage });
+    eventBus.dispatch('annotationeditoruimanager', { source: viewer, uiManager: manager() });
+    markup.activate
+      .mockImplementationOnce(() => false)
+      .mockImplementationOnce(() => {
+        editor.focusMarkup({
+          editable: true,
+          annotations: [createdAnnotation('', { id: 'abc@0' })],
+        });
+        return true;
+      });
+    await expect(editor.focusAnnotation('abc@1', { kind: 'root-click' })).resolves.toBe('editable');
+    expect(getPage).toHaveBeenCalledWith(1);
+    markup.missingPages.mockReturnValue([2]);
+    await expect(editor.focusAnnotation('abc@1', { kind: 'root-click' })).resolves.toBe(
+      'cancelled',
+    );
+    expect(getPage).toHaveBeenCalledOnce();
+  });
+
   it('loads detached markup on demand and routes its focus, update and deletion past the native bridge', async () => {
     const rect = new DOMRect(10, 20, 56, 30);
     const markup = {
       activate: vi.fn(() => true).mockReturnValueOnce(false),
+      missingPages: vi.fn(() => []),
       load: vi.fn(),
       select: vi.fn(() => true),
       anchor: vi.fn(() => rect),
@@ -5969,6 +6015,10 @@ describe('PdfAnnotationEditor lifecycle', () => {
     emit?.(selection);
     emit?.(null);
     expect(listener.mock.calls).toEqual([[selection], [null]]);
+    const preferredMarkup = { style: 'underline', color: '#abcdef' };
+    Object.assign(markup, { preferredMarkup });
+    emit?.({ ...selection, adjustable: true });
+    expect(listener).toHaveBeenLastCalledWith({ ...selection, adjustable: true, preferredMarkup });
     expect(release).toHaveBeenCalledOnce();
   });
 

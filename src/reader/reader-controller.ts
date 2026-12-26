@@ -90,7 +90,11 @@ import {
   type AnnotationTransferService,
   type AreaRenderer,
 } from './annotation-transfer.js';
-import { annotationLocation, type AnnotationPanelActivation } from './annotations-panel.js';
+import {
+  annotationLocation,
+  annotationResolutionError,
+  type AnnotationPanelActivation,
+} from './annotations-panel.js';
 import {
   canWriteAnnotations,
   hasAnnotationListing,
@@ -660,7 +664,6 @@ export class ReaderController {
     session: DocumentSession,
     shell: ReaderShell,
   ): boolean {
-    this.openSidebar('annotations');
     const resolution = resolveAnnotationHref(reference, annotations);
     if (resolution.status !== 'resolved') {
       this.selectedAnnotationNativeId = null;
@@ -672,7 +675,7 @@ export class ReaderController {
     const id = annotationIdentity(resolution.annotation);
     const location = annotationLocation(resolution.annotation);
     if (location === null) return false;
-    shell.sidebar?.annotationsPanel?.selectAnnotation(id);
+    shell.sidebar?.annotationsPanel?.selectAnnotation(id, false);
     this.selectAndNavigateToAnnotation(id, location);
     return true;
   }
@@ -692,7 +695,10 @@ export class ReaderController {
     reference: AnnotationHrefReference,
     resolution: Exclude<ReturnType<typeof resolveAnnotationHref>, { readonly status: 'resolved' }>,
   ): void {
-    shell.sidebar?.annotationsPanel?.setResolutionError(resolution.status, session.descriptor.path);
+    const sidebar = shell.sidebar;
+    if (sidebar?.isOpen === true && sidebar.activeTab === 'annotations')
+      sidebar.annotationsPanel?.setResolutionError(resolution.status, session.descriptor.path);
+    else new Notice(annotationResolutionError(resolution.status, session.descriptor.path));
     const candidates =
       resolution.status === 'ambiguous' ? resolution.candidates.map(annotationIdentity) : undefined;
     console.error('[abyss-documents] Could not resolve PDF annotation link', {
@@ -2757,12 +2763,23 @@ export class ReaderController {
     };
   }
 
-  private savedMark({ id, pageIndex }: AnnotationDragTarget): DocumentAnnotation | null {
+  private savedMark({
+    id,
+    pageIndex,
+    continuationOf,
+  }: AnnotationDragTarget): DocumentAnnotation | null {
     const rows = this.visibleAnnotationRows().filter(
       ({ annotation: { anchor } }) =>
         pageIndex === null || (anchor.kind === 'fixed-page' && anchor.pageIndex === pageIndex),
     );
     const row = projectionRowForIdentity(rows, id);
+    // Incomplete spans have individual rows. Prefer that row if it exists.
+    if (
+      row === undefined &&
+      continuationOf !== undefined &&
+      this.annotationsLoadedFor === this.session
+    )
+      return this.savedMark(continuationOf);
     return row !== undefined && !isProvisionalRow(row) && isTransferableAnnotation(row.annotation)
       ? row.annotation
       : null;

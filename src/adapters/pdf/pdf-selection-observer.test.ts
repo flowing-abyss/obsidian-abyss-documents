@@ -11,6 +11,77 @@ function selectionRoot(ownerDocument: Document = window.document): HTMLElement {
   return root;
 }
 
+function renderedPages() {
+  const root = document.body.createDiv();
+  const rows = new Map<Node, number>();
+  const page = (pageNumber: number) => {
+    const container = root.createDiv({ cls: 'page' });
+    container.dataset['pageNumber'] = String(pageNumber);
+    container.createDiv({ cls: 'annotationLayer', text: 'Annotation contents' });
+    const layer = container.createDiv({ cls: 'textLayer' });
+    const run = (text: string, top: number) => {
+      const node = layer.createSpan().appendChild(document.createTextNode(text));
+      rows.set(node, top);
+      return node;
+    };
+    return { container, layer, run };
+  };
+  const first = page(3);
+  first.run('Skipped', 10);
+  const start = first.run('The last', 30);
+  first.layer.createEl('br');
+  first.run('line', 50);
+  first.layer.createDiv({ cls: 'endOfContent' });
+  const second = page(4);
+  second.run('Next ', 110);
+  const end = second.run('page here', 130);
+  second.run('Skipped', 150);
+  let scroll = 0;
+  const make = document.createRange.bind(document);
+  vi.spyOn(document, 'createRange').mockImplementation(() => {
+    const range = make();
+    Object.defineProperty(range, 'getClientRects', {
+      configurable: true,
+      value: () => {
+        const top = rows.get(range.startContainer);
+        if (top === undefined || range.endContainer !== range.startContainer)
+          return [new DOMRect(0, 0, 500, 800)];
+        return [
+          new DOMRect(
+            range.startOffset * 5,
+            top - scroll,
+            (range.endOffset - range.startOffset) * 5,
+            10,
+          ),
+        ];
+      },
+    });
+    return range;
+  });
+  const observer = new PdfDomSelectionObserver(root);
+  const selections: Array<PdfTextSelection | null> = [];
+  observer.onSelection((selection) => selections.push(selection));
+  function select(reverse = false): void {
+    const native = document.getSelection();
+    if (reverse) native?.setBaseAndExtent(end, 4, start, 4);
+    else native?.setBaseAndExtent(start, 4, end, 4);
+  }
+  return {
+    root,
+    first,
+    second,
+    start,
+    end,
+    page,
+    select,
+    observer,
+    selections,
+    scrollBy: (y: number) => {
+      scroll += y;
+    },
+  };
+}
+
 function selectText(document: Document, node: Node, start = 2, end = 10): void {
   const range = document.createRange();
   range.setStart(node, start);
@@ -801,6 +872,8 @@ describe('PdfDomSelectionObserver', () => {
       if (pointerType === 'touch') layer.dispatchEvent(new Event('touchstart', { bubbles: true }));
       selectText(document, text);
       layer.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+      observer.handleTextLayerRendered(2);
+      expect(selections[0]).toMatchObject({ adjustable: true });
       dispatchSelection(document);
       primaryPointer(layer, 'pointercancel', { pointerType });
       if (pointerType === 'touch') layer.dispatchEvent(new Event('touchcancel', { bubbles: true }));
@@ -915,6 +988,7 @@ describe('PdfDomSelectionObserver', () => {
       input: 'pointer',
     });
     expect(selections[0]?.token).toEqual(expect.any(String));
+    expect(selections[0]?.segments).toBeUndefined();
     expect(observer.validate(selections[0]?.token ?? '')).toBe('current');
 
     dispatchSelection(document);
@@ -943,7 +1017,180 @@ describe('PdfDomSelectionObserver', () => {
     observer.destroy();
   });
 
-  it('dismisses collapsed outside and cross-page selections', async () => {
+  it.each(['pointer', 'touch', 'keyboard'] as const)(
+    'publishes a single ordered quote with only selected text geometry across pages for %s',
+    async (input) => {
+      const { root, select, observer, selections, start, end, scrollBy } = renderedPages();
+      const reverse = input === 'touch';
+      select(reverse);
+      emitSelection(root, input);
+      await nextFrame();
+      expect(selections).toHaveLength(1);
+      const selection = selections[0];
+      expect(selection).toMatchObject({
+        text: 'last\nline\nNext page',
+        pageIndex: 2,
+        input,
+        segments: [
+          {
+            token: selection?.token,
+            input,
+            text: 'last\nline',
+            pageIndex: 2,
+            clientRects: [
+              { left: 20, top: 30, width: 20, height: 10 },
+              { left: 0, top: 50, width: 20, height: 10 },
+            ],
+          },
+          {
+            token: selection?.token,
+            input,
+            text: 'Next page',
+            pageIndex: 3,
+            clientRects: [
+              { left: 0, top: 110, width: 25, height: 10 },
+              { left: 0, top: 130, width: 20, height: 10 },
+            ],
+          },
+        ],
+      });
+      if (selection == null) throw new Error('Missing selection');
+      const { token, clientRects } = selection;
+      expect(clientRects[clientRects.length - 1]?.top).toBe(reverse ? 30 : 130);
+      expect(observer.validate(token)).toBe('current');
+      expect(observer.retain(token)).toBe(true);
+      expect(root.querySelectorAll('[data-abyss-selection-preview][hidden]')).toHaveLength(2);
+      document.getSelection()?.removeAllRanges();
+      dispatchSelection(document);
+      expect(root.querySelectorAll('[data-abyss-selection-preview]:not([hidden])')).toHaveLength(2);
+      scrollBy(20);
+      expect(observer.resolveAnchor(token)?.top).toBe(reverse ? 10 : 110);
+      expect(observer.restore(token)).toBe('current');
+      expect(document.getSelection()?.focusNode).toBe(reverse ? start : end);
+      const fresh = observer.current(token);
+      expect(fresh?.segments?.[0]?.clientRects[0]?.top).toBe(10);
+      expect(fresh?.segments?.[1]?.clientRects[0]?.top).toBe(90);
+      expect(observer.release(token)).toBe(true);
+      expect(root.querySelectorAll('[data-abyss-selection-preview]')).toHaveLength(0);
+      expect(observer.current(token)).toBeNull();
+      observer.destroy();
+    },
+  );
+
+  it('invalidates a reverse selection when an intermediate page is replaced with identical text', async () => {
+    const { root, start, second, page, observer, selections } = renderedPages();
+    const end = page(5).run('Final words', 230);
+    document.getSelection()?.setBaseAndExtent(end, 5, start, 4);
+    emitSelection(root, 'pointer');
+    await nextFrame();
+    const selection = selections[0];
+    expect(selection?.segments?.map((segment) => segment.pageIndex)).toEqual([2, 3, 4]);
+    if (selection == null) throw new Error('Missing selection');
+    const { token } = selection;
+    second.layer.replaceWith(second.layer.cloneNode(true));
+    expect(observer.validate(token)).toBe('stale');
+    expect(observer.current(token)).toBeNull();
+    expect(observer.resolveAnchor(token)).toBeNull();
+    expect(observer.restore(token)).toBe('stale');
+    observer.handleTextLayerRendered(3);
+    expect(selections).toEqual([selection, null]);
+    observer.destroy();
+  });
+
+  it('discards a pending range when its final page is evicted before publication', async () => {
+    const { root, second, select, observer, selections } = renderedPages();
+    select();
+    emitSelection(root, 'pointer');
+    second.layer.remove();
+    observer.handleTextLayerRendered(3);
+    expect(selections).toEqual([null]);
+    await nextFrame();
+    expect(selections).toHaveLength(1);
+    observer.destroy();
+  });
+
+  it('discards a pending range when a page unmounts without a new render event', async () => {
+    const { root, second, select, observer, selections } = renderedPages();
+    select();
+    emitSelection(root, 'pointer');
+    second.container.remove();
+    await nextFrame();
+    expect(selections).toEqual([null]);
+    expect(root.querySelector('[data-abyss-selection-preview]')).toBeNull();
+    observer.destroy();
+  });
+
+  it('does not restore a saved range over changed text or steal the comment caret', async () => {
+    const { root, end, select, observer, selections } = renderedPages();
+    select();
+    emitSelection(root, 'pointer');
+    await nextFrame();
+    const selection = selections[0];
+    if (selection == null) throw new Error('Missing selection');
+    const caret = document.body.appendChild(document.createTextNode('Comment'));
+    placeCaret(document, caret, 2);
+    end.data = 'different';
+    expect(observer.restore(selection.token)).toBe('stale');
+    expect(document.getSelection()?.focusNode).toBe(caret);
+    observer.destroy();
+  });
+
+  it('keeps a drag through automatic page changes until it leaves the selected pages', async () => {
+    const { root, select, observer, selections } = renderedPages();
+    primaryPointer(root, 'pointerdown', { clientX: 0, clientY: 0 });
+    observer.handlePageChange(3);
+    select();
+    primaryPointer(root, 'pointerup', { clientX: 0, clientY: 0 });
+    observer.handlePageChange(2);
+    await nextFrame();
+    observer.handlePageChange(3);
+    expect(selections).toEqual([expect.objectContaining({ text: 'last\nline\nNext page' })]);
+    observer.handlePageChange(4);
+    expect(selections[1]).toBeNull();
+    observer.destroy();
+  });
+
+  it('updates a long press to a cross-page range when native touch handles move', async () => {
+    const { first, start, select, observer, selections } = renderedPages();
+    const layer = first.layer;
+    primaryPointer(layer, 'pointerdown', { pointerType: 'touch' });
+    layer.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    selectText(document, start, 4, 8);
+    layer.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    primaryPointer(layer, 'pointercancel', { pointerType: 'touch' });
+    layer.dispatchEvent(new Event('touchcancel', { bubbles: true }));
+    await nextFrame();
+    const old = selections[0];
+    expect(old).toMatchObject({ text: 'last', adjustable: true });
+    observer.handlePageChange(3);
+    select();
+    dispatchSelection(document);
+    await nextFrame();
+    expect(selections[1]).toMatchObject({
+      text: 'last\nline\nNext page',
+      adjustable: true,
+      input: 'touch',
+    });
+    expect(observer.current(old?.token ?? '')).toBeNull();
+    observer.destroy();
+  });
+
+  it('rejects gaps between mounted pages and selections ending outside the reader', async () => {
+    const { root, second, select, observer, selections } = renderedPages();
+    second.container.dataset['pageNumber'] = '5';
+    select();
+    emitSelection(root, 'keyboard');
+    await nextFrame();
+    second.container.dataset['pageNumber'] = '4';
+    document.body.append(second.container);
+    select();
+    emitSelection(root, 'keyboard');
+    await nextFrame();
+    expect(selections).toEqual([null, null]);
+    observer.destroy();
+  });
+
+  it('dismisses collapsed, outside and unnumbered text-layer selections', async () => {
     const root = selectionRoot();
     const secondLayer = root.createDiv({ cls: 'textLayer' });
     secondLayer.append(document.createTextNode('Other page'));

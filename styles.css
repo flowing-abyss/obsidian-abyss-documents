@@ -8154,6 +8154,10 @@
     font-size: max(16px, var(--abyss-label));
   }
 
+  .abyss-documents .abyss-annotation-editor-comment {
+    overscroll-behavior-y: contain;
+  }
+
   .abyss-documents [data-presentation='sheet'] .abyss-annotation-editor-palette:not([hidden]) {
     display: flex;
     gap: 0;

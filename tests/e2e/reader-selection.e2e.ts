@@ -2800,6 +2800,54 @@ describe('reader selection-first annotations', () => {
     await expect($(`${selectionEditorSelector} [aria-label="Comment"]`)).toExist();
   });
 
+  it('saves one annotation across a page boundary and reopens both fragments', async () => {
+    const hash = await vaultFileSha256(workingPath);
+    await waitForNativeHighlightReadiness();
+    const showBoundary = async (): Promise<void> => {
+      await browser.execute((selector) => {
+        const host = document.querySelector<HTMLElement>(selector);
+        const page = host?.querySelector('.page[data-page-number="2"]');
+        if (host === null || page == null) throw new Error('Second page not mounted');
+        host.scrollTop += page.getBoundingClientRect().top - host.getBoundingClientRect().top - 100;
+      }, activeReaderDescendant('[data-document-viewport]'));
+      await waitForPdfPageReady(1);
+      await $(
+        activeReaderDescendant('[data-page-number="2"] .textLayer span:first-of-type'),
+      ).waitForExist();
+    };
+    await showBoundary();
+    await browser.execute(() => {
+      const first = document.querySelectorAll(
+        '.workspace-leaf.mod-active [data-page-number="1"] .textLayer span',
+      )[1]?.firstChild;
+      const second = document.querySelector(
+        '.workspace-leaf.mod-active [data-page-number="2"] .textLayer span',
+      )?.firstChild;
+      if (!(first instanceof Text) || !(second instanceof Text))
+        throw new Error('Missing fixture text');
+      first.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }),
+      );
+      window.getSelection()?.setBaseAndExtent(first, first.length - 16, second, 14);
+      document.dispatchEvent(new Event('selectionchange'));
+    });
+    const color = $(`${selectionEditorSelector} [aria-label="Yellow"]`);
+    await color.waitForDisplayed();
+    await color.click();
+    const fragments = activeReaderDescendant('[data-abyss-markup="highlight"]');
+    await expect($$(fragments)).toBeElementsArrayOfSize(2);
+    await browser.keys(Key.Escape);
+    await waitForPdfBytesToChange(workingPath, hash);
+    await reopenPdf(workingPath);
+    await showBoundary();
+    await expect($$(fragments)).toBeElementsArrayOfSize(2);
+    await $(activeReaderDescendant('[data-control="sidebar"]')).click();
+    await $(activeReaderDescendant('[data-tab="annotations"]')).click();
+    const cards = activeReaderDescendant('.abyss-annotation-card');
+    await expect($$(cards)).toBeElementsArrayOfSize(1);
+    await expect($(cards)).toHaveText(expect.stringMatching(/searchable text\.\s+Search fixture/u));
+  });
+
   it('creates an underline directly from a neutral text selection', async () => {
     const hash = await vaultFileSha256(workingPath);
     await selectFixtureText();

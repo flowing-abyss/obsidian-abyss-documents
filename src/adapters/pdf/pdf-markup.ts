@@ -4,12 +4,14 @@ import type {
   AnnotationFocus,
   AnnotationTool,
   AnnotationUpdate,
+  SelectionAction,
   TextSelection,
 } from '../../document-core/annotation-interaction.js';
 import {
   isConvertibleAnnotationType,
   isMarkupTool,
   type AnnotationPoint,
+  type DocumentAnnotation,
   type MarkupTool,
 } from '../../document-core/annotations.js';
 import type { ViewportAnnotationChange } from '../../document-core/document.js';
@@ -28,6 +30,10 @@ import {
   type Mark,
   type MarkupView,
 } from './pdf-markup-geometry.js';
+
+import { markupIdentity } from './pdf-annotations.js';
+import { completeSpan, MAX_SPAN_PAGES } from './pdf-markup-span.js';
+import type { PdfTextSelection } from './pdf-selection-observer.js';
 
 interface MarkupHost {
   readonly root: HTMLElement;
@@ -59,6 +65,7 @@ export class PdfMarkup {
   private drag: Drag | null = null;
   private readonly idleListeners = new Set<() => void>();
   private selected: string | null = null;
+  private activeFragment: string | null = null;
   private suppressClick = false;
 
   constructor(private readonly host: MarkupHost) {
@@ -156,13 +163,18 @@ export class PdfMarkup {
     );
   }
   has(id: string): boolean {
-    return this.marks.has(id);
+    return this.members(id).length > 0;
   }
   anchor(id: string): DOMRect | null {
+    if (this.activeFragment !== null && this.primary(this.activeFragment)?.key === id) {
+      const active = this.node(this.activeFragment);
+      if (active !== null) return active.getBoundingClientRect();
+    }
     return this.node(id)?.getBoundingClientRect() ?? null;
   }
   select(id: string | null): boolean {
     this.selected = id;
+    if (id === null) this.activeFragment = null;
     clearFrame(this.host.root);
     if (id === null) return false;
     const node = this.node(id);
@@ -178,16 +190,53 @@ export class PdfMarkup {
     return { x: rect?.left ?? 0, y: rect?.bottom ?? 0 };
   }
 
+  continuationOf(id: string): { id: string; pageIndex: number } | undefined {
+    const part = this.marks.get(id);
+    if (part?.abyssSpan === undefined || part.abyssSpan[0] === 0) return;
+    const pageIndex = part.pageIndex - part.abyssSpan[0];
+    return { id: markupIdentity(part.abyssId, pageIndex), pageIndex };
+  }
+
+  primary(id: string): Mark | undefined {
+    return this.members(id)[0];
+  }
+
+  missingPages(id: string): number[] {
+    const mark = this.marks.get(id);
+    if (mark?.abyssSpan === undefined) return [];
+    const [offset, count] = mark.abyssSpan;
+    const start = mark.pageIndex - offset;
+    return Array.from({ length: count }, (_, i) => start + i).filter(
+      (i) => !this.marks.has(markupIdentity(mark.abyssId, i)),
+    );
+  }
+
+  private members(id: string): Mark[] {
+    const mark = this.editableMark(id);
+    if (mark === undefined) return [];
+    if (mark.abyssSpan === undefined) return [mark];
+    const [offset, count] = mark.abyssSpan;
+    const parts: Mark[] = [];
+    for (let i = 0; i < count; i++) {
+      const part = this.editableMark(markupIdentity(mark.abyssId, mark.pageIndex - offset + i));
+      if (part === undefined) return [];
+      parts.push(part);
+    }
+    return completeSpan(parts) ? parts : [];
+  }
+
   private editableMark(id: string): Mark | undefined {
     if (this.ambiguous.has(id)) throw new Error('Duplicate annotation name on this page.');
     return this.marks.get(id);
   }
 
   activate(id: string, source: AnnotationActivationSource | null): boolean {
-    const mark = this.editableMark(id);
+    const parts = this.members(id);
+    const mark = parts[0];
     if (mark === undefined) return false;
     const view = this.host.view(mark.pageIndex);
     if (view === undefined) return false;
+    this.activeFragment = mark.abyssSpan === undefined ? null : id;
     this.select(id);
     const position = source?.clientPosition ?? this.position(id);
 
@@ -195,16 +244,90 @@ export class PdfMarkup {
       {
         ...markupFocusOptions(source),
         position,
-        annotations: [asDocumentMark(mark, view)],
+        annotations: [documentMark(parts, view)],
         editable: true,
       },
-      id,
+      mark.key,
     );
     return true;
   }
 
-  selection(selection: TextSelection): boolean {
+  createText(
+    segments: readonly TextSelection[],
+    action: SelectionAction,
+    focus?: TextSelection['clientRect'],
+  ): DocumentAnnotation {
+    const kind = action.textStyle ?? 'highlight';
+    const comment = action.kind === 'comment' ? action.seed : '';
+    const parts = this.spanMarks(segments, kind, action.color, comment);
+    const first = parts[0];
+    const view = first === undefined ? undefined : this.host.view(first.pageIndex);
+    if (view === undefined || (parts.length > 1 && !completeSpan(parts)))
+      throw new Error('Invalid PDF selection.');
+    const annotation = documentMark(parts, view);
+    this.host.root.ownerDocument.getSelection()?.removeAllRanges();
+    this.commit([], parts);
+    const index = segments.findIndex(
+      (segment) => focus !== undefined && segment.clientRects.includes(focus),
+    );
+    this.activeFragment = parts[index]?.key ?? null;
+    return annotation;
+  }
+  private spanMarks(
+    segments: readonly TextSelection[],
+    kind: Mark['abyssKind'],
+    color: string,
+    comment: string,
+  ): Mark[] {
+    if (segments.length > MAX_SPAN_PAGES) throw new Error('Too many pages selected.');
+    const parts: Mark[] = [];
+    for (const segment of segments) {
+      const view = this.host.view(segment.pageIndex);
+      const mark = view === undefined ? null : textMark(view, segment, kind, color);
+      if (mark === null) throw new Error('The selected PDF text is no longer visible.');
+      if (segments.length === 1) return [{ ...mark, comment }];
+      const abyssId = parts[0]?.abyssId ?? mark.abyssId;
+      parts.push({
+        ...mark,
+        abyssId,
+        key: markupIdentity(abyssId, mark.pageIndex),
+        abyssSpan: [parts.length, segments.length],
+        comment,
+      });
+    }
+    return parts;
+  }
+
+  get preferredMarkup(): TextSelection['preferredMarkup'] {
+    return this.tool === 'underline' || this.tool === 'strikeout'
+      ? { style: this.tool, color: this.color }
+      : undefined;
+  }
+  selection(selection: PdfTextSelection): boolean {
+    if (selection.adjustable === true) return false;
+    return this.commitTextTool(selection);
+  }
+
+  private commitTextTool(selection: PdfTextSelection): boolean {
     if (this.tool !== 'underline' && this.tool !== 'strikeout') return false;
+    if (selection.segments !== undefined) {
+      try {
+        const annotation = this.createText(
+          selection.segments,
+          {
+            kind: 'highlight',
+            textStyle: this.tool,
+            color: this.color,
+          },
+          selection.clientRect,
+        );
+        if (annotation.identity.kind === 'stable')
+          this.activate(this.activeFragment ?? annotation.identity.id, null);
+      } catch (error) {
+        this.host.fail(error);
+      }
+      return true;
+    }
     const view = this.host.view(selection.pageIndex);
     if (view === undefined) return false;
     const mark = textMark(view, selection, this.tool, this.color);
@@ -215,44 +338,83 @@ export class PdfMarkup {
   }
 
   update(id: string, update: Omit<AnnotationUpdate, 'annotations'>): boolean {
-    const mark = this.editableMark(id);
-    if (mark === undefined) return false;
-    const abyssKind = update.textStyle ?? mark.abyssKind;
-    if (update.textStyle !== undefined && !isConvertibleAnnotationType(mark.abyssKind))
+    const before = this.members(id);
+    const first = before[0];
+    if (first === undefined) return false;
+    if (update.textStyle !== undefined && !isConvertibleAnnotationType(first.abyssKind))
       return false;
-    this.commit(mark, {
-      ...mark,
-      abyssKind,
-      annotationType: TYPES[abyssKind],
-      color: update.color !== undefined ? rgb(update.color) : mark.color,
-      comment: update.comment ?? mark.comment,
-    });
+    const abyssKind = update.textStyle ?? first.abyssKind;
+    this.commit(
+      before,
+      before.map((mark) => ({
+        ...mark,
+        abyssKind,
+        annotationType: TYPES[abyssKind],
+        color: update.color !== undefined ? rgb(update.color) : mark.color,
+        comment: update.comment ?? mark.comment,
+      })),
+    );
     return true;
   }
   remove(id: string): boolean {
-    const mark = this.editableMark(id);
-    if (mark === undefined) return false;
-    this.commit(mark, null);
+    const before = this.members(id);
+    if (before.length === 0) return false;
+    this.commit(before, []);
     return true;
   }
 
   private create(mark: Mark): void {
-    this.commit(null, mark);
+    this.commit([], [mark]);
     this.activate(mark.key, null);
   }
-  private commit(before: Mark | null, after: Mark | null): void {
-    const fallback = before ?? after;
-    if (fallback === null) return;
+  private commit(before: readonly Mark[], after: readonly Mark[]): void {
     this.host.command(
       () => {
-        this.apply(after ?? fallback, after === null);
+        this.apply(after, before);
       },
       () => {
-        this.apply(before ?? fallback, before === null);
+        this.apply(before, after);
       },
     );
   }
-  private apply(mark: Mark, deleted: boolean): void {
+  private apply(current: readonly Mark[], previous: readonly Mark[]): void {
+    const deleted = current.length === 0;
+    const parts = deleted ? previous : current;
+    const first = parts[0];
+    if (first === undefined) return;
+    this.applyParts(parts, previous, deleted);
+    if (deleted) this.host.change({ operation: 'remove', nativeId: first.key });
+    else {
+      const view = this.host.view(first.pageIndex);
+      if (view !== undefined) this.publish(first, documentMark(parts, view));
+    }
+  }
+
+  private applyParts(parts: readonly Mark[], previous: readonly Mark[], deleted: boolean): void {
+    // PDF.js executes the command before registering its undo callback.
+    const started: Mark[] = [];
+    try {
+      for (const mark of parts) {
+        started.push(previous[started.length] ?? mark);
+        this.applyPart(mark, deleted);
+      }
+    } catch (error) {
+      if (parts.length > 1) this.rollbackParts(started, previous.length === 0);
+      throw error;
+    }
+  }
+
+  private rollbackParts(started: readonly Mark[], deleted: boolean): void {
+    for (const mark of started) {
+      try {
+        this.applyPart(mark, deleted);
+      } catch (cause) {
+        this.host.fail(cause);
+      }
+    }
+  }
+
+  private applyPart(mark: Mark, deleted: boolean): void {
     const { key: nativeId, pageIndex } = mark;
     const key = `pdfjs_internal_editor_abyss_${nativeId}`;
     if (deleted && mark.id === undefined) this.host.storage.remove(key);
@@ -261,19 +423,17 @@ export class PdfMarkup {
     this.removeMark(nativeId);
     if (deleted) {
       this.marks.delete(nativeId);
-      this.host.change({ operation: 'remove', nativeId });
       return;
     }
     this.marks.set(nativeId, mark);
     const view = this.host.view(pageIndex);
     if (view === undefined) return;
     this.paint(view, mark);
-    this.publish(mark, view);
   }
 
-  private publish(mark: Mark, view: MarkupView): void {
+  private publish(mark: Mark, annotation: DocumentAnnotation): void {
     const { key: nativeId, pageIndex } = mark;
-    const annotation = asDocumentMark(mark, view);
+
     const { color, comment, tags, links, selectedText, type } = annotation;
     const geometry = annotation.anchor.kind === 'fixed-page' ? annotation.anchor.geometry : null;
     const rects = geometry?.kind === 'rectangle' ? [geometry.rectangle] : [];
@@ -387,4 +547,15 @@ function markupFocusOptions(
   if (source?.kind === 'sidebar' && source.rowId !== undefined)
     return { activation: { kind: 'sidebar', rowId: source.rowId } };
   return { focusComment: source?.kind === 'root-click' && source.preserveNativeSelection !== true };
+}
+
+function documentMark(parts: readonly Mark[], view: MarkupView): DocumentAnnotation {
+  const first = parts[0];
+  if (first === undefined) throw new Error('Missing PDF annotation.');
+  return asDocumentMark(
+    parts.length === 1
+      ? first
+      : { ...first, abyssQuote: parts.map((p) => p.abyssQuote).join('\n') },
+    view,
+  );
 }

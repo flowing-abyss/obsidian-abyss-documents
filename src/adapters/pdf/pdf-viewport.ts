@@ -3,6 +3,7 @@ import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/build/pdf.mjs';
 import annotationImageData from 'pdfjs-dist/web/images/annotation-assets?data-url-map';
 import type {
   AnnotationDrag,
+  AnnotationDragTarget,
   AnnotationTargets,
   DocumentLocation,
   DocumentViewport,
@@ -41,6 +42,7 @@ import { PdfCommentIndicators, type AnnotationPageBox } from './pdf-comment-indi
 import { clearFrame, frameAnnotation } from './pdf-frame.js';
 import type { MarkupView } from './pdf-markup-geometry.js';
 import { PdfMarkup } from './pdf-markup.js';
+import { bindPdfPinch, clampPdfScale } from './pdf-pinch.js';
 import {
   PDFJS_ANNOTATION_EDITOR_PARAMS_TYPE,
   PDFJS_ANNOTATION_EDITOR_TYPE,
@@ -58,8 +60,6 @@ const TEXT_LAYER_MODE_ENABLE = 1;
 const ANNOTATION_MODE_ENABLE_FORMS = 2;
 const MAX_CANVAS_PIXELS = 16_777_216;
 const FIND_SELECTION_TIMEOUT_MS = 15_000;
-const MIN_SCALE = 0.1;
-const MAX_SCALE = 25;
 const SCALE_DELTA = 1.1;
 const VERTICAL_PADDING = 5;
 const NAVIGATION_MARGIN_POINTS = 32;
@@ -394,6 +394,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   private selectionSnapshotUnsubscribe: (() => void) | null = null;
   private annotationMutationUnsubscribe: (() => void) | null = null;
   private root: HTMLDivElement | null = null;
+  private pinch?: ReturnType<typeof bindPdfPinch>;
   private arrival: { page: number; refresh: () => void; clear: () => void } | null = null;
   private viewerElement: HTMLDivElement | null = null;
   private destroyPromise: Promise<void> | null = null;
@@ -477,6 +478,16 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.bindAnnotationProjection(this.annotationEditorInstance);
     this.bindEvents();
     this.registerRootListeners(root);
+    this.pinch = bindPdfPinch(
+      root,
+      viewer,
+      () =>
+        this.pagesInitialized &&
+        this.destroyPromise === null &&
+        !this.drawingInk &&
+        !root.hasAttribute('data-drawing-markup') &&
+        this.annotationEditorInstance?.isDrawing !== true,
+    );
     const Resize = (root.win as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
     if (Resize !== undefined) {
       this.resizeObserver = new Resize(this.onResize);
@@ -657,7 +668,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     const delta = direction > 0 ? SCALE_DELTA : 1 / SCALE_DELTA;
     const round = direction > 0 ? Math.ceil : Math.floor;
     const stepped = round(Number((current * delta).toFixed(2)) * 10) / 10;
-    this.setScale(Math.min(MAX_SCALE, Math.max(MIN_SCALE, stepped)));
+    this.setScale(clampPdfScale(stepped));
   }
 
   setLayout(layout: ReaderLayout): void {
@@ -852,7 +863,8 @@ export class PdfDocumentViewport implements DocumentViewport {
     return this.requireMounted(this.selectionObserverInstance);
   }
 
-  projectSelectionRects(selection: PdfTextSelection): readonly PdfPageRect[] {
+  projectSelectionRects(range: PdfTextSelection): readonly PdfPageRect[] {
+    const selection = range.segments?.[0] ?? range;
     const clientRects =
       selection.clientRects.length === 0 ? [selection.clientRect] : selection.clientRects;
     return this.projectClientRects(selection.pageIndex, clientRects);
@@ -1027,6 +1039,15 @@ export class PdfDocumentViewport implements DocumentViewport {
     this.prepareAnnotationDrag = prepare;
   }
 
+  private dragTarget(mark: AnnotationActivationTarget): AnnotationDragTarget {
+    const continuationOf = this.markup?.continuationOf(mark.id);
+    return {
+      id: mark.id,
+      pageIndex: annotationNodePageIndex(mark.node),
+      ...(continuationOf === undefined ? {} : { continuationOf }),
+    };
+  }
+
   private readonly armAnnotationDrag = (event: PointerEvent): void => {
     this.cancelAnnotationDrag?.();
     const target = event.target;
@@ -1042,10 +1063,7 @@ export class PdfDocumentViewport implements DocumentViewport {
       return;
     const mark = this.annotationActivationTarget(target, event.clientX, event.clientY);
     if (mark === null) return;
-    const start = this.prepareAnnotationDrag({
-      id: mark.id,
-      pageIndex: annotationNodePageIndex(mark.node),
-    });
+    const start = this.prepareAnnotationDrag(this.dragTarget(mark));
     if (start === null) return;
     const source = dragElement(target);
     if (source == null) return;
@@ -1128,6 +1146,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private unregisterRootListeners(root: HTMLElement): void {
+    this.pinch?.unload();
     this.cancelAnnotationDrag?.();
     root.removeEventListener('pointerdown', this.armAnnotationDrag, true);
     root.removeEventListener('scroll', this.onRootScroll);
@@ -1736,7 +1755,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     const pageNumber = positiveInteger(record(event)?.['pageNumber']);
     if (pageNumber === null) return;
     const pageIndex = pageNumber - 1;
-    this.selectionObserverInstance?.invalidate();
+    this.selectionObserverInstance?.handlePageChange(pageIndex);
     this.events.emit({ type: 'page-change', pageIndex });
     if (this.viewer !== null) this.refitPageHeight(this.viewer);
   }

@@ -7,6 +7,8 @@ import type {
 import { isMarkupTool } from '../../document-core/annotations.js';
 import { mapPdfAnnotation, markupIdentity } from './pdf-annotations.js';
 
+import { readSpan, type Span } from './pdf-markup-span.js';
+
 export const TYPES = {
   highlight: 9,
   area: 5,
@@ -44,6 +46,7 @@ export interface Mark {
   readonly quadPoints?: number[];
   readonly lineCoordinates?: number[];
   readonly abyssQuote?: string;
+  readonly abyssSpan?: Span | undefined;
   readonly comment: string;
   readonly color: number[];
   readonly annotationType: number;
@@ -87,6 +90,7 @@ export function importedMark(raw: unknown, pageIndex: number): Mark | null {
     color: numbers(data.color),
     comment: data.contentsObj?.str ?? '',
     abyssQuote: data.abyssQuote ?? '',
+    abyssSpan: readSpan(data.abyssSpan, abyssKind, pageIndex),
     quadPoints: numbers(data.quadPoints),
     lineCoordinates: numbers(data.lineCoordinates),
   };
@@ -146,7 +150,7 @@ function markupUuid(crypto: Crypto): string {
 export function newMark(
   view: MarkupView,
   pageIndex: number,
-  abyssKind: MarkupTool,
+  abyssKind: MarkupTool | 'highlight',
   color: string,
 ): Mark {
   const abyssId = markupUuid(view.div.win.crypto);
@@ -165,7 +169,7 @@ export function newMark(
 export function textMark(
   view: MarkupView,
   selection: TextSelection,
-  kind: MarkupTool,
+  kind: MarkupTool | 'highlight',
   color: string,
 ): Mark | null {
   const rects = selection.clientRects.length > 0 ? selection.clientRects : [selection.clientRect];

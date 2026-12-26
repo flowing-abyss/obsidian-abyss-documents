@@ -1481,7 +1481,7 @@ describe('reader compact toolbar', () => {
       () => document.querySelector<HTMLElement>('.menu')?.innerText,
     );
     await focusMenuItem('Fit height');
-    expect(menuText).toContain('Zoom · Fit width');
+    expect(menuText?.trim()).toMatch(/^Zoom · Fit width/);
     expect(menuText).toContain('Fit');
     expect(menuText).toContain('Zoom out');
     expect(menuText).toContain('Reset zoom');

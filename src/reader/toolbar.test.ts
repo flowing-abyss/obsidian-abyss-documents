@@ -791,8 +791,8 @@ describe('ReaderToolbar', () => {
       setToolbarWidth(host, width);
       toolbar.setPreferences({ background: '#ffffff', foreground: '#000000' }, []);
       host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
-      expect(entries[0]?.title).toBe('Customize tools…');
-      entries[0]?.click();
+      expect(entries[0]?.title).toBe(width === 390 ? 'Zoom · Fit width' : 'Customize tools…');
+      entries.find(({ title }) => title === 'Customize tools…')?.click();
       expect(intents).toEqual([{ type: 'edit-preferences', section: 'tools' }]);
       toolbar.destroy();
     },
@@ -871,28 +871,32 @@ describe('ReaderToolbar', () => {
     expect(intents).toEqual([{ type: 'set-profile', profile: 'dark' }]);
   });
 
-  it('retains zoom and every Fit action in More when the reader leaf is narrow', () => {
+  it('starts compact More with zoom and every Fit action before annotation tools', () => {
     const entries = captureMenuItems();
     const { host, intents, toolbar } = fixture();
     setToolbarWidth(host, 420);
     toolbar.setScale(1.25);
+    const annotations = new AnnotationToolbar(toolbar.annotationHost, [], vi.fn());
+    toolbar.attachAnnotations(annotations);
     const overflow = host.querySelector<HTMLButtonElement>('[data-control="overflow"]');
     if (overflow === null) throw new Error('Expected More options.');
 
     overflow.click();
 
-    expect(entries.map(({ title }) => title)).toEqual(
-      expect.arrayContaining([
-        'Zoom · 125%',
-        'Fit',
-        'Zoom out',
-        'Reset zoom',
-        'Zoom in',
-        'Fit width',
-        'Fit page',
-        'Fit height',
-      ]),
+    expect(entries.slice(0, 8).every(({ section }) => section === 'abyss-documents-zoom')).toBe(
+      true,
     );
+    expect(entries.slice(0, 9).map(({ title }) => title)).toEqual([
+      'Zoom · 125%',
+      'Zoom out',
+      'Reset zoom',
+      'Zoom in',
+      'Fit',
+      'Fit width',
+      'Fit page',
+      'Fit height',
+      'Tools',
+    ]);
     entries.find(({ title }) => title === 'Zoom out')?.click();
     entries.find(({ title }) => title === 'Reset zoom')?.click();
     entries.find(({ title }) => title === 'Zoom in')?.click();
@@ -903,6 +907,8 @@ describe('ReaderToolbar', () => {
       { type: 'zoom-step', direction: 1 },
       { type: 'set-scale', scale: 'page-height' },
     ]);
+    annotations.destroy();
+    toolbar.destroy();
   });
 
   it('keeps page navigation direct without duplicating it in More at phone width', () => {
