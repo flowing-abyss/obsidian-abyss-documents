@@ -26,11 +26,15 @@ overrides:
   # Express allows body-parser versions before the compressed body fix.
   'express>body-parser': '^2.4.0'
 
-  # Appium 3 pins these below the patched releases. WDIO 10 still requires 3.x.
+  # Appium 3 pins these below the patched releases. UiAutomator2 8 requires Appium 3.
   'appium>ws': '^8.23.0'
   'appium>semver': '^7.8.6'
   '@appium/support>semver': '^7.8.6'
   'normalize-package-data@8>semver': '^7.8.6'
+  'axios@1.20.0': '^1.22.0'
+  # WebdriverIO uses Cheerio 1, which still requests the vulnerable parser majors.
+  'parse5@7': '^8.1.1'
+  'domutils@3': '4.1.2'
   # The test runner and lint tools still request older glob/selector parsers.
   # Limit overrides to these majors; minimatch 3 has a different API.
   'glob@13': '^14.0.6'
@@ -39,6 +43,11 @@ overrides:
   'css-what@6': '^8.1.0'
   # The mobile vault packager uses tar.create(), also supported by tar 8.
   'wdio-obsidian-service>tar': '^8.0.2'
+
+# cheerio-select 2 and css-select 5 still read isTag from domutils.
+# Remove this re-export when Cheerio supports domutils 4 directly.
+patchedDependencies:
+  domutils@4.1.2: patches/domutils@4.1.2.patch
 
 allowBuilds:
   # webdriverio's Firefox/Edge driver managers — Obsidian is Electron/Chromium-only,
