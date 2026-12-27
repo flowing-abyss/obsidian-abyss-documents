@@ -1901,7 +1901,7 @@ export function annotationResolutionError(kind: 'ambiguous' | 'unresolved', path
 }
 
 export function annotationLocation(annotation: DocumentAnnotation): DocumentLocation | null {
-  if (annotation.anchor.kind !== 'fixed-page') return null;
+  if (annotation.anchor.kind !== 'fixed-page') return annotation.anchor.location ?? null;
   const { geometry } = annotation.anchor;
   if (geometry.kind === 'point')
     return {

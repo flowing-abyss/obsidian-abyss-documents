@@ -35,3 +35,18 @@ describe('SaveConflictModal', () => {
     await expect(choice).resolves.toBe('cancel');
   });
 });
+it('offers a checked merge instead of overwrite when the book supports it', async () => {
+  const modal = new SaveConflictModal(
+    App.createConfigured__().asOriginalType__(),
+    'Night.epub',
+    true,
+  );
+  document.body.append(modal.containerEl);
+  modal.onOpen();
+  expect(modal.contentEl.textContent).not.toContain('Overwrite');
+  const choice = modal.waitForChoice();
+  modal.contentEl.querySelector<HTMLButtonElement>('[data-action=rebase]')?.click();
+  modal.onClose();
+  await expect(choice).resolves.toBe('rebase');
+  modal.containerEl.remove();
+});

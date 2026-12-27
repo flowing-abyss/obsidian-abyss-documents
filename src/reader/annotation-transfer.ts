@@ -16,7 +16,7 @@ import { annotationTypeLabel } from './annotation-label.js';
 import { formatAnnotation, unwrapLines } from './annotation-template.js';
 
 export interface AnnotationHrefReference {
-  readonly page: number;
+  readonly page?: number;
   readonly id?: string;
 }
 
@@ -460,7 +460,7 @@ export class AnnotationTransferService {
 
 interface AnnotationLinkTarget {
   readonly href: string;
-  readonly page: number;
+  readonly page?: number;
 }
 
 function annotationLinkId({ identity }: DocumentAnnotation): string | null {
@@ -472,6 +472,8 @@ export function annotationLinkTarget(annotation: DocumentAnnotation): Annotation
   const id = annotationLinkId(annotation);
   if (id === null)
     throw new DOMException('Save the PDF annotation before creating a link.', 'InvalidStateError');
+  if (annotation.anchor.kind === 'reflowable-text' && annotation.anchor.location !== undefined)
+    return { href: `#annotation=${encodeURIComponent(id)}` };
   if (annotation.anchor.kind !== 'fixed-page')
     throw new DOMException(
       'A fixed-page PDF annotation is required before creating a link.',
@@ -482,6 +484,8 @@ export function annotationLinkTarget(annotation: DocumentAnnotation): Annotation
 }
 
 export function parseAnnotationHref(value: string): AnnotationHrefReference | null {
+  const book = /^#?annotation=([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})$/iu.exec(value);
+  if (book?.[1] !== undefined) return { id: book[1] };
   const match = /^#?page=([1-9]\d*)(?:&annotation=([^&#\s]+))?$/u.exec(value);
   if (match === null) return null;
   const page = Number(match[1]);
@@ -502,9 +506,9 @@ export function resolveAnnotationHref(
   if (id === undefined) return { status: 'unresolved' };
   const candidates = annotations.filter(
     (annotation) =>
-      annotation.anchor.kind === 'fixed-page' &&
-      annotation.anchor.pageIndex + 1 === reference.page &&
-      annotationLinkId(annotation) === id,
+      (annotation.anchor.kind === 'fixed-page'
+        ? annotation.anchor.pageIndex + 1 === reference.page
+        : reference.page === undefined) && annotationLinkId(annotation) === id,
   );
   if (candidates.length > 1) return { status: 'ambiguous', candidates };
   const annotation = candidates[0];
@@ -519,7 +523,12 @@ function generateAnnotationLink(
 ): string {
   const title = file.basename.replace(/[\n\r|[\]]/gu, ' ').trim();
   return fileManager
-    .generateMarkdownLink(file, sourcePath, target.href, `${title}, p. ${target.page}`)
+    .generateMarkdownLink(
+      file,
+      sourcePath,
+      target.href,
+      target.page === undefined ? title : `${title}, p. ${target.page}`,
+    )
     .replace(/^!/u, '');
 }
 
@@ -651,6 +660,6 @@ export function isTransferableAnnotation(annotation: DocumentAnnotation): boolea
   return (
     annotation.identity.kind === 'stable' &&
     annotation.identity.linkId !== null &&
-    annotation.anchor.kind === 'fixed-page'
+    (annotation.anchor.kind === 'fixed-page' || annotation.anchor.location !== undefined)
   );
 }

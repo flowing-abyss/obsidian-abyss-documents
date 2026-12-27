@@ -1,0 +1,403 @@
+import type { BookTarget, EPUB } from 'foliate-js/epub.js';
+import type { BookRenderer } from 'foliate-js/paginator.js';
+import type {
+  DocumentLocation,
+  DocumentViewport,
+  SearchHit,
+  TextLocation,
+  ViewportEvent,
+} from '../../document-core/document.js';
+import {
+  DEFAULT_TEXT_PREFERENCES,
+  type ReaderLayout,
+  type ReaderScale,
+  type ReadingAppearance,
+} from '../../document-core/reading.js';
+import { type BookAnnotations, resolveMark } from './annotations.js';
+import { type Navigation, typography } from './navigation.js';
+import { point } from './publication.js';
+import type { EpubSave } from './save.js';
+
+interface Relocation {
+  index: number;
+  fraction: number;
+  range?: Range;
+  reason?: string;
+}
+interface Chapter {
+  index: number;
+  doc: Document;
+}
+
+export class FoliateViewport implements DocumentViewport {
+  private frame: HTMLIFrameElement | null = null;
+  private observer: ResizeObserver | null = null;
+  private renderer: BookRenderer | null = null;
+  private readonly listeners = new Set<(event: ViewportEvent) => void>();
+  private layout: ReaderLayout = DEFAULT_TEXT_PREFERENCES.layout;
+  private scale = 1;
+  private colors = 'background:#fff;color:#161616';
+  private progress = { fraction: 0, chapter: '' };
+  private passive = false;
+  private active = false;
+  private stopped = false;
+  private pending: Promise<void> = Promise.resolve();
+  private readonly fixed: boolean;
+  readonly pageCount: number;
+  readonly annotationEditor: BookAnnotations | null;
+  readonly annotationInteraction: BookAnnotations | null;
+  readonly selectionObserver: NonNullable<DocumentViewport['selectionObserver']>;
+  resumeLocation: TextLocation | null = null;
+  readingAnchor: TextLocation | null = null;
+  private readonly start: TextLocation | null;
+  private readonly save: EpubSave;
+  constructor(
+    private readonly book: EPUB,
+    private readonly nav: Navigation,
+    private readonly marks: BookAnnotations,
+
+    options: { save: EpubSave; writable: boolean; start: TextLocation | null },
+  ) {
+    this.save = options.save;
+    this.start = options.start;
+    this.fixed = book.rendition.layout === 'pre-paginated';
+    this.pageCount = this.fixed ? book.sections.length : 0;
+    this.annotationInteraction = this.annotationEditor = options.writable ? marks : null;
+    this.selectionObserver = {
+      onSelection: (fn) => marks.onSelection(fn),
+      retain: (token) => marks.retainSelection(token),
+      release: (token) => marks.releaseSelection(token),
+      resolveAnchor: (token) => marks.resolveSelectionAnchor(token),
+    };
+  }
+  emit(event: ViewportEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+  onEvent(listener: (event: ViewportEvent) => void) {
+    this.listeners.add(listener);
+    queueMicrotask(() => {
+      if (this.listeners.has(listener)) this.publishProgress();
+    });
+    return () => this.listeners.delete(listener);
+  }
+  private publishProgress(): void {
+    if (this.fixed)
+      this.emit({ type: 'page-change', pageIndex: this.resumeLocation?.section ?? 0 });
+    else this.emit({ type: 'reading-progress', ...this.progress });
+  }
+  async mount(host: HTMLElement): Promise<void> {
+    const frame = host.ownerDocument.createElement('iframe');
+    frame.setAttribute('data-document-viewport', '');
+    frame.className = 'abyss-book-frame';
+    frame.title = 'Book';
+    host.append(frame);
+    this.frame = frame;
+    const win = frame.contentWindow;
+    if (win === null) throw new Error('Reader frame unavailable.');
+    const doc = win.document;
+    frameStyles(doc);
+    const module = this.fixed
+      ? await import('foliate-js/fixed-layout.js')
+      : await import('foliate-js/paginator.js');
+    const renderer = module.createRenderer(win);
+    this.renderer = renderer;
+    doc.body.append(renderer);
+    renderer.addEventListener('load', (event) => {
+      this.chapter((event as CustomEvent<Chapter>).detail, frame);
+    });
+    renderer.addEventListener('relocate', (event) => {
+      this.relocate((event as CustomEvent<Relocation>).detail);
+    });
+    renderer.open(this.book);
+    this.format();
+    const Observer = host.ownerDocument.defaultView?.ResizeObserver;
+    if (Observer !== undefined) {
+      this.observer = new Observer(() => {
+        this.format();
+      });
+      this.observer.observe(frame);
+    }
+    const index = Math.max(
+      0,
+      this.book.sections.findIndex((s) => s.linear !== 'no'),
+    );
+    const initial = this.start ?? {
+      coordinateSpace: 'text',
+      section: index,
+      address: point(this.book, index),
+    };
+    await this.goTo(initial, { passive: true });
+  }
+  private relocate({ index, range, fraction, reason }: Relocation): void {
+    if (this.stopped || this.book.sections[index] === undefined) return;
+    const location: TextLocation = {
+      coordinateSpace: 'text',
+      section: index,
+      address: point(this.book, index, this.fixed ? undefined : range),
+    };
+    this.progress = this.nav.progress(index, fraction);
+    this.resumeLocation = location;
+    this.publishProgress();
+    if (this.moved(reason, index)) this.readingAnchor = location;
+    this.emit({ type: 'reading-position', location });
+  }
+  private moved(reason: string | undefined, index: number): boolean {
+    if (this.passive) return false;
+    return (
+      this.active ||
+      reason === 'scroll' ||
+      reason === 'page' ||
+      reason === 'snap' ||
+      (reason === 'navigation' && this.readingAnchor?.section !== index)
+    );
+  }
+  restoreReadingAnchor(location: DocumentLocation): void {
+    if (location.coordinateSpace === 'text') this.resumeLocation = location;
+  }
+  private enqueue(
+    action: (renderer: BookRenderer) => Promise<void>,
+    passive = false,
+  ): Promise<void> {
+    const next = this.pending.then(async () => {
+      if (this.stopped || this.renderer === null) return;
+      this.passive = passive;
+      this.active = !passive;
+      const owner = this.frame?.ownerDocument.defaultView ?? window;
+      let timer: number | undefined;
+      try {
+        await Promise.race([
+          action(this.renderer),
+          new Promise<never>((_, reject) => {
+            timer = owner.setTimeout(() => {
+              reject(new Error('Chapter did not load.'));
+            }, 15000);
+          }),
+        ]);
+      } finally {
+        owner.clearTimeout(timer);
+        this.active = false;
+        this.passive = false;
+      }
+    });
+    this.pending = next.catch(() => {
+      /* The caller receives the original rejection. */
+    });
+    return next;
+  }
+  turn(direction: 1 | -1): Promise<void> {
+    return this.enqueue((renderer) => (direction === 1 ? renderer.next() : renderer.prev()));
+  }
+  goToFraction(fraction: number): Promise<void> {
+    return this.enqueue((renderer) => renderer.goTo(this.nav.target(fraction)));
+  }
+  goTo(location: DocumentLocation, options?: { passive: boolean }): Promise<void> {
+    return this.enqueue((renderer) => renderer.goTo(this.destination(location)), options?.passive);
+  }
+  private destination(location: DocumentLocation): BookTarget {
+    if (location.coordinateSpace !== 'text') return { index: location.pageIndex };
+    const { section: index, address } = location;
+    if (address.startsWith('mark:')) {
+      const mark = this.save.marks.find((m) => m.id === address.slice(5));
+      if (mark === undefined || this.book.sections[index]?.id !== mark.source)
+        throw new Error('Highlight no longer exists.');
+      return {
+        index,
+        anchor: (doc) => {
+          const range = resolveMark(doc, mark);
+          if (range === null) throw new Error('Highlight no longer matches.');
+          return range;
+        },
+      };
+    }
+    if (address.startsWith('epubcfi('))
+      return address.includes('!') ? this.book.resolveCFI(address) : { index };
+    const target = this.book.resolveHref(address);
+    if (target === null || target.index < 0) throw new Error('Invalid chapter link.');
+    return target;
+  }
+  private chapter({ doc, index }: Chapter, frame: HTMLIFrameElement): void {
+    if (!this.fixed) this.marks.attach(doc, index, frame);
+    doc.addEventListener('click', (event) => {
+      this.click(event, doc, index, frame);
+    });
+    doc.addEventListener('keydown', (event) => {
+      if (modified(event)) return;
+      if (event.key === 'Enter' && doc.activeElement?.hasAttribute('data-book-href') === true) {
+        (doc.activeElement as HTMLElement).click();
+        return;
+      }
+      const next = ['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(event.key);
+      if (!next && !['PageUp', 'ArrowLeft', 'ArrowUp'].includes(event.key)) return;
+      event.preventDefault();
+      const rtl =
+        event.key === 'ArrowRight' || event.key === 'ArrowLeft' ? this.book.dir === 'rtl' : false;
+      this.perform(this.turn(next !== rtl ? 1 : -1));
+    });
+    this.paintSearch(doc, index);
+  }
+  private click(event: MouseEvent, doc: Document, index: number, frame: HTMLIFrameElement): void {
+    if (event.defaultPrevented || doc.getSelection()?.isCollapsed !== true) return;
+    const target = event.target as Element | null;
+    const href = target?.closest('[data-book-href]')?.getAttribute('data-book-href');
+    if (href != null) {
+      event.preventDefault();
+      this.perform(
+        this.goTo({
+          coordinateSpace: 'text',
+          section: index,
+          address: this.book.sections[index]?.resolveHref(href) ?? href,
+        }),
+      );
+      return;
+    }
+    this.edgeTap(event, doc, frame, target);
+  }
+  private edgeTap(
+    event: MouseEvent,
+    doc: Document,
+    frame: HTMLIFrameElement,
+    target: Element | null,
+  ): void {
+    if (
+      (!this.fixed && this.layout.scrolling === 'continuous') ||
+      event.detail !== 1 ||
+      target?.closest('a,button,input,textarea,select') != null
+    )
+      return;
+    this.turnAtEdge(event, doc, frame);
+  }
+  private turnAtEdge(event: MouseEvent, doc: Document, frame: HTMLIFrameElement): void {
+    const x =
+      (event.clientX + (doc.defaultView?.frameElement?.getBoundingClientRect().left ?? 0)) /
+      frame.clientWidth;
+    if (x < 0.18 || x > 0.82)
+      this.perform(this.turn(x > 0.82 !== (this.book.dir === 'rtl') ? 1 : -1));
+  }
+  private perform(task: Promise<void>): void {
+    void task.catch((cause: unknown) => {
+      this.emit({ type: 'reader-error', message: 'Could not open this passage.', cause });
+    });
+  }
+  setScale(scale: ReaderScale): void {
+    if (this.fixed) {
+      this.renderer?.setAttribute('zoom', fixedZoom(scale));
+      this.scale = typeof scale === 'number' ? scale : 1;
+    } else {
+      this.scale = typeof scale === 'number' ? Math.max(0.7, Math.min(2, scale)) : 1;
+      this.format();
+    }
+    this.emit({ type: 'scale-change', scale: this.fixed ? scale : this.scale });
+  }
+  stepScale(direction: 1 | -1): void {
+    this.setScale(
+      Math.max(0.7, Math.min(this.fixed ? 5 : 2, Math.round(this.scale * 10 + direction) / 10)),
+    );
+  }
+  setLayout(layout: ReaderLayout): void {
+    this.layout = layout;
+    this.format();
+  }
+  setReadingColors(appearance: ReadingAppearance): void {
+    const colors = 'pageColors' in appearance ? appearance.pageColors : appearance;
+    this.colors =
+      colors !== null
+        ? `background:${colors.background}!important;color:${colors.foreground}!important`
+        : 'background:#fff;color:#161616';
+    this.format();
+  }
+  private format(): void {
+    const frame = this.frame,
+      renderer = this.renderer;
+    if (frame === null || renderer === null || this.fixed) return;
+    const width = frame.clientWidth;
+    const base = fontBase(frame);
+    const { font, columns } = typography(
+      width,
+      base,
+      this.scale,
+      this.layout.pages === 'facing' && this.layout.scrolling !== 'continuous',
+    );
+    renderer.setAttribute('max-column-count', String(columns));
+    renderer.setAttribute('margin', width < 600 ? '16px' : '28px');
+    renderer.setAttribute('gap', width < 600 ? '5%' : '6%');
+    renderer.setAttribute('max-inline-size', `${String(font * 36)}px`);
+    renderer.setAttribute(
+      'flow',
+      this.layout.scrolling === 'continuous' ? 'scrolled' : 'paginated',
+    );
+    renderer.setStyles?.(
+      `html,body{font-size:${String(font)}px!important;line-height:1.55;${
+        this.colors
+      }}body{overflow-wrap:anywhere} [data-book-href]{cursor:pointer;text-decoration:underline} ::highlight(book-search){background:#efaf3780}`,
+    );
+    renderer.render?.();
+  }
+  search(query: string): void {
+    void this.nav
+      .search(query, (results) => {
+        this.emit({ type: 'search-results', results });
+        for (const { doc, index } of this.renderer?.getContents() ?? [])
+          this.paintSearch(doc, index);
+      })
+      .catch((cause: unknown) => {
+        this.emit({
+          type: 'search-results',
+          results: { query, complete: true, failed: true, hits: [] },
+        });
+        this.emit({ type: 'reader-error', message: 'Could not search this book.', cause });
+      });
+  }
+  private paintSearch(doc: Document, index: number): void {
+    const win = doc.defaultView;
+    if (win !== null && typeof win.Highlight === 'function')
+      win.CSS.highlights.set('book-search', new win.Highlight(...this.nav.ranges(doc, index)));
+  }
+  selectSearchHit(hit: SearchHit, query: string): Promise<void> {
+    return this.enqueue((renderer) => renderer.goTo(this.nav.match(hit, query)));
+  }
+  focus(): void {
+    this.frame?.focus();
+  }
+  async destroy(): Promise<void> {
+    this.stopped = true;
+    this.listeners.clear();
+    this.nav.cancel();
+    this.observer?.disconnect();
+    this.marks.destroy();
+    this.renderer?.destroy();
+    this.frame?.remove();
+    this.frame = null;
+    this.renderer = null;
+  }
+}
+
+function modified(event: KeyboardEvent): boolean {
+  return (
+    event.defaultPrevented ||
+    event.shiftKey ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.isComposing
+  );
+}
+function fixedZoom(scale: ReaderScale): string {
+  if (typeof scale === 'number') return String(scale);
+  return scale === 'page-width' ? 'fit-width' : 'fit-page';
+}
+function fontBase(frame: HTMLIFrameElement): number {
+  const win = frame.ownerDocument.defaultView;
+  const size = parseFloat(win?.getComputedStyle(frame).getPropertyValue('--font-text-size') ?? '');
+  return Number.isFinite(size) ? size : 16;
+}
+
+function frameStyles(doc: Document): void {
+  const csp = doc.createElement('meta');
+  csp.httpEquiv = 'Content-Security-Policy';
+  csp.content =
+    "default-src 'none'; script-src 'none'; frame-src blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:; base-uri 'none'; form-action 'none'";
+  doc.head.append(csp);
+  const style = doc.createElement('style');
+  style.textContent = 'html,body{height:100%;margin:0;overflow:hidden}';
+  doc.head.append(style);
+}

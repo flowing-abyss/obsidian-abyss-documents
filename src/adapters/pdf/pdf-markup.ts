@@ -282,6 +282,7 @@ export class PdfMarkup {
     if (segments.length > MAX_SPAN_PAGES) throw new Error('Too many pages selected.');
     const parts: Mark[] = [];
     for (const segment of segments) {
+      if (segment.pageIndex === undefined) throw new Error('Missing page number.');
       const view = this.host.view(segment.pageIndex);
       const mark = view === undefined ? null : textMark(view, segment, kind, color);
       if (mark === null) throw new Error('The selected PDF text is no longer visible.');
@@ -304,11 +305,11 @@ export class PdfMarkup {
       : undefined;
   }
   selection(selection: PdfTextSelection): boolean {
-    if (selection.adjustable === true) return false;
-    return this.commitTextTool(selection);
+    if (selection.adjustable === true || selection.pageIndex === undefined) return false;
+    return this.commitTextTool(selection, selection.pageIndex);
   }
 
-  private commitTextTool(selection: PdfTextSelection): boolean {
+  private commitTextTool(selection: PdfTextSelection, pageIndex: number): boolean {
     if (this.tool !== 'underline' && this.tool !== 'strikeout') return false;
     if (selection.segments !== undefined) {
       try {
@@ -328,7 +329,7 @@ export class PdfMarkup {
       }
       return true;
     }
-    const view = this.host.view(selection.pageIndex);
+    const view = this.host.view(pageIndex);
     if (view === undefined) return false;
     const mark = textMark(view, selection, this.tool, this.color);
     if (mark === null) return false;

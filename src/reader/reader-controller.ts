@@ -28,6 +28,7 @@ import type {
 import { DocumentCancelledError, DocumentOpenError } from '../document-core/errors.js';
 import {
   DEFAULT_READER_LAYOUT,
+  DEFAULT_TEXT_PREFERENCES,
   adjacentPage,
   isReaderLayout,
   isReadingProfileId,
@@ -35,6 +36,7 @@ import {
   type ReaderScale,
   type ReadingPreferences,
   type ReadingProfileId,
+  type TextPreferences,
 } from '../document-core/reading.js';
 import {
   ReadingPositionDeferredError,
@@ -122,6 +124,7 @@ export type ShellFactory = (
 ) => ReaderShell;
 
 export interface ReaderProfileState extends ReadingPreferences {
+  updateReflow?(pref: TextPreferences): Promise<void>;
   ensureLoaded?(): Promise<void>;
   readonly annotations?: {
     readonly tools?: readonly WritableAnnotationTool[];
@@ -207,7 +210,7 @@ interface ReaderControllerServices {
         'inspectRecovery' | 'recover' | 'register' | 'whenIdle' | 'hasBusyPeer'
       >
     >;
-  readonly resolveSaveConflict?: (path: string) => Promise<SaveConflictAction>;
+  readonly resolveSaveConflict?: (path: string, rebase?: boolean) => Promise<SaveConflictAction>;
   readonly confirmSaveRecovery?: (path: string, current: BaseToken) => Promise<boolean>;
   readonly saveFailureBoundary?: SaveFailureNoticeBoundary;
   readonly annotationTransfer?: Pick<
@@ -392,6 +395,7 @@ export class ReaderController {
   private activeNavigation: number | null = null;
   private linkRequest = 0;
   private currentProfile: ReadingProfileId = 'default';
+  private textScale = 1;
   private currentLayout: ReaderLayout = DEFAULT_READER_LAYOUT;
   private outlineLoadedFor: DocumentSession | null = null;
   private outlineLoadingFor: DocumentSession | null = null;
@@ -572,13 +576,9 @@ export class ReaderController {
       shell.translation.refresh();
       return;
     }
-    if (field === 'layout' && shell.features.layout) {
-      const layout = this.profileState.layout;
-      if (
-        layout.pages !== this.currentLayout.pages ||
-        layout.scrolling !== this.currentLayout.scrolling
-      )
-        this.setLayout(layout, false);
+    if (field === 'layout' || field === 'reflow') {
+      this.syncLayout(field, shell.features);
+      return;
     }
     if (!shell.features.appearance) return;
     if (field === 'profile' && this.profileState.profile !== this.currentProfile)
@@ -589,6 +589,20 @@ export class ReaderController {
     }
   }
 
+  private syncLayout(field: 'layout' | 'reflow', features: ReaderFeatures): void {
+    if (!features.layout || (field === 'reflow') !== (features.reflow === true)) return;
+    const text = this.profileState.reflow ?? DEFAULT_TEXT_PREFERENCES;
+    const layout = field === 'reflow' ? text.layout : this.profileState.layout;
+    if (
+      layout.pages !== this.currentLayout.pages ||
+      layout.scrolling !== this.currentLayout.scrolling
+    )
+      this.setLayout(layout, false);
+    if (field === 'reflow' && text.scale !== this.textScale) {
+      this.textScale = text.scale;
+      this.setScale(text.scale);
+    }
+  }
   private applyImageInversion(viewport: DocumentViewport): void {
     const saved = this.profileState.invertImages;
     if (viewport.imagesInverted === undefined) return;
@@ -677,7 +691,7 @@ export class ReaderController {
     const session = this.session;
     if (shell === null || session === null) return false;
     if (reference.id === undefined) {
-      this.navigateToLocation({ pageIndex: reference.page - 1 });
+      if (reference.page !== undefined) this.navigateToLocation({ pageIndex: reference.page - 1 });
       return true;
     }
     if (!shell.features.tabs.includes('annotations') || !hasAnnotationListing(session))
@@ -698,7 +712,7 @@ export class ReaderController {
     if (resolution.status !== 'resolved') {
       this.selectedAnnotationNativeId = null;
       shell.sidebar?.annotationsPanel?.clearSelection();
-      this.navigateToLocation({ pageIndex: reference.page - 1 });
+      if (reference.page !== undefined) this.navigateToLocation({ pageIndex: reference.page - 1 });
       this.reportAnnotationResolutionFailure(shell, session, reference, resolution);
       return false;
     }
@@ -863,6 +877,7 @@ export class ReaderController {
     shell.configureSurface(features, viewport.annotationTargets);
     this.configurePreferences(shell);
     this.configureReading(session, viewport, shell, features);
+    if (session.readingWarning !== undefined) new Notice(session.readingWarning);
     const unsubscribeViewport = viewport.onEvent((event) => {
       this.handleViewportEvent(viewport, shell, event);
     });
@@ -884,7 +899,8 @@ export class ReaderController {
       viewport.setAnnotationDrag?.((target) => this.preparePageDrag(target, session, shell));
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
     this.activateTranslation(viewport, shell);
-    if (canWriteAnnotations(session)) this.activateNativeSave(session);
+    if (canWriteAnnotations(session) || session.capabilities.has('position-write'))
+      this.activateNativeSave(session);
     this.observeEditorClose(session, shell);
     return unsubscribeViewport;
   }
@@ -911,6 +927,13 @@ export class ReaderController {
   ): void {
     this.currentProfile = features.appearance ? this.initialProfile() : 'default';
     this.currentLayout = features.layout ? this.initialLayout() : DEFAULT_READER_LAYOUT;
+    if (features.reflow === true) {
+      const pref = this.profileState.reflow ?? DEFAULT_TEXT_PREFERENCES;
+      this.currentLayout = pref.layout;
+      this.textScale = pref.scale;
+      viewport.setScale?.(pref.scale);
+      shell.toolbar.setScale(pref.scale);
+    }
     if (features.appearance) {
       this.applyImageInversion(viewport);
       this.applyReadingColors(viewport, shell);
@@ -1244,6 +1267,7 @@ export class ReaderController {
     const projector = annotationSelectionProjectionOf(viewport);
     if (projector === null) return;
     const selection = creation.selection;
+    if (selection.pageIndex === undefined) return;
     this.invalidateQueuedAnnotationObservations([selection.token]);
     const decoded = decodeAnnotationComment(creation.comment);
     if (
@@ -1381,7 +1405,11 @@ export class ReaderController {
   ): Promise<void> {
     const resolver = this.optionsConflictResolver;
     if (!(cause instanceof SaveConflictError) || resolver === null) throw cause;
-    const action = await resolver(request.path);
+    const action =
+      request.source.rebase !== undefined
+        ? await resolver(request.path, true)
+        : await resolver(request.path);
+    if (action === 'rebase') return this.retryMergedSave(request, signal);
     if (action === 'overwrite') {
       await this.saveCoordinator?.save({ ...request, overwrite: true }, signal);
       return;
@@ -1393,6 +1421,14 @@ export class ReaderController {
     throw cause;
   }
 
+  private async retryMergedSave(
+    request: NativeDocumentSaveRequest,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (request.source.rebase === undefined) throw new Error('Incompatible document.');
+    const baseToken = await request.source.rebase(signal);
+    await this.saveCoordinator?.save({ ...request, baseToken }, signal);
+  }
   private applyReadingColors(
     viewport: DocumentViewport,
     shell: ReaderShell,
@@ -1702,7 +1738,8 @@ export class ReaderController {
     }
   }
 
-  private get optionsConflictResolver(): ((path: string) => Promise<SaveConflictAction>) | null {
+  private get optionsConflictResolver():
+    ((path: string, rebase?: boolean) => Promise<SaveConflictAction>) | null {
     return this.services.resolveSaveConflict ?? null;
   }
 
@@ -1802,7 +1839,8 @@ export class ReaderController {
         adopted = true;
         await this.mountCurrent(file, host, signal, candidate);
         this.restoreReader(state);
-        if (visible) await this.waitForReplacement(state.location.pageIndex, host, signal);
+        if (visible && state.location.coordinateSpace !== 'text')
+          await this.waitForReplacement(state.location.pageIndex, host, signal);
       } finally {
         old?.remove();
         await dispose();
@@ -1862,7 +1900,8 @@ export class ReaderController {
   private restorePosition(state: ReaderResumeState): void {
     const features = this.shell?.features;
     if (features?.zoom === true && state.scale !== 'page-width') this.setScale(state.scale);
-    if (features?.pages === true) this.navigateToLocation(state.location, { passive: true });
+    if (features?.pages === true || features?.reflow === true)
+      this.navigateToLocation(state.location, { passive: true });
   }
 
   private resumePeerPosition(file: TFile, anchor: DocumentLocation | null, due: boolean): void {
@@ -1957,7 +1996,10 @@ export class ReaderController {
           });
         });
       },
-      label: 'Could not reload updated PDF',
+      label:
+        file.extension.toLowerCase() === 'epub'
+          ? 'Could not reload updated book'
+          : 'Could not reload updated PDF',
     });
     console.error('[abyss-documents] Failed to reload externally modified PDF', {
       path: file.path,
@@ -1983,7 +2025,7 @@ export class ReaderController {
             const retrying = this.autosave?.retry();
             if (retrying !== undefined) void retrying.catch(() => undefined);
           },
-          ...(reason === 'manual' ? { label: 'Could not save PDF annotations' } : {}),
+          ...saveLabel(path, reason),
         });
       }
       this.lastAutosaveFailureKey = key;
@@ -2015,7 +2057,9 @@ export class ReaderController {
       retryAction: () => {
         void this.restoreLastVerifiedCopy(recovery).catch(() => undefined);
       },
-      label: 'PDF save could not be verified',
+      label: path.toLowerCase().endsWith('.epub')
+        ? 'Book save could not be verified'
+        : 'PDF save could not be verified',
       actionLabel: 'Restore last verified copy',
     });
   }
@@ -2264,8 +2308,9 @@ export class ReaderController {
       'toggle-sidebar': true,
       'open-sidebar': true,
       'go-to-page': features.pages,
-      'previous-page': features.pages,
-      'next-page': features.pages,
+      'go-to-fraction': features.reflow === true,
+      'previous-page': canTurn(features),
+      'next-page': canTurn(features),
       'zoom-step': features.zoom,
       'set-scale': features.zoom,
       'set-profile': features.appearance,
@@ -2287,6 +2332,7 @@ export class ReaderController {
       });
       return;
     }
+
     this.handleReaderToolbarIntent(intent);
   }
 
@@ -2300,6 +2346,28 @@ export class ReaderController {
         }
     >,
   ): void {
+    if (isNavigationInput(intent)) {
+      this.navigateToInput(intent);
+      return;
+    }
+    this.applyReaderIntent(intent);
+  }
+  private applyReaderIntent(
+    intent: Extract<
+      ReaderShellIntent,
+      {
+        type:
+          | 'toggle-sidebar'
+          | 'open-sidebar'
+          | 'previous-page'
+          | 'next-page'
+          | 'set-scale'
+          | 'zoom-step'
+          | 'set-layout'
+          | 'set-profile';
+      }
+    >,
+  ): void {
     switch (intent.type) {
       case 'toggle-sidebar':
         this.toggleSidebar();
@@ -2307,9 +2375,7 @@ export class ReaderController {
       case 'open-sidebar':
         this.openSidebar(intent.tab);
         return;
-      case 'go-to-page':
-        this.navigateTo(intent.pageIndex);
-        return;
+
       case 'previous-page':
         this.navigateRelative(-1);
         return;
@@ -3215,6 +3281,19 @@ export class ReaderController {
     session: DocumentSession & AnnotationListingSession,
     signal: AbortSignal,
   ): Promise<readonly DocumentAnnotation[]> {
+    if (session.liveAnnotations === true) {
+      const live: DocumentAnnotation[] = [];
+      await session.listAnnotations(signal, (batch) => {
+        live.push(...batch);
+      });
+      return live;
+    }
+    return this.loadCachedAnnotations(session, signal);
+  }
+  private async loadCachedAnnotations(
+    session: DocumentSession & AnnotationListingSession,
+    signal: AbortSignal,
+  ): Promise<readonly DocumentAnnotation[]> {
     const trackingTestFault = this.annotationLoadTestFault !== null;
     if (trackingTestFault) this.annotationLoadTestSnapshotState.loadsStarted += 1;
     try {
@@ -3354,11 +3433,36 @@ export class ReaderController {
     }
   }
 
+  private navigateToInput(
+    intent: Extract<ReaderShellIntent, { type: 'go-to-page' | 'go-to-fraction' }>,
+  ): void {
+    if (intent.type === 'go-to-page') this.navigateTo(intent.pageIndex);
+    else this.navigatePassage('fraction', intent.fraction);
+  }
   private navigateTo(pageIndex: number): void {
     this.navigateToLocation({ pageIndex });
   }
 
+  private navigatePassage(action: 'fraction' | 'turn', value: number): void {
+    const direction = value === 1 ? 1 : -1;
+    const pending =
+      action === 'fraction'
+        ? this.viewport?.goToFraction?.(value)
+        : this.viewport?.turn?.(direction);
+    void Promise.resolve(pending).catch((cause: unknown) => {
+      this.navigationError(cause);
+    });
+  }
+  private navigationError(cause: unknown): void {
+    if (isAbortFailure(cause)) return;
+    console.error('[abyss-documents] Book navigation failed', { cause });
+    new Notice('Could not open that passage.');
+  }
   private navigateRelative(direction: -1 | 1): void {
+    if (this.shell?.features.reflow === true) {
+      this.navigatePassage('turn', direction);
+      return;
+    }
     const target = adjacentPage(
       this.currentLayout,
       this.navigationPageIndex,
@@ -3600,13 +3704,12 @@ export class ReaderController {
     const revision = this.beginNavigation(options);
     const viewport = this.viewport;
     const shell = this.shell;
-    if (viewport === null || shell === null || viewport.pageCount === 0) {
+    if (viewport === null || shell === null || cannotNavigate(location, viewport.pageCount)) {
       this.activeNavigation = null;
       onFailure?.();
       return;
     }
-    const target = Math.min(viewport.pageCount - 1, Math.max(0, Math.floor(location.pageIndex)));
-    const destination: DocumentLocation = { ...location, pageIndex: target };
+    const { target, destination } = destinationFor(location, viewport.pageCount);
     this.navigationPageIndex = target;
     this.pendingNavigationPageIndex = target === this.currentPageIndex ? null : target;
     if (annotationSelectionRetry !== undefined) {
@@ -3659,14 +3762,21 @@ export class ReaderController {
       this.pendingNavigationPageIndex = null;
     }
     shell.toolbar.setCurrentPage(this.currentPageIndex);
+    this.reportNavigationFailure(shell, cause, target);
+    this.cancelPendingAnnotationSelectionRetry();
+    onFailure?.();
+  }
+  private reportNavigationFailure(shell: ReaderShell, cause: unknown, target: number): void {
+    if (shell.features.reflow === true) {
+      this.navigationError(cause);
+      return;
+    }
     const reason = this.reason(cause);
     new Notice(`Could not go to page ${target + 1}. ${reason}`);
     console.error('[abyss-documents] Failed to navigate PDF page', {
       pageIndex: target,
       cause,
     });
-    this.cancelPendingAnnotationSelectionRetry();
-    onFailure?.();
   }
 
   private startPendingAnnotationSelectionRetry(
@@ -3769,9 +3879,15 @@ export class ReaderController {
       return;
     }
 
-    if (!persist) return;
+    if (persist) this.persistLayout(layout, shell);
+  }
+  private persistLayout(layout: ReaderLayout, shell: ReaderShell): void {
     try {
-      void Promise.resolve(this.profileState.updateLayout(layout)).catch((cause: unknown) => {
+      void Promise.resolve(
+        shell.features.reflow === true
+          ? this.profileState.updateReflow?.({ layout, scale: this.textScale })
+          : this.profileState.updateLayout(layout),
+      ).catch((cause: unknown) => {
         this.layoutPersistenceFailure(layout, cause);
       });
     } catch (cause) {
@@ -3833,12 +3949,36 @@ export class ReaderController {
       this.queueAnnotationProjectionEvent(viewport, shell, event);
       return;
     }
+    this.handleDisplayEvent(viewport, shell, event);
+  }
+  private saveTextScale(scale: ReaderScale, shell: ReaderShell): void {
+    if (shell.features.reflow !== true || typeof scale !== 'number' || scale === this.textScale)
+      return;
+    this.textScale = scale;
+    this.persistLayout(this.currentLayout, shell);
+  }
+  private handleDisplayEvent(
+    viewport: DocumentViewport,
+    shell: ReaderShell,
+    event: Exclude<ViewportEvent, ContextViewportEvent | AnnotationProjectionViewportEvent>,
+  ): void {
     switch (event.type) {
+      case 'reading-progress':
+        shell.toolbar.setProgress(event.fraction, event.chapter);
+        return;
+      case 'reader-error':
+        console.error('[abyss-documents] Book error', event.cause);
+        new Notice(event.message);
+        return;
+      case 'annotations-updated':
+        this.acceptVerifiedAnnotations(event.annotations, shell, this.annotationMutationRevision());
+        return;
       case 'page-change':
         this.handlePageChange(viewport, shell, event.pageIndex);
         return;
       case 'scale-change':
         shell.toolbar.setScale(event.scale);
+        this.saveTextScale(event.scale, shell);
         return;
       case 'search-results':
         this.handleSearchResults(shell, event.results);
@@ -4160,6 +4300,10 @@ function annotationIdentity(annotation: DocumentAnnotation): string {
 
 function sameDocumentLocation(left: DocumentLocation, right: DocumentLocation): boolean {
   return (
+    (left.coordinateSpace !== 'text' ||
+      (right.coordinateSpace === 'text' &&
+        left.address === right.address &&
+        left.section === right.section)) &&
     left.pageIndex === right.pageIndex &&
     left.coordinateSpace === right.coordinateSpace &&
     left.x === right.x &&
@@ -4396,4 +4540,30 @@ function abortableDelay(delayMs: number, signal: AbortSignal): Promise<void> {
     }, delayMs);
     signal.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+function canTurn(features: ReaderFeatures): boolean {
+  return features.pages || features.reflow === true;
+}
+function cannotNavigate(location: DocumentLocation, count: number): boolean {
+  return location.coordinateSpace !== 'text' && count === 0;
+}
+function destinationFor(
+  location: DocumentLocation,
+  count: number,
+): { target: number; destination: DocumentLocation } {
+  if (location.coordinateSpace === 'text')
+    return { target: location.section, destination: location };
+  const target = Math.min(count - 1, Math.max(0, Math.floor(location.pageIndex)));
+  return { target, destination: { ...location, pageIndex: target } };
+}
+function saveLabel(path: string, reason: SaveReason): { label?: string } {
+  if (path.toLowerCase().endsWith('.epub')) return { label: 'Could not save changes in the book' };
+  return reason === 'manual' ? { label: 'Could not save PDF annotations' } : {};
+}
+
+function isNavigationInput(
+  intent: ReaderShellIntent,
+): intent is Extract<ReaderShellIntent, { type: 'go-to-page' | 'go-to-fraction' }> {
+  return intent.type === 'go-to-page' || intent.type === 'go-to-fraction';
 }

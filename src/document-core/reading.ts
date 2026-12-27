@@ -28,7 +28,16 @@ export const DEFAULT_READER_LAYOUT: ReaderLayout = {
 export type ReadingProfileId =
   'default' | 'follow-obsidian' | 'light' | 'sepia' | 'dark' | 'custom';
 
+export interface TextPreferences {
+  readonly layout: ReaderLayout;
+  readonly scale: number;
+}
+export const DEFAULT_TEXT_PREFERENCES: TextPreferences = {
+  layout: { pages: 'facing', scrolling: 'page-by-page' },
+  scale: 1,
+};
 export interface ReadingPreferences {
+  readonly reflow?: TextPreferences | undefined;
   readonly profile: ReadingProfileId;
   readonly invertImages: boolean | 'auto';
   readonly layout: ReaderLayout;

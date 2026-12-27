@@ -6,6 +6,7 @@ import {
   setReaderCounter,
   setReaderPdfjsVersion,
 } from '../../reader-performance.js';
+import { loadEngines } from './pdf-engines.js';
 import {
   assertPdfRuntimeCompatibility,
   readPdfChromiumVersion,
@@ -84,10 +85,9 @@ type ImportRuntime = () => Promise<RuntimeDependencies>;
 async function importRuntime(): Promise<RuntimeDependencies> {
   // The legacy core, viewer and worker supply APIs missing from older Electron
   // installers and Android WebViews, even when the Obsidian app is up to date.
-  const [{ gunzipSync, workerPayload }, pdfjsLib, pdfjsViewer] = await Promise.all([
+  const [{ gunzipSync, workerPayload }, { pdfjsLib, pdfjsViewer }] = await Promise.all([
     import('./pdf-payload.js'),
-    import('pdfjs-dist/legacy/build/pdf.mjs'),
-    import('pdfjs-dist/legacy/web/pdf_viewer.mjs'),
+    loadEngines(),
   ]);
 
   return { gunzipSync, workerPayload, pdfjsLib, pdfjsViewer };

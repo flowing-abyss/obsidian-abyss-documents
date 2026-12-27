@@ -9879,3 +9879,69 @@ it.each([true, false])(
     if (ctx !== undefined) expect(ctx.signal.aborted).toBe(true);
   },
 );
+it('navigates a text book and keeps type size, spread and progress independent of PDF settings', async () => {
+  const [file] = files('Night.epub');
+  if (file === undefined) throw new Error('Missing fixture');
+  const vp = viewport(0);
+  const turn = vi.fn(async () => undefined);
+  const goToFraction = vi.fn(async () => undefined);
+  Object.assign(vp.value, { turn, goToFraction });
+  const doc = session(file.path, vp);
+  const notice = vi.spyOn(Notice.prototype, 'constructor__');
+  const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const listAnnotations = vi.fn(async (_signal: AbortSignal, sink: AnnotationSink) => {
+    sink([]);
+  });
+  Object.assign(doc.value, {
+    capabilities: new Set(['reflow', 'page-layout', 'zoom', 'outline', 'existing-annotations']),
+    liveAnnotations: true,
+    listAnnotations,
+    readingWarning: 'Signed book',
+  });
+  const host = createDiv();
+  const capture = capturingShellFactory();
+  const state = profileState();
+  const updateReflow = vi.fn(async () => undefined);
+  const profile = Object.assign(state.value, { updateReflow });
+  const reader = new ReaderController(
+    new DocumentAdapterRegistry([adapterFor(file.path, doc).value]),
+    capture.createShell,
+    profile,
+  );
+  await reader.open(file, host);
+  expect(capture.created.features.reflow).toBe(true);
+  expect(notice).toHaveBeenCalledWith('Signed book', undefined);
+  expect(await reader.resolveAnnotationLink({ id: 'missing' })).toBe(false);
+  expect(listAnnotations).toHaveBeenCalled();
+  vp.emit({ type: 'reader-error', message: 'Missing chapter', cause: new Error() });
+  expect(notice).toHaveBeenCalledWith('Missing chapter', undefined);
+  expect(log).toHaveBeenCalled();
+  goToFraction.mockRejectedValueOnce(new Error('Cannot resolve position'));
+  capture.send({ type: 'go-to-fraction', fraction: 0.9 });
+  await vi.waitFor(() => {
+    expect(notice).toHaveBeenCalledWith('Could not open that passage.', undefined);
+  });
+  vp.emit({ type: 'annotations-updated', annotations: [] });
+  vp.emit({ type: 'reading-progress', fraction: 0.55, chapter: 'Stars' });
+  const field = host.querySelector<HTMLInputElement>('[data-control=page-field]');
+  expect(field?.value).toBe('55');
+  capture.send({ type: 'next-page' });
+  expect(turn).toHaveBeenCalledWith(1);
+  capture.send({ type: 'go-to-fraction', fraction: 0.3 });
+  expect(goToFraction).toHaveBeenCalledWith(0.3);
+  vp.emit({ type: 'scale-change', scale: 1.3 });
+  expect(updateReflow).toHaveBeenCalledWith({
+    layout: { pages: 'facing', scrolling: 'page-by-page' },
+    scale: 1.3,
+  });
+  capture.send({ type: 'set-layout', layout: { pages: 'single', scrolling: 'continuous' } });
+  expect(state.updateLayout).not.toHaveBeenCalled();
+  reader.refreshReadingSettings('layout');
+  reader.refreshReadingSettings('reflow');
+  expect(vp.setScale).toHaveBeenCalledWith(1);
+  expect(vp.setLayout).toHaveBeenLastCalledWith({
+    pages: 'facing',
+    scrolling: 'page-by-page',
+  });
+  await reader.close();
+});

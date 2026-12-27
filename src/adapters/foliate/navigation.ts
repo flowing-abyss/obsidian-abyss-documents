@@ -1,0 +1,189 @@
+import type { BookHeading, BookTarget, EPUB } from 'foliate-js/epub.js';
+import type {
+  OutlineItem,
+  SearchHit,
+  SearchResultSet,
+  TextLocation,
+} from '../../document-core/document.js';
+import { createSearchPreview } from '../../document-core/search-preview.js';
+
+export function typography(
+  width: number,
+  base: number,
+  scale: number,
+  facing: boolean,
+): { font: number; columns: number } {
+  const font =
+    Math.round(Math.max(base, Math.min(18, Math.max(16, 16 + (width - 420) / 320))) * scale * 10) /
+    10;
+  const columns = facing && width * 0.88 >= 48 * font ? 2 : 1;
+  return { font, columns };
+}
+interface Match {
+  section: number;
+  start: number;
+  end: number;
+}
+export class Navigation {
+  readonly outline: readonly OutlineItem[];
+  private readonly labels = new Map<number, string>();
+  private readonly starts: number[] = [0];
+  private readonly matches = new Map<string, Match>();
+  private query = '';
+  private generation = 0;
+  constructor(private readonly book: EPUB) {
+    const weights = book.sections.map((s) => (s.linear === 'no' ? 0 : Math.max(s.size, 1)));
+    const total = weights.reduce((sum, n) => sum + n, 0);
+    let count = 0;
+    for (const size of weights) {
+      count += size;
+      this.starts.push(count / total);
+    }
+    this.outline = this.headings(book.toc ?? [], 'toc');
+  }
+  private headings(items: readonly BookHeading[], prefix: string): OutlineItem[] {
+    return items.map(({ label, href, subitems }, i) => {
+      const id = `${prefix}-${String(i)}`;
+      const index = href != null ? this.book.resolveHref(href)?.index : undefined;
+      let target: TextLocation | null = null;
+      if (index !== undefined && index >= 0 && href != null) {
+        target = { coordinateSpace: 'text', section: index, address: href };
+        if (!this.labels.has(index)) this.labels.set(index, label);
+      }
+      return { id, label, target, children: this.headings(subitems ?? [], id) };
+    });
+  }
+  progress(section: number, within: number): { fraction: number; chapter: string } {
+    const start = this.starts[section] ?? 0;
+    const fraction =
+      start +
+      ((this.starts[section + 1] ?? 1) - start) *
+        Math.max(0, Math.min(1, Number.isFinite(within) ? within : 0));
+    return { fraction, chapter: this.labels.get(section) ?? `Section ${String(section + 1)}` };
+  }
+  target(fraction: number): BookTarget {
+    const index = Math.min(
+      this.book.sections.length - 1,
+      this.starts.findLastIndex((x) => x <= fraction && x < 1),
+    );
+    const span = (this.starts[index + 1] ?? 1) - (this.starts[index] ?? 0);
+    return { index, anchor: span > 0 ? (fraction - (this.starts[index] ?? 0)) / span : 0 };
+  }
+  match(hit: SearchHit, query: string): BookTarget {
+    const item = this.matches.get(hit.id);
+    if (query !== this.query || item === undefined) throw new Error('Search result expired.');
+    return { index: item.section, anchor: (doc) => searchRanges(doc, [item])[0] ?? null };
+  }
+  ranges(doc: Document, section: number): Range[] {
+    return searchRanges(
+      doc,
+      [...this.matches.values()].filter((m) => m.section === section),
+    );
+  }
+  private collect(doc: Document, section: number, hits: SearchHit[]): void {
+    const query = this.query,
+      generation = this.generation;
+    const raw = Array.from(searchNodes(doc), (node) => node.nodeValue).join('');
+    const ranges = locate(raw, query);
+    const preview = createSearchPreview(raw, ranges);
+    const { chapter } = this.progress(section, 0);
+    for (const [matchIndex, range] of ranges.entries()) {
+      const { text, matches } = preview(range);
+      const id = [generation, section, matchIndex].join('-');
+      hits.push({ id, chapter, matchIndex, preview: text, previewMatches: matches });
+      this.matches.set(id, { section, ...range });
+      if (hits.length === 2000) return;
+    }
+  }
+  cancel(): void {
+    this.generation++;
+  }
+  private async readChapter(
+    item: EPUB['sections'][number],
+    generation: number,
+  ): Promise<Document | null> {
+    try {
+      const doc = await item.createDocument();
+      return generation === this.generation ? doc : null;
+    } catch (cause) {
+      if (generation === this.generation) throw cause;
+      return null;
+    }
+  }
+  private async publishBatch(
+    publish: (result: SearchResultSet) => void,
+    hits: SearchHit[],
+  ): Promise<void> {
+    publish({ query: this.query, hits: [...hits], complete: false });
+    await new Promise((resolve) => window.setTimeout(resolve, 0));
+  }
+  async search(query: string, publish: (results: SearchResultSet) => void): Promise<void> {
+    const generation = ++this.generation;
+    this.query = query;
+    this.matches.clear();
+    const hits: SearchHit[] = [];
+    if (query.trim().length === 0) {
+      publish({ query, hits, complete: true });
+      return;
+    }
+    for (const [section, item] of Array.from(this.book.sections.entries()).filter(
+      ([, entry]) => entry.linear !== 'no',
+    )) {
+      const doc = await this.readChapter(item, generation);
+      if (doc === null) return;
+      this.collect(doc, section, hits);
+      if (hits.length === 2000) break;
+      if (section % 5 === 4) {
+        await this.publishBatch(publish, hits);
+      }
+    }
+    if (generation === this.generation) publish({ query, hits, complete: true });
+  }
+}
+
+function locate(text: string, query: string): Array<{ start: number; end: number }> {
+  const needle = query
+    .replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
+    .trim()
+    .replace(/\s+/gu, '\\s+');
+  const ranges = [];
+  for (const match of text.matchAll(new RegExp(needle, 'giu'))) {
+    ranges.push({ start: match.index, end: match.index + match[0].length });
+    if (ranges.length >= 2000) break;
+  }
+  return ranges;
+}
+
+function* searchNodes(doc: Document): Generator<Node, void> {
+  const walker = doc.createTreeWalker(
+    doc.body,
+    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION,
+  );
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    if (node.parentElement?.closest('[hidden],style,script') == null) yield node;
+  }
+}
+
+// Match offsets and DOM ranges both use UTF-16. Consume sorted matches in one walk.
+function searchRanges(doc: Document, matches: readonly Match[]): Range[] {
+  if (matches.length === 0) return [];
+  const nodes = searchNodes(doc);
+  let current = nodes.next(),
+    base = 0;
+  function point(offset: number, start: boolean): [Node, number] {
+    while (current.done !== true) {
+      const node = current.value;
+      const end = base + (node.nodeValue?.length ?? 0);
+      if (end > offset || (!start && end === offset)) return [node, offset - base];
+      base = end;
+      current = nodes.next();
+    }
+    throw new Error('Search result expired.');
+  }
+  return matches.map(({ start, end }) => {
+    const range = doc.createRange();
+    range.setStart(...point(start, true));
+    range.setEnd(...point(end, false));
+    return range;
+  });
+}

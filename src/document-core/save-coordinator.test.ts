@@ -366,3 +366,26 @@ describe('DocumentSaveCoordinator', () => {
     expect(listener).not.toHaveBeenCalled();
   });
 });
+
+it('binds the book verifier to save and recovery and re-prepares a rebased revision', async () => {
+  const failure = Object.assign(new Error('failed'), {
+    path: 'book.epub',
+    preimage: new Uint8Array([0]),
+    preparedBytes: new Uint8Array([1]),
+    restored: false,
+  });
+  const write = vi.fn().mockRejectedValueOnce(failure).mockResolvedValueOnce(verified());
+  const recover = vi.fn(async () => tokenA);
+  const verify = vi.fn();
+  const coordinator = new DocumentSaveCoordinator({ write, recover }, vi.fn());
+  const book = { ...source(1), verify };
+  const request = { source: book, path: failure.path, revision: 1, baseToken: tokenA };
+  const signal = new AbortController().signal;
+  await expect(coordinator.save(request, signal)).rejects.toBe(failure);
+  expect(write).toHaveBeenCalledWith(expect.objectContaining({ verifyPdf: verify }));
+  await coordinator.recover(failure, tokenB, signal);
+  expect(recover).toHaveBeenCalledWith(failure, tokenB, verify, signal);
+  book.prepare.mockResolvedValue({ baseToken: tokenB, bytes: new Uint8Array([2]), revision: 1 });
+  await coordinator.save({ ...request, baseToken: tokenB }, signal);
+  expect(book.prepare).toHaveBeenCalledTimes(2);
+});

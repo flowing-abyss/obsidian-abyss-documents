@@ -8423,6 +8423,29 @@
   grid-row: 1;
 }
 
+.abyss-documents .abyss-book-frame {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: var(--background-primary);
+}
+
+.abyss-documents [data-reflow] .abyss-reader-fit-control {
+  width: auto;
+  min-width: 3.25em;
+  font-variant-numeric: tabular-nums;
+}
+
+.abyss-documents [data-reflow] .abyss-reader-toolbar-navigation {
+  grid-template-columns: auto auto auto auto;
+}
+
+.abyss-documents [data-reflow] .abyss-reader-toolbar-page-total {
+  display: block;
+  width: auto;
+}
+
 .abyss-documents.menu.abyss-reader-menu .menu-scroll {
   max-height: min(50vh, calc(10 * var(--abyss-touch)));
   padding-inline: var(--abyss-space);

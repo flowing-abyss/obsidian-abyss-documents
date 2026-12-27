@@ -5,7 +5,7 @@ import type {
   AnnotationDrag,
   AnnotationDragTarget,
   AnnotationTargets,
-  DocumentLocation,
+  PageLocation as DocumentLocation,
   DocumentViewport,
   NavigationTarget,
   PdfPageRect,
@@ -799,6 +799,7 @@ export class PdfDocumentViewport implements DocumentViewport {
     hit: SearchHit,
     signal: AbortSignal,
   ): Promise<void> {
+    if (hit.pageIndex === undefined) throw new Error('Missing page number.');
     if (this.scrollToRenderedMatch(hit)) return;
     const offsets = findController.pageMatches?.[hit.pageIndex] as readonly number[] | undefined;
     const offset = offsets?.[hit.matchIndex];
@@ -816,6 +817,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private scrollToRenderedMatch(hit: SearchHit): boolean {
+    if (hit.pageIndex === undefined) return false;
     const selected = this.pageElement(hit.pageIndex + 1)?.querySelector<HTMLElement>(
       '.textLayer .highlight.selected',
     );
@@ -867,7 +869,9 @@ export class PdfDocumentViewport implements DocumentViewport {
     const selection = range.segments?.[0] ?? range;
     const clientRects =
       selection.clientRects.length === 0 ? [selection.clientRect] : selection.clientRects;
-    return this.projectClientRects(selection.pageIndex, clientRects);
+    return selection.pageIndex === undefined
+      ? []
+      : this.projectClientRects(selection.pageIndex, clientRects);
   }
 
   private measurePage(pageIndex: number): MeasuredPage | null {
@@ -2704,7 +2708,8 @@ export class PdfDocumentViewport implements DocumentViewport {
         ) {
           const current = findController.selected;
           if (
-            current?.pageIdx === request.hit.pageIndex &&
+            current !== undefined &&
+            current.pageIdx === request.hit.pageIndex &&
             current.matchIdx === request.hit.matchIndex
           )
             finish();

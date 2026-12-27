@@ -398,3 +398,22 @@ it('handles multi-block binary files without unbounded deflate expansion', () =>
   const understated = new EpubArchive(stored);
   expect(() => understated.read('image.bin')).toThrow();
 });
+it('accepts relative OCF paths and rejects duplicate names after case folding', () => {
+  expect(
+    new EpubArchive(book({ [container]: roots(rootfile.replace('OPS/', './OPS/')) })).writable,
+  ).toBe(true);
+  expect(
+    () => new EpubArchive(book({ 'STRAẞE.xhtml': encode('a'), 'STRASSE.xhtml': encode('b') })),
+  ).toThrow();
+});
+it('checks total expanded size again when adding metadata', () => {
+  const names = Array.from({ length: 8 }, (_, i) => `data${String(i)}`);
+  const bytes = book(Object.fromEntries(names.map((name) => [name, encode('compressed')])));
+  for (const name of names) {
+    const { local, entry } = record(bytes, name);
+    view(bytes).setUint32(local + 22, 67108608, true);
+    view(bytes).setUint32(entry + 24, 67108608, true);
+  }
+  const archive = new EpubArchive(bytes);
+  expect(() => archive.replace(new Map([[metadata, new Uint8Array(2048)]]))).toThrow();
+});

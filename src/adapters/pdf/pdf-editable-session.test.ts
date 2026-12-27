@@ -61,7 +61,8 @@ function readingSession(initial: DocumentLocation | null = null) {
         codec: {
           location: initial,
           writable: true,
-          encode: ({ pageIndex, y }) => JSON.stringify({ version: 1, page: pageIndex + 1, y }),
+          encode: ({ pageIndex, y }) =>
+            JSON.stringify({ version: 1, page: (pageIndex ?? -1) + 1, y }),
         },
         saveOnly,
       },

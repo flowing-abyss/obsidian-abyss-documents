@@ -10,6 +10,7 @@ import {
   type ViewState,
   type Workspace,
 } from 'obsidian';
+import { EpubAdapter } from './adapters/foliate/session.js';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { installPdfEditorDocumentMetrics, PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
 import { createPdfDocumentViewport } from './adapters/pdf/pdf-viewport.js';
@@ -401,7 +402,13 @@ export default class AbyssDocumentsPlugin extends Plugin {
         services ??= this.createReaderServices();
         return new AbyssDocumentView(leaf, services);
       });
-      // Leave extension registration with Obsidian. The scan also covers pre-existing tabs.
+      try {
+        this.registerExtensions(['epub'], DOCUMENT_VIEW_TYPE);
+      } catch (cause) {
+        console.error('[abyss-documents] Cannot register EPUB', cause);
+        new Notice('Could not register EPUB. Check for another reader handling these files.');
+      }
+      // Obsidian owns PDF registration, including pre-existing tabs.
       new CorePdfLeafHandoff(this).register();
       this.registerReaderCommands();
     } finally {
@@ -428,7 +435,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       createPdfDocumentViewport,
       { lazyPages: Platform.isMobile, desktop: Platform.isDesktopApp },
     );
-    const registry = new DocumentAdapterRegistry([pdfAdapter]);
+    const registry = new DocumentAdapterRegistry([pdfAdapter, new EpubAdapter(this.app.vault)]);
     const saveBoundary = new PdfWriteBoundary(this.app.vault);
     const verify = pdfAdapter.verifySavedBytes.bind(pdfAdapter);
     const saveCoordinator = new DocumentSaveCoordinator(saveBoundary, verify);
@@ -471,8 +478,8 @@ export default class AbyssDocumentsPlugin extends Plugin {
             annotationTransfer,
             saveFailureBoundary,
             saveCoordinator,
-            resolveSaveConflict: (path) => {
-              const modal = new SaveConflictModal(this.app, path.split('/').pop() ?? path);
+            resolveSaveConflict: (path, rebase) => {
+              const modal = new SaveConflictModal(this.app, path.split('/').pop() ?? path, rebase);
               const choice = modal.waitForChoice();
               modal.open();
               return choice;
@@ -563,7 +570,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
 
   private registerAnnotationCacheInvalidation(cache: AnnotationCache): void {
     const invalidate = (path: string): void => {
-      if (!path.toLocaleLowerCase().endsWith('.pdf')) return;
+      if (!/\.(?:pdf|epub)$/iu.test(path)) return;
       void cache.invalidate(path).catch((cause: unknown) => {
         console.error('[abyss-documents] Failed to invalidate PDF annotation cache', {
           path,
@@ -677,6 +684,10 @@ export default class AbyssDocumentsPlugin extends Plugin {
       get annotations() {
         return { palette: store.snapshot.palette, tools: store.snapshot.tools };
       },
+      get reflow() {
+        return store.snapshot.reflow;
+      },
+      updateReflow: (value) => save('reflow', value),
       get profile() {
         return store.snapshot.profile;
       },

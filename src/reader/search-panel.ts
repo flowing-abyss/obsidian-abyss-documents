@@ -231,9 +231,13 @@ export class SearchPanel {
     button.replaceChildren();
     button.setAttribute(
       'aria-label',
-      this.pages ? `Page ${hit.pageIndex + 1}, ${hit.preview}` : hit.preview,
+      this.pages && hit.pageIndex !== undefined
+        ? `Page ${hit.pageIndex + 1}, ${hit.preview}`
+        : hit.preview,
     );
-    if (this.pages)
+    if (hit.chapter !== undefined)
+      button.createSpan({ cls: 'abyss-reader-search-page', text: hit.chapter });
+    if (this.pages && hit.pageIndex !== undefined)
       button.createSpan({ cls: 'abyss-reader-search-page', text: `Page ${hit.pageIndex + 1}` });
     this.renderPreview(button.createSpan({ cls: 'abyss-reader-search-preview' }), hit);
     return item;

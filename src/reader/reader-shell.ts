@@ -767,7 +767,12 @@ export class ReaderShell implements AnnotationInteractionHost {
   private handleNavigationShortcut(event: KeyboardEvent): boolean {
     const { key } = event;
     const axis = this.navigationAxis(key);
-    if (axis === null || !this.features.pages || !this.readingKey(event)) return false;
+    if (
+      axis === null ||
+      !(this.features.pages || this.features.reflow === true) ||
+      !this.readingKey(event)
+    )
+      return false;
     event.preventDefault();
     event.stopPropagation();
     const viewport = this.focusReadingViewport();

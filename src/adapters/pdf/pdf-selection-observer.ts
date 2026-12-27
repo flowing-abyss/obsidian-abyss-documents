@@ -183,7 +183,12 @@ export class PdfDomSelectionObserver implements PdfSelectionObserver {
     const selection = this.pendingPublication?.selection ?? this.active;
     if (selection !== null && this.hasCurrentLayers(selection)) {
       const margin = selection.adjustable ? 1 : 0;
-      if (selection.pages.some((page) => Math.abs(page.pageIndex - pageIndex) <= margin)) return;
+      if (
+        selection.pages.some(
+          (page) => page.pageIndex !== undefined && Math.abs(page.pageIndex - pageIndex) <= margin,
+        )
+      )
+        return;
     }
     this.invalidate();
   }

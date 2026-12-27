@@ -194,7 +194,7 @@ export function textMark(
     const bl = markPoint(view, rect.left, rect.bottom);
     quadPoints.push(a.x, a.y, tr.x, tr.y, bl.x, bl.y, b.x, b.y);
   }
-  if (quadPoints.length === 0) return null;
+  if (quadPoints.length === 0 || selection.pageIndex === undefined) return null;
   return {
     ...newMark(view, selection.pageIndex, kind, color),
     quadPoints,

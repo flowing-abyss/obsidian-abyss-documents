@@ -104,3 +104,19 @@ it('targets the end of the last linear chapter at 100% progress', async () => {
   expect(new Navigation(book).target(1)).toEqual({ index: 0, anchor: 1 });
   book.destroy();
 });
+
+it('ignores hidden chapter content and highlights visible matches across inline elements', async () => {
+  const book = await openPublication(
+    new EpubArchive(sampleBook('<span hidden="">hidden sky</span>🌙 s<i>k</i>ysky')),
+  );
+  const nav = new Navigation(book);
+  const publish = vi.fn<(results: SearchResultSet) => void>();
+  await nav.search('sky', publish);
+  const hits = publish.mock.lastCall?.[0].hits;
+  expect(hits).toHaveLength(2);
+  expect(hits?.[0]?.preview).not.toContain('hidden');
+  const doc = await book.sections[0]?.createDocument();
+  if (doc === undefined) throw new Error();
+  expect(nav.ranges(doc, 0).map((range) => range.toString())).toEqual(['sky', 'sky']);
+  book.destroy();
+});

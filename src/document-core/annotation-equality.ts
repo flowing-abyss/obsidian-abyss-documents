@@ -59,6 +59,7 @@ function anchorsEqual(left: AnnotationAnchor, right: AnnotationAnchor): boolean 
       return (
         right.kind === 'reflowable-text' &&
         left.progression === right.progression &&
+        sameTextLocation(left, right) &&
         selectorsEqual(left.selector, right.selector)
       );
   }
@@ -175,5 +176,13 @@ function capabilityEqual(left: AnnotationCapability, right: AnnotationCapability
     !right.available &&
     left.reason.code === right.reason.code &&
     left.reason.message === right.reason.message
+  );
+}
+
+type TextAnchor = Extract<AnnotationAnchor, { kind: 'reflowable-text' }>;
+function sameTextLocation(left: TextAnchor, right: TextAnchor): boolean {
+  return (
+    left.location?.section === right.location?.section &&
+    left.location?.address === right.location?.address
   );
 }

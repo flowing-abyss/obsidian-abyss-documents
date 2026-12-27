@@ -11,7 +11,7 @@ export interface SelectionRect {
 export interface TextSelection {
   readonly token: string;
   readonly text: string;
-  readonly pageIndex: number;
+  readonly pageIndex?: number;
   readonly clientRect: SelectionRect;
   readonly clientRects: readonly SelectionRect[];
   readonly input: 'pointer' | 'touch' | 'keyboard';

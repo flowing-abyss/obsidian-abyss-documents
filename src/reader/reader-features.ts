@@ -12,6 +12,7 @@ export type ReaderSidebarTab = (typeof SIDEBAR_TABS)[number]['id'];
 export interface ReaderFeatures {
   readonly tabs: readonly ReaderSidebarTab[];
   readonly pages: boolean;
+  readonly reflow?: boolean;
   readonly zoom: boolean;
   readonly layout: boolean;
   readonly appearance: boolean;
@@ -46,6 +47,7 @@ export function readerFeatures(
   return {
     tabs,
     pages: capabilities.has('page-navigation'),
+    ...flowFeature(session, viewport),
     zoom: supportsZoom(session, viewport),
     layout: capabilities.has('page-layout') && viewport.setLayout !== undefined,
     appearance: capabilities.has('reading-colors') && viewport.setReadingColors !== undefined,
@@ -130,5 +132,16 @@ function translationFeature(
   return viewport.selectionObserver !== undefined ||
     (canWriteAnnotations(session) && viewport.annotationInteraction != null)
     ? { translation: true }
+    : {};
+}
+
+function flowFeature(
+  session: DocumentSession,
+  viewport: DocumentViewport,
+): Pick<ReaderFeatures, 'reflow'> {
+  return session.capabilities.has('reflow') &&
+    viewport.turn !== undefined &&
+    viewport.goToFraction !== undefined
+    ? { reflow: true }
     : {};
 }

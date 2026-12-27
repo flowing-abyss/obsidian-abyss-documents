@@ -46,6 +46,7 @@ function positionFor(pageCount: number, stored?: PositionRecord): PdfReadingPosi
     writable: true,
     location: stored === undefined ? null : locationOf(stored),
     encode(location) {
+      if (location.coordinateSpace === 'text') throw new Error('Invalid PDF reading position.');
       // Retain fields added by compatible writers. Explicitly drop an old y for a page-only anchor.
       const record = { ...stored, version: 1, page: location.pageIndex + 1, y: location.y };
       if (

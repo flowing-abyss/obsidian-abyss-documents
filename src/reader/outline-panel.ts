@@ -43,7 +43,11 @@ function indexHeadings(items: readonly OutlineItem[]): Heading[] {
   const visit = (nodes: readonly OutlineItem[]): void => {
     for (const { id, target, children } of nodes) {
       if (target !== null)
-        headings.push({ id, page: target.pageIndex, offset: readingOffset(target) });
+        headings.push({
+          id,
+          page: target.pageIndex ?? target.section,
+          offset: readingOffset(target),
+        });
       visit(children);
     }
   };
@@ -510,7 +514,7 @@ export class OutlinePanel {
   }
 
   private currentHeadingId(): string | null {
-    const page = this.currentLocation.pageIndex;
+    const page = this.currentLocation.pageIndex ?? this.currentLocation.section;
     const offset = readingOffset(this.currentLocation);
     const index = firstHeadingAfter(this.headings, page, offset);
     const previous = this.headings[index - 1];

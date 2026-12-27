@@ -161,10 +161,11 @@ export class AbyssDocumentView extends FileView {
   override onPaneMenu(menu: Menu, source: string): void {
     super.onPaneMenu(menu, source);
     if (source !== 'more-options' || this.file === null) return;
+    const book = this.file.extension.toLowerCase() === 'epub';
     if (this.supportsTab('search'))
       menu.addItem((item) =>
         item
-          .setTitle('Search PDF')
+          .setTitle(book ? 'Search book' : 'Search PDF')
           .setIcon('search')
           .onClick(() => {
             this.searchDocument();
@@ -182,7 +183,7 @@ export class AbyssDocumentView extends FileView {
     if (this.controller.canSaveDocument?.() === true)
       menu.addItem((item) =>
         item
-          .setTitle('Save PDF')
+          .setTitle(book ? 'Save position and notes in this book' : 'Save PDF')
           .setIcon('save')
           .onClick(() => this.saveAtBoundary()),
       );

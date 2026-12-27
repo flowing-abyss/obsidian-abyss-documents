@@ -8,6 +8,8 @@ import type { AnnotationGeometry, AnnotationSink, DocumentAnnotation } from './a
 import type { ReaderLayout, ReaderScale, ReadingAppearance } from './reading.js';
 
 export type DocumentCapability =
+  | 'reflow'
+  | 'position-write'
   | 'page-previews'
   | 'page-navigation'
   | 'zoom'
@@ -35,7 +37,10 @@ export interface OutlineItem {
   readonly children: readonly OutlineItem[];
 }
 
-export type DocumentLocation =
+import type { TextLocation } from './annotations.js';
+export type { TextLocation };
+export type DocumentLocation = TextLocation | PageLocation;
+export type PageLocation =
   | {
       readonly coordinateSpace?: never;
       readonly pageIndex: number;
@@ -90,7 +95,8 @@ export interface PreviewMatchRange {
 
 export interface SearchHit {
   readonly id: string;
-  readonly pageIndex: number;
+  readonly pageIndex?: number;
+  readonly chapter?: string;
   readonly matchIndex: number;
   readonly preview: string;
   readonly previewMatches: readonly PreviewMatchRange[];
@@ -104,6 +110,9 @@ export interface SearchResultSet {
 }
 
 export type ViewportEvent =
+  | { readonly type: 'reading-progress'; readonly fraction: number; readonly chapter: string }
+  | { readonly type: 'annotations-updated'; readonly annotations: readonly DocumentAnnotation[] }
+  | { readonly type: 'reader-error'; readonly message: string; readonly cause: unknown }
   | { readonly type: 'page-change'; readonly pageIndex: number }
   | { readonly type: 'reading-position'; readonly location: DocumentLocation }
   | { readonly type: 'scale-change'; readonly scale: ReaderScale }
@@ -150,6 +159,8 @@ export type AnnotationDrag = (
 ) => ((data: DataTransfer) => boolean) | null;
 
 export interface DocumentViewport {
+  turn?(direction: -1 | 1): Promise<void>;
+  goToFraction?(fraction: number): Promise<void>;
   setAnnotationDrag?(prepare: AnnotationDrag): void;
   /** Exact re-entry point when the reading line includes a tolerance for outline tracking. */
   readonly resumeLocation?: DocumentLocation | null;
@@ -203,6 +214,8 @@ export interface DocumentOcr {
 }
 
 export interface DocumentSession {
+  readonly liveAnnotations?: boolean;
+  readonly readingWarning?: string;
   readonly ocr?: DocumentOcr;
   readonly initialReadingPosition?: DocumentLocation | null;
   /** Revision of derived annotations. Reading preferences use the stable descriptor fingerprint. */

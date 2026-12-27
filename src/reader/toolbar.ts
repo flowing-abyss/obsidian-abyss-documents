@@ -27,6 +27,7 @@ export type ReaderToolbarIntent =
   | { readonly type: 'toggle-image-inversion' }
   | { readonly type: 'toggle-sidebar' }
   | { readonly type: 'go-to-page'; readonly pageIndex: number }
+  | { readonly type: 'go-to-fraction'; readonly fraction: number }
   | { readonly type: 'previous-page' }
   | { readonly type: 'next-page' }
   | { readonly type: 'export-annotations' }
@@ -75,6 +76,7 @@ export class ReaderToolbar {
   private currentScale: ReaderScale = 'page-width';
   private destroyed = false;
   private pageCount = 0;
+  private progress = 0;
 
   constructor(
     host: HTMLElement,
@@ -200,10 +202,35 @@ export class ReaderToolbar {
     return this.available;
   }
 
+  private configureProgress(): void {
+    this.root.dataset['reflow'] = '';
+    this.pageInput.min = '0';
+    this.pageInput.setAttribute('aria-label', 'Reading progress (%)');
+    this.pageInput.setAttribute(
+      'aria-description',
+      'The book includes saved progress and notes when shared.',
+    );
+    for (const [id, label, icon] of [
+      ['zoom-out', 'Decrease font size', 'a-arrow-down'],
+      ['zoom-in', 'Increase font size', 'a-arrow-up'],
+      ['fit', 'Reset font size', ''],
+    ] as const) {
+      const button = this.zoom.querySelector<HTMLButtonElement>(`[data-control="${id}"]`);
+      if (button === null) continue;
+      updateIconButtonLabel(button, label);
+      if (icon.length > 0) setIcon(button, icon);
+      else button.removeAttribute('aria-description');
+    }
+    this.setScale(1);
+    this.refreshPageState();
+  }
   setFeatures(features: ReaderFeatures): void {
     this.available = features;
     this.sidebarButton.hidden = features.tabs.length === 0;
-    this.navigation.hidden = !features.pages;
+    this.navigation.hidden = !(features.pages || features.reflow === true);
+    if (features.reflow === true) {
+      this.configureProgress();
+    }
     this.zoom.hidden = !features.zoom;
     this.annotationHost.hidden = !features.annotationTools;
     this.updateOverflow(features);
@@ -270,6 +297,8 @@ export class ReaderToolbar {
 
   setScale(scale: ReaderScale): void {
     this.currentScale = scale;
+    if (this.available.reflow === true)
+      this.zoom.querySelector('[data-control=fit]')?.replaceChildren(scaleLabel(scale));
   }
 
   setLayout(layout: ReaderLayout): void {
@@ -312,7 +341,10 @@ export class ReaderToolbar {
         this.addFitChoices(menu);
       },
       () => {
-        this.onIntent({ type: 'set-scale', scale: this.preferredFit });
+        this.onIntent({
+          type: 'set-scale',
+          scale: this.available.reflow === true ? 1 : this.preferredFit,
+        });
       },
     );
   }
@@ -352,6 +384,16 @@ export class ReaderToolbar {
     if (event.key !== 'Enter') return;
     event.preventDefault();
     const value = this.pageInput.value.trim();
+    if (this.available.reflow === true) {
+      if (validPercent(value))
+        this.onIntent({
+          type: 'go-to-fraction',
+          fraction: Math.max(0, Math.min(1, Number(value) / 100)),
+        });
+      this.pageInput.blur();
+      this.restorePageField();
+      return;
+    }
     if (!/^\d+$/u.test(value) || this.pageCount === 0) {
       this.restorePageField();
       return;
@@ -367,8 +409,14 @@ export class ReaderToolbar {
     this.onIntent({ type: 'go-to-page', pageIndex });
   }
 
+  setProgress(fraction: number, chapter: string): void {
+    this.progress = Math.round(fraction * 100);
+    this.pageInput.title = `${chapter} · Anyone with the saved book can read your position and notes.`;
+    if (this.pageInput !== this.root.doc.activeElement) this.restorePageField();
+  }
   private restorePageField(): void {
-    this.pageInput.value = this.pageCount === 0 ? '' : String(this.currentPageIndex + 1);
+    const page = this.pageCount === 0 ? '' : String(this.currentPageIndex + 1);
+    this.pageInput.value = this.available.reflow === true ? String(this.progress) : page;
     this.pageInput.defaultValue = this.pageInput.value;
   }
 
@@ -379,6 +427,15 @@ export class ReaderToolbar {
       '--abyss-page-digits',
       String(Math.max(3, String(this.pageCount).length)),
     );
+    if (this.available.reflow === true) {
+      this.pageInput.disabled = false;
+      this.pageInput.max = '100';
+      this.pageTotal.textContent = '%';
+      this.pageTotal.removeAttribute('aria-label');
+      this.previousButton.disabled = this.nextButton.disabled = false;
+      this.focus?.refresh();
+      return;
+    }
     this.pageInput.disabled = this.pageCount === 0;
     this.pageInput.max = String(this.pageCount);
     this.pageTotal.textContent = `/ ${this.pageCount}`;
@@ -401,6 +458,10 @@ export class ReaderToolbar {
   }
 
   private addFitChoices(menu: Menu): void {
+    if (this.available.reflow === true) {
+      this.addCompactZoomChoices(menu);
+      return;
+    }
     for (const choice of FIT_CHOICES) {
       menu.addItem((item) => {
         item
@@ -526,13 +587,15 @@ export class ReaderToolbar {
     menu.addItem((item) =>
       item
         .setSection(ZOOM_SECTION)
-        .setTitle(`Zoom · ${scaleLabel(this.currentScale)}`)
+        .setTitle(
+          `${this.available.reflow === true ? 'Font size' : 'Zoom'} · ${scaleLabel(this.currentScale)}`,
+        )
         .setIsLabel(true),
     );
     menu.addItem((item) => {
       item
         .setSection(ZOOM_SECTION)
-        .setTitle('Zoom out')
+        .setTitle(this.available.reflow === true ? 'Decrease font size' : 'Zoom out')
         .setIcon('minus')
         .onClick(() => {
           this.onIntent({ type: 'zoom-step', direction: -1 });
@@ -541,7 +604,7 @@ export class ReaderToolbar {
     menu.addItem((item) => {
       item
         .setSection(ZOOM_SECTION)
-        .setTitle('Reset zoom')
+        .setTitle(this.available.reflow === true ? 'Reset font size' : 'Reset zoom')
         .setIcon('rotate-ccw')
         .setChecked(this.currentScale === 1)
         .onClick(() => {
@@ -551,12 +614,16 @@ export class ReaderToolbar {
     menu.addItem((item) => {
       item
         .setSection(ZOOM_SECTION)
-        .setTitle('Zoom in')
+        .setTitle(this.available.reflow === true ? 'Increase font size' : 'Zoom in')
         .setIcon('plus')
         .onClick(() => {
           this.onIntent({ type: 'zoom-step', direction: 1 });
         });
     });
+    if (this.available.reflow === true) {
+      menu.addSeparator();
+      return;
+    }
     menu.addItem((item) => item.setSection(ZOOM_SECTION).setTitle('Fit').setIsLabel(true));
     this.addFitChoices(menu);
     menu.addSeparator();
@@ -588,7 +655,10 @@ export class ReaderToolbar {
     };
     group('Layout');
     choice('Single page', 'single', { ...this.currentLayout, pages: 'single' });
-    choice('Two pages', 'facing', { ...this.currentLayout, pages: 'facing' });
+    choice(this.available.reflow === true ? 'Automatic spread' : 'Two pages', 'facing', {
+      ...this.currentLayout,
+      pages: 'facing',
+    });
     group('Scrolling');
     choice('Page by page', 'page-by-page', { ...this.currentLayout, scrolling: 'page-by-page' });
     choice('Continuous scrolling', 'continuous', {
@@ -680,4 +750,8 @@ function scaleLabel(scale: ReaderScale): string {
   if (scale === 'page-fit') return 'Fit page';
   if (scale === 'page-height') return 'Fit height';
   return 'Fit width';
+}
+
+function validPercent(value: string): boolean {
+  return value.length > 0 && Number.isFinite(Number(value));
 }

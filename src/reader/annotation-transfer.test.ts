@@ -846,3 +846,19 @@ describe('area image transfers', () => {
     ).rejects.toThrow(/clipboard/iu);
   });
 });
+it('links a book highlight by UUID with no invented page', () => {
+  const id = 'a5ee4561-0631-4056-81b2-0fc5bd854666';
+  const mark: DocumentAnnotation = {
+    ...annotation(id),
+    anchor: {
+      kind: 'reflowable-text',
+      location: { coordinateSpace: 'text', section: 3, address: `mark:${id}` },
+      selector: { exact: 'words', prefix: '', suffix: '' },
+      progression: null,
+    },
+  };
+  const reference = parseAnnotationHref(`#annotation=${id}`);
+  expect(reference).toEqual({ id });
+  expect(annotationLinkTarget(mark)).toEqual({ href: `#annotation=${id}` });
+  expect(resolveAnnotationHref({ id }, [mark])).toEqual({ status: 'resolved', annotation: mark });
+});

@@ -76,6 +76,8 @@ export interface PreparedNativeSave {
 }
 
 export interface NativeSaveSource {
+  readonly verify?: PdfReopenVerifier;
+  rebase?(signal: AbortSignal): Promise<BaseToken>;
   isReadingPositionOnly?(revision: number): boolean;
   prepare(revision: number, signal: AbortSignal): Promise<PreparedNativeSave>;
   commit(prepared: PreparedNativeSave, token: BaseToken): void | Promise<void>;
@@ -143,6 +145,7 @@ export class DocumentSaveCoordinator {
     string,
     Map<VerifiedReloadListener, CanReload | undefined>
   >();
+  private readonly verifiers = new WeakMap<Error, PdfReopenVerifier>();
   private readonly retained = new WeakMap<NativeSaveSource, RetainedPreparation>();
 
   constructor(
@@ -168,7 +171,12 @@ export class DocumentSaveCoordinator {
     const key = normalizeDocumentPath(failure.path);
     return this.enqueue(key, async () => {
       throwIfAborted(signal);
-      const token = await recover(failure, acknowledgedCurrent, this.verifyPdf, signal);
+      const token = await recover(
+        failure,
+        acknowledgedCurrent,
+        this.verifiers.get(failure) ?? this.verifyPdf,
+        signal,
+      );
       await this.broadcast(key, { token }, 0, NATIVE_RECOVERY_SOURCE);
       return token;
     });
@@ -254,14 +262,15 @@ export class DocumentSaveCoordinator {
       path: request.path,
       expected: request.baseToken,
       bytes: prepared.bytes,
-      overwrite: request.overwrite === true,
-      verifyPdf: this.verifyPdf,
+      overwrite: request.overwrite === true && request.source.rebase === undefined,
+      verifyPdf: request.source.verify ?? this.verifyPdf,
       signal,
     };
     let verified: VerifiedPdfWrite;
     try {
       verified = await this.boundary.write(writeRequest);
     } catch (cause) {
+      if (cause instanceof Error) this.verifiers.set(cause, writeRequest.verifyPdf);
       await this.acceptVerifiedRestore(key, request.revision, request.source, cause);
       throw cause;
     }
@@ -303,7 +312,11 @@ export class DocumentSaveCoordinator {
     request.beforePrepare?.(signal);
     throwIfAborted(signal);
     const retained = this.retained.get(request.source);
-    if (retained?.revision === request.revision) return retained.prepared;
+    if (
+      retained?.revision === request.revision &&
+      tokensEqual(retained.prepared.baseToken, request.baseToken)
+    )
+      return retained.prepared;
     const prepared = await request.source.prepare(request.revision, signal);
     if (request.source.isReadingPositionOnly?.(request.revision) === true) return prepared;
     const retainedPreparation = Object.freeze({ revision: request.revision, prepared });

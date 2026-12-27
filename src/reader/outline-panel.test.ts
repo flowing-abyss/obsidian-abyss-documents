@@ -700,3 +700,11 @@ it('mirrors expand and collapse in RTL and supports type-ahead on visible headin
     host.remove();
   }
 });
+it('tracks chapters without page numbers', () => {
+  const panel = new OutlinePanel(createDiv(), vi.fn());
+  const target = { coordinateSpace: 'text', section: 3, address: 'next' } as const;
+  panel.render([{ id: 'night', label: 'Night', target, children: [] }]);
+  panel.setCurrentLocation(target);
+  expect(panel.root.querySelector('[aria-current=location]')?.textContent).toContain('Night');
+  panel.destroy();
+});

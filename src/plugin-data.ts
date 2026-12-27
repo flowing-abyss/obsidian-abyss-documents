@@ -138,6 +138,7 @@ function readData(value: unknown): PluginData {
   const data = record(value);
   if (data['schemaVersion'] !== DEFAULT_DATA.schemaVersion) return DEFAULT_DATA;
   const palette = data['palette'];
+
   const toolOrder = readTools(data['toolOrder']);
   const { enabled, targetLanguage } = record(data['translation']);
   const { background, foreground } = record(data['custom']);
@@ -159,6 +160,7 @@ function readData(value: unknown): PluginData {
       ? palette.map(({ name, color, meaning }) => ({ name, color, meaning }))
       : DEFAULT_PALETTE,
     ...readingPreferences(data),
+    ...readTextSettings(data['reflow']),
   };
 }
 
@@ -199,4 +201,13 @@ export class PluginDataStore {
     this.writeQueue = update.catch(() => undefined);
     return update;
   }
+}
+
+function readTextSettings(input: unknown): Pick<PluginData, 'reflow'> {
+  const { scale, layout } = record(input);
+  return {
+    ...(typeof scale === 'number' && scale >= 0.7 && scale <= 2 && isReaderLayout(layout)
+      ? { reflow: { scale, layout } }
+      : {}),
+  };
 }

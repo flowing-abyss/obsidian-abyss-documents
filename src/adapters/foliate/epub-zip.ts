@@ -230,6 +230,9 @@ const reserved = [
   'annotations.json',
 ].map((file) => `META-INF/${file}`);
 const encoder = new TextEncoder();
+function folded(path: string): string {
+  return path.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().replace(/ς/gu, 'σ');
+}
 function normalized(name: string): string {
   check(
     name.length <= 4096 &&
@@ -242,7 +245,7 @@ function normalized(name: string): string {
         (part) => part !== '' && !part.endsWith('.') && encoder.encode(part).length <= 255,
       ),
   );
-  const path = name.normalize('NFKC').toUpperCase().toLowerCase().replace(/\/$/u, '');
+  const path = folded(name).replace(/\/$/u, '');
   for (const file of reserved) {
     const lower = file.toLowerCase();
     check(!path.startsWith(`${lower}/`) && (path !== lower || name === file));
@@ -262,7 +265,7 @@ function checkPaths(entries: Map<string, Entry>): void {
     parts.pop();
     for (const part of parts) {
       parent += `${part}/`;
-      const key = parent.normalize('NFKC').toUpperCase().toLowerCase().slice(0, -1);
+      const key = folded(parent).slice(0, -1);
       check(!paths.has(key) || paths.get(key) === parent);
       paths.set(key, parent);
     }
@@ -381,6 +384,7 @@ export function rewriteZip(
       records.set(name, stored(name, bytes, index.entries.get(name)));
     }
   }
+  validateExpandedSize(index, changes, records);
   let size = index.trailer.length;
   let directoryOffset = 0;
   for (const { local, central } of records.values()) {
@@ -405,4 +409,15 @@ export function rewriteZip(
   h.view.setUint32(p + 12, p - directoryOffset, true);
   h.view.setUint32(p + 16, directoryOffset, true);
   return result;
+}
+
+function validateExpandedSize(
+  index: ReturnType<typeof indexZip>,
+  changes: ReadonlyMap<string, Uint8Array | null>,
+  records: ReadonlyMap<string, unknown>,
+): void {
+  let expanded = 0;
+  for (const name of records.keys())
+    expanded += changes.get(name)?.length ?? index.entries.get(name)?.size ?? 0;
+  check(expanded <= maxBytes);
 }

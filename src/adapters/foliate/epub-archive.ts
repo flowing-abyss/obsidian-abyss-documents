@@ -24,13 +24,24 @@ function control(archive: EpubArchive, name: string): Element {
   return root;
 }
 
+export function containerPath(uri: string): string {
+  const path = decodeURIComponent(uri);
+  check(!path.startsWith('/') && !path.includes('\\') && !path.includes(':'));
+  const parts: string[] = [];
+  for (const part of path.split('/')) {
+    if (part === '..') check(parts.pop() !== undefined);
+    else if (part !== '.') parts.push(part);
+  }
+  return parts.join('/');
+}
+
 function rootfiles(archive: EpubArchive): number {
   const root = control(archive, 'META-INF/container.xml');
   check(root.localName === 'container' && root.getAttribute('version') === '1.0');
   const roots = root.getElementsByTagNameNS(container, 'rootfile');
   check(roots.length > 0);
   for (const item of Array.from(roots)) {
-    const path = decodeURIComponent(item.getAttribute('full-path') ?? '');
+    const path = containerPath(item.getAttribute('full-path') ?? '');
     const parent: Element | null = item.parentElement;
     check(parent?.localName === 'rootfiles' && parent.parentNode === root);
     check(item.getAttribute('media-type') === 'application/oebps-package+xml');
@@ -58,7 +69,7 @@ function fontObfuscation(archive: EpubArchive): void {
     const refs = item.getElementsByTagNameNS(xmlEnc, 'CipherReference');
     check(methods.length === 1 && refs.length === 1);
     const method = methods[0]?.getAttribute('Algorithm');
-    const path = decodeURIComponent(refs[0]?.getAttribute('URI') ?? '');
+    const path = containerPath(refs[0]?.getAttribute('URI') ?? '');
     check(knownMethod(method));
     // Some converters package numbered fonts as .dat with unrelated MIME types.
     check(

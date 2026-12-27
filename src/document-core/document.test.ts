@@ -1,5 +1,5 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { DocumentLocation } from './document.js';
+import type { DocumentLocation, TextLocation } from './document.js';
 
 describe('DocumentLocation coordinate space', () => {
   it('discriminates page-only locations from positioned coordinate space locations', () => {
@@ -22,6 +22,7 @@ describe('DocumentLocation coordinate space', () => {
       { coordinateSpace: 'pdf-points-bottom-left', pageIndex: 1, x: 12 },
     ]);
     expectTypeOf<DocumentLocation>().toEqualTypeOf<
+      | TextLocation
       | {
           readonly coordinateSpace?: never;
           readonly pageIndex: number;

@@ -1,3 +1,12 @@
+export interface TextLocation {
+  readonly coordinateSpace: 'text';
+  readonly section: number;
+  readonly address: string;
+  readonly pageIndex?: never;
+  readonly x?: never;
+  readonly y?: never;
+}
+
 import { InvalidAnnotationMutationError } from './errors.js';
 
 declare const annotationIdBrand: unique symbol;
@@ -63,6 +72,7 @@ export type AnnotationAnchor =
     }
   | {
       readonly kind: 'reflowable-text';
+      readonly location?: TextLocation;
       readonly selector: {
         readonly exact: string;
         readonly prefix: string;
@@ -431,6 +441,7 @@ function validateReflowableAnchor(
   if (exact.trim().length === 0) {
     throw new TypeError('A reflowable text selector requires exact text.');
   }
+  if (anchor.location !== undefined) checkedLocation(anchor.location);
   const progression = anchor.progression;
   if (
     progression !== null &&
@@ -674,12 +685,30 @@ function cloneAnchor(value: unknown): AnnotationAnchor {
         prefix: selector.prefix as string,
         suffix: selector.suffix as string,
       },
+      ...(source['location'] === undefined
+        ? {}
+        : { location: checkedLocation(source['location']) }),
       progression: source.progression as number | null,
     };
   }
   throw new TypeError('An annotation anchor has an unsupported kind.');
 }
 
+function checkedLocation(value: unknown): TextLocation {
+  const loc = requireRecord(value, 'Text location');
+  const section = loc['section'],
+    address = loc['address'];
+  if (
+    loc.coordinateSpace !== 'text' ||
+    typeof section !== 'number' ||
+    !Number.isSafeInteger(section) ||
+    section < 0 ||
+    typeof address !== 'string' ||
+    address.length === 0
+  )
+    throw new TypeError('Invalid text location.');
+  return { coordinateSpace: 'text', section, address };
+}
 function cloneGeometry(value: unknown): AnnotationGeometry {
   const source = requireRecord(value, 'Annotation geometry');
   switch (source.kind) {
