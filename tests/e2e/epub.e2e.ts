@@ -150,6 +150,103 @@ describe('Reading an offline book', () => {
     await frame.waitForExist({ reverse: true });
   });
 
+  it('dismisses a selection in one click, turns from both margins and tracks fragments in the same chapter', async () => {
+    const paragraphs = Array.from(
+      { length: 120 },
+      () => 'Across the river the trail winds through reeds and pine trees.',
+    ).join('</p><p>');
+    const bytes = sampleBook(
+      `${paragraphs}</p><div id="next"><h2>Second trail</h2><p>${paragraphs}</p></div><p>`,
+      'reflowable',
+      undefined,
+      '<li><a href="a.xhtml#next">Second trail</a></li>',
+    );
+    await browser.executeObsidian(async ({ app }, data) => {
+      const file = await app.vault.createBinary(
+        'Documents/Trails.epub',
+        Uint8Array.from(data).buffer,
+      );
+      await app.workspace.getLeaf(false).openFile(file, { active: true });
+    }, Array.from(bytes));
+    const page = async () =>
+      browser.execute(() => {
+        const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+        const el = host?.contentDocument?.querySelector('foliate-paginator') as
+          (Element & { page: number }) | null;
+        return el?.page ?? 0;
+      });
+    await browser.waitUntil(async () => (await page()) === 1);
+    const points = await browser.execute(() => {
+      const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+      const el = host?.contentDocument?.querySelector('foliate-paginator') as
+        (Element & { getContents(): Array<{ doc: Document }> }) | null;
+      const doc = el?.getContents()[0]?.doc;
+      const p = doc?.querySelectorAll('p')[2];
+      const inner = doc?.defaultView?.frameElement?.getBoundingClientRect();
+      if (host == null || doc === undefined || p === undefined || inner === undefined)
+        throw new Error('Missing reading surface');
+      const outer = host.getBoundingClientRect();
+      const range = doc.createRange();
+      range.selectNodeContents(p);
+      const rect = range.getClientRects()[0];
+      if (rect === undefined) throw new Error('Empty paragraph');
+      const point = (x: number, y: number) => ({
+        x: Math.round(outer.x + x),
+        y: Math.round(outer.y + y),
+        duration: 65,
+      });
+      const line = (x: number) => point(inner.x + rect.x + x, inner.y + rect.y + rect.height / 2);
+      return {
+        begin: line(4),
+        end: line(Math.min(245, rect.width - 4)),
+        left: point(5, 160),
+        right: point(outer.width - 5, 160),
+        inside: point(outer.width - 65, 160),
+      };
+    });
+    const editor = browser.$('[data-annotation-editor-popover]:not([hidden])');
+    const tap = async (pos: typeof points.left) =>
+      browser.action('pointer').move(pos).down().up().perform();
+    for (const pos of [points.right, points.inside]) {
+      await browser
+        .action('pointer')
+        .move(points.begin)
+        .down()
+        .move({ ...points.end, duration: 320 })
+        .up()
+        .perform();
+      await editor.waitForDisplayed();
+      await tap(pos);
+      await editor.waitForDisplayed({ reverse: true });
+      expect(await page()).toBe(1);
+    }
+    await tap(points.right);
+    await tap(points.right);
+    await browser.waitUntil(async () => (await page()) === 3);
+    await tap(points.left);
+    await browser.waitUntil(async () => (await page()) === 2);
+    await browser.$('[data-control=sidebar]').click();
+    await browser.$('[data-tab=outline]').click();
+    const heading = browser.$('[data-outline-id="toc-1"]');
+    await heading.$('[data-outline-label]').click();
+    const arrival = async () =>
+      browser.execute(() => {
+        const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+        const el = host?.contentDocument?.querySelector('foliate-paginator') as
+          (Element & { getContents(): Array<{ doc: Document }> }) | null;
+        const marker = el?.getContents()[0]?.doc.defaultView?.CSS.highlights.get('book-arrival');
+        return marker === undefined
+          ? ''
+          : Array.from(marker, (range) => (range as Range).toString()).join('');
+      });
+    await browser.waitUntil(async () => (await arrival()) === 'Second trail');
+    await expect(heading).toHaveAttribute('aria-current', 'location');
+    await browser.waitUntil(async () => (await arrival()) === '');
+    await browser.executeObsidian(async ({ app }) => {
+      await app.workspace.getMostRecentLeaf()?.setViewState({ type: 'empty' });
+    });
+  });
+
   it('resumes the visible passage after immediate close, reflow and a copy under another name', async () => {
     const original = 'Documents/Motion.epub';
     const copy = 'Documents/Renamed.epub';

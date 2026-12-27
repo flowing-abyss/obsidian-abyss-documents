@@ -9,6 +9,7 @@ import type {
 } from '../../document-core/document.js';
 import {
   DEFAULT_TEXT_PREFERENCES,
+  pageSide,
   type ReaderLayout,
   type ReaderScale,
   type ReadingAppearance,
@@ -19,6 +20,7 @@ import { Illustrations, illustrationStyles } from './illustration.js';
 import { type Navigation, typography } from './navigation.js';
 import { point } from './publication.js';
 import type { EpubSave } from './save.js';
+import { BookTap, viewportX } from './tap.js';
 
 type NavigationMode = 'passive' | 'mark' | 'jump';
 
@@ -60,6 +62,9 @@ export class FoliateViewport implements DocumentViewport {
   resumeLocation: TextLocation | null = null;
   private anchor: TextLocation | null = null;
   private sampledScroll = false;
+  // The fixed-layout renderer only supplies the section index at load time.
+  private readonly sections = new WeakMap<Document, number>();
+  private clearArrival: (() => void) | undefined;
   get readingAnchor(): TextLocation | null {
     this.captureScroll();
     return this.anchor;
@@ -70,7 +75,7 @@ export class FoliateViewport implements DocumentViewport {
     if (pending != null) {
       const address = point(this.book, pending.index, pending.range);
       if (this.anchor?.address !== address)
-        this.anchor = { coordinateSpace: 'text', section: pending.index, address };
+        this.anchor = this.location(pending.index, pending.range, address);
       this.resumeLocation = this.anchor;
       this.sampledScroll = true;
     }
@@ -105,7 +110,10 @@ export class FoliateViewport implements DocumentViewport {
   onEvent(listener: (event: ViewportEvent) => void) {
     this.listeners.add(listener);
     queueMicrotask(() => {
-      if (this.listeners.has(listener)) this.publishProgress();
+      if (!this.listeners.has(listener)) return;
+      this.publishProgress();
+      if (this.resumeLocation !== null)
+        listener({ type: 'reading-position', location: this.resumeLocation });
     });
     return () => this.listeners.delete(listener);
   }
@@ -132,6 +140,9 @@ export class FoliateViewport implements DocumentViewport {
     const renderer = module.createRenderer(win);
     this.renderer = renderer;
     doc.body.append(renderer);
+    // The paginator margins are outside the chapter iframe. Route both surfaces
+    // through the same gesture policy, measured against the complete viewport.
+    this.bindTaps(doc, frame);
     renderer.addEventListener('load', (event) => {
       this.chapter((event as CustomEvent<Chapter>).detail, frame);
     });
@@ -167,14 +178,23 @@ export class FoliateViewport implements DocumentViewport {
     };
     await this.goTo(initial, { passive: true });
   }
+  private location(
+    section: number,
+    range?: Range,
+    address = point(this.book, section, range),
+  ): TextLocation {
+    const heading = this.nav.bookOutline.current(section, range);
+    return {
+      coordinateSpace: 'text',
+      section,
+      address,
+      ...(heading === undefined ? {} : { outlineId: heading.id }),
+    };
+  }
   private relocate({ index, range, fraction, reason }: Relocation): void {
     if (this.stopped || this.book.sections[index] === undefined) return;
-    const location: TextLocation = {
-      coordinateSpace: 'text',
-      section: index,
-      address: point(this.book, index, this.fixed ? undefined : range),
-    };
-    const progress = this.nav.progress(index, this.endVisible() ? 1 : fraction);
+    const location = this.location(index, this.fixed ? undefined : range);
+    const progress = this.nav.progress(index, this.endVisible() ? 1 : fraction, location.outlineId);
     const moved = this.moved(reason, index);
     if (moved) this.recordMotion(reason, location);
     if (moved && this.navigation !== 'mark' && progress.fraction !== this.progress.fraction)
@@ -189,6 +209,7 @@ export class FoliateViewport implements DocumentViewport {
     // A trailing relocation refines the visible range, but isn't another user
     // motion. Keep identity so a newer scroll in a second tab stays the owner.
     if (reason === 'scroll' && this.sampledScroll) return;
+    this.clearArrival?.();
     if (reason !== 'scroll') this.illustrations.close();
     this.anchor = location;
   }
@@ -273,14 +294,16 @@ export class FoliateViewport implements DocumentViewport {
     return target;
   }
   private chapter({ doc, index }: Chapter, frame: HTMLIFrameElement): void {
+    this.sections.set(doc, index);
+    const style = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style');
+    style.textContent = '::highlight(book-arrival){text-decoration:underline solid #9071e6 0.13em}';
+    doc.head.append(style);
     if (!this.fixed) {
       scalePublicationText(doc);
       this.marks.attach(doc, index, frame);
     }
     this.illustrations.attach(doc);
-    doc.addEventListener('click', (event) => {
-      this.click(event, doc, index, frame);
-    });
+    this.bindTaps(doc, frame, index);
     this.bindKeys(doc);
     this.paintSearch(doc, index);
   }
@@ -356,8 +379,28 @@ export class FoliateViewport implements DocumentViewport {
     });
     if (!frame.dispatchEvent(shortcut)) event.preventDefault();
   }
-  private click(event: MouseEvent, doc: Document, index: number, frame: HTMLIFrameElement): void {
-    if (event.defaultPrevented || doc.getSelection()?.isCollapsed !== true) return;
+  private bindTaps(doc: Document, frame: HTMLIFrameElement, index?: number): void {
+    const tap = new BookTap(doc);
+    doc.addEventListener('click', (event) => {
+      if (event.defaultPrevented) return;
+      const target = event.target as Element | null;
+      if (index === undefined) {
+        if (target !== this.renderer) return;
+        if (this.marks.interacting) {
+          this.marks.dismissEditor();
+          return;
+        }
+      } else if (this.activateContent(event, doc, index, frame)) return;
+      if (tap.accept(event)) this.pageTap(event, doc, frame);
+    });
+  }
+  private activateContent(
+    event: MouseEvent,
+    doc: Document,
+    index: number,
+    frame: HTMLIFrameElement,
+  ): boolean {
+    if (doc.getSelection()?.isCollapsed !== true) return true;
     const target = event.target as Element | null;
     const link = target?.closest('[data-book-href]');
     const href = link?.getAttribute('data-book-href');
@@ -373,39 +416,20 @@ export class FoliateViewport implements DocumentViewport {
           return renderer.goTo(target);
         }),
       );
-      return;
+      return true;
     }
     if (frame.contentDocument !== null && this.illustrations.open(target, frame.contentDocument)) {
       event.preventDefault();
-      return;
+      return true;
     }
-    this.edgeTap(event, doc, frame, target);
+    return target?.closest('a,button,input,textarea,select,[data-abyss-label]') != null;
   }
-  private edgeTap(
-    event: MouseEvent,
-    doc: Document,
-    frame: HTMLIFrameElement,
-    target: Element | null,
-  ): void {
-    if (target?.closest('a,button,input,textarea,select') != null || event.detail === 0) return;
-    if (event.detail === 2) {
-      this.emit({ type: 'reading-tap', count: 2 });
-      return;
-    }
-    if (event.detail !== 1) return;
-    if (!this.fixed && this.layout.scrolling === 'continuous')
-      this.emit({ type: 'reading-tap', count: 1 });
-    else this.turnAtEdge(event, doc, frame);
-  }
-  private turnAtEdge(event: MouseEvent, doc: Document, frame: HTMLIFrameElement): void {
-    const chapter = doc.defaultView?.frameElement;
-    if (chapter == null) return;
-    const rect = chapter.getBoundingClientRect();
-    const scale = chapter.clientWidth > 0 ? rect.width / chapter.clientWidth : 1;
-    const x = (event.clientX * scale + rect.left) / frame.clientWidth;
-    if (x < 0.18 || x > 0.82)
-      this.perform(this.turn(x > 0.82 !== (this.book.dir === 'rtl') ? 1 : -1));
-    else this.emit({ type: 'reading-tap', count: 1 });
+  private pageTap(event: MouseEvent, doc: Document, frame: HTMLIFrameElement): void {
+    const x = viewportX(event.clientX, doc, frame);
+    const side =
+      this.fixed || this.layout.scrolling !== 'continuous' ? pageSide(x, frame.clientWidth) : 0;
+    if (side === 0) this.emit({ type: 'reading-tap', count: event.detail === 2 ? 2 : 1 });
+    else this.perform(this.turn(this.book.dir === 'rtl' ? (-side as -1 | 1) : side));
   }
   private perform(task: Promise<void>): void {
     void task.catch((cause: unknown) => {
@@ -470,8 +494,10 @@ export class FoliateViewport implements DocumentViewport {
     void this.nav
       .search(query, (results) => {
         this.emit({ type: 'search-results', results });
-        for (const { doc, index } of this.renderer?.getContents() ?? [])
-          this.paintSearch(doc, index);
+        for (const { doc } of this.renderer?.getContents() ?? []) {
+          const index = this.sections.get(doc);
+          if (index !== undefined) this.paintSearch(doc, index);
+        }
       })
       .catch((cause: unknown) => {
         this.emit({
@@ -480,6 +506,32 @@ export class FoliateViewport implements DocumentViewport {
         });
         this.emit({ type: 'reader-error', message: 'Could not search this book.', cause });
       });
+  }
+  indicateLocation(location: DocumentLocation): void {
+    this.clearArrival?.();
+    if (location.coordinateSpace !== 'text') return;
+    const doc = this.renderer
+      ?.getContents()
+      .find((entry) => this.sections.get(entry.doc) === location.section)?.doc;
+    if (doc !== undefined) this.underlineHeading(location, doc);
+  }
+  private underlineHeading(location: TextLocation, doc: Document): void {
+    const win = doc.defaultView;
+    if (win === null || typeof win.Highlight !== 'function') return;
+    const range = this.nav.bookOutline.arrival(location, doc);
+    if (range === null) return;
+    // Timers are disabled in sandboxed publication frames.
+    const host = this.frame?.ownerDocument.defaultView;
+    if (host == null) return;
+    const registry = win.CSS.highlights;
+    registry.set('book-arrival', new win.Highlight(range));
+    const clear = (): void => {
+      host.clearTimeout(timer);
+      registry.delete('book-arrival');
+      this.clearArrival = undefined;
+    };
+    const timer = host.setTimeout(clear, 2000);
+    this.clearArrival = clear;
   }
   private paintSearch(doc: Document, index: number): void {
     const win = doc.defaultView;
@@ -496,6 +548,7 @@ export class FoliateViewport implements DocumentViewport {
     this.stopped = true;
     this.listeners.clear();
     this.nav.cancel();
+    this.clearArrival?.();
     this.observer?.disconnect();
     this.illustrations.close();
     this.marks.destroy();

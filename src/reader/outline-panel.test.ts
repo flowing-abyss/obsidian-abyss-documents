@@ -708,3 +708,62 @@ it('tracks chapters without page numbers', () => {
   expect(panel.root.querySelector('[aria-current=location]')?.textContent).toContain('Night');
   panel.destroy();
 });
+
+it('reveals the exact text heading within its tree without moving keyboard focus', () => {
+  const panel = new OutlinePanel(createDiv(), vi.fn());
+  const target = { coordinateSpace: 'text', section: 3, address: 'epubcfi(...)' } as const;
+  panel.render(
+    ['a', 'b', 'c'].map((id) => ({
+      id,
+      label: id,
+      children: [],
+      target: { ...target, outlineId: id },
+    })),
+  );
+  const tree = panel.root.querySelector<HTMLElement>('[role=tree]'),
+    row = panel.root.querySelector('[data-outline-id=b] [data-outline-row]');
+  if (tree === null || row === null) throw new Error('No tree');
+  vi.spyOn(tree, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 180, 180));
+  vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 540, 170, 28));
+  panel.setCurrentLocation({ ...target, outlineId: 'b' });
+  expect(panel.root.querySelector('[aria-current=location]')?.getAttribute('data-outline-id')).toBe(
+    'b',
+  );
+  expect(tree.scrollTop).toBeGreaterThan(380);
+  panel.destroy();
+});
+
+it('reveals a hidden current section when returning to the outline or clearing a failed search', () => {
+  const panel = new OutlinePanel(createDiv(), vi.fn());
+  const target = {
+    coordinateSpace: 'text',
+    section: 0,
+    address: 'part',
+    outlineId: 'part',
+  } as const;
+  panel.render([
+    {
+      id: 'book',
+      label: 'Book',
+      target: null,
+      children: [{ id: 'part', label: 'Part', target, children: [] }],
+    },
+  ]);
+  panel.setCurrentLocation(target);
+  const parent = panel.root.querySelector<HTMLElement>('[data-outline-id=book]');
+  if (parent === null) throw new Error('Missing heading');
+  press(panel, parent, 'ArrowLeft');
+  expect(parent.getAttribute('aria-expanded')).toBe('false');
+  panel.revealCurrent();
+  expect(parent.getAttribute('aria-expanded')).toBe('true');
+  const tree = panel.root.querySelector<HTMLElement>('[role=tree]');
+  if (tree === null) throw new Error('Missing outline');
+  search(panel, 'missing');
+  const measure = vi.spyOn(tree, 'getBoundingClientRect').mockImplementation(() => {
+    expect(tree.hidden).toBe(false);
+    return new DOMRect();
+  });
+  search(panel, '');
+  expect(measure).toHaveBeenCalled();
+  panel.destroy();
+});

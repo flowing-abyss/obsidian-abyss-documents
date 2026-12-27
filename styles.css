@@ -6612,6 +6612,11 @@
   gap: 0;
 }
 
+/* The A-arrow glyphs are centred at y=11 in a 24-unit viewBox. */
+.abyss-documents :where(.abyss-reader-toolbar[data-reflow]) .abyss-reader-toolbar-zoom .svg-icon {
+  translate: 0 calc(100% / 24);
+}
+
 .abyss-documents .abyss-reader-toolbar-annotations {
   display: flex;
   min-width: 0;

@@ -54,7 +54,7 @@ declare module 'foliate-js/paginator.js' {
     next(): Promise<void>;
     setStyles?(css: string): void;
     render?(): void;
-    getContents(): Array<{ index: number; doc: Document }>;
+    getContents(): Array<{ doc: Document }>;
     destroy(): void;
   }
   export function createRenderer(win: Window): BookRenderer;

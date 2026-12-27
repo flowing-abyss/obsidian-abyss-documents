@@ -9,6 +9,13 @@ export interface ReaderLayout {
   readonly scrolling: ReaderScrolling;
 }
 
+// Coordinates are in CSS pixels relative to the complete reading surface.
+export function pageSide(x: number, width: number): -1 | 0 | 1 {
+  const edge = Math.min(88, Math.max(44, width * 0.14), width / 4);
+  if (x <= edge) return -1;
+  return x >= width - edge ? 1 : 0;
+}
+
 export function adjacentPage(
   layout: ReaderLayout,
   current: number,

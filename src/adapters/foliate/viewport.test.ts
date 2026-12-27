@@ -195,6 +195,7 @@ it('leaves shortcuts alone and reverses only horizontal arrows for right-to-left
 it('turns only on single edge taps outside controls in paginated mode', async () => {
   const { view, chapter, frame, events } = await setup('reflowable', '<button>Control</button>');
   Object.defineProperty(frame, 'clientWidth', { value: 500 });
+  events.mockClear();
   function tap(x: number, target: Element = chapter().body, detail = 1) {
     target.dispatchEvent(
       new MouseEvent('click', { clientX: x, bubbles: true, cancelable: true, detail }),
@@ -202,7 +203,7 @@ it('turns only on single edge taps outside controls in paginated mode', async ()
   }
   tap(250);
   expect(events).toHaveBeenCalledWith({ type: 'reading-tap', count: 1 });
-  tap(480, chapter().body, 2);
+  tap(250, chapter().body, 2);
   tap(480, chapter().querySelector('button') ?? chapter().body);
   view.setLayout({ pages: 'single', scrolling: 'continuous' });
   tap(480);
@@ -665,4 +666,99 @@ it('does not present a broken or partial SVG as an enlargeable illustration', as
     '<svg xmlns="http://www.w3.org/2000/svg"><image href="map.png"/><image href="map.png"/></svg><svg xmlns="http://www.w3.org/2000/svg"><image href="https://invalid.example/hidden"/></svg>',
   );
   expect(chapter().querySelector('[aria-haspopup="dialog"]')).toBeNull();
+});
+
+it('announces the initial outline item and briefly underlines only the arrival heading', async () => {
+  const { view, chapter, events } = await setup(
+    'reflowable',
+    'hello',
+    '<div id="night"><h2>Night</h2><p>The moon rose.</p></div>',
+  );
+  expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'reading-position' }));
+  expect(view.resumeLocation?.outlineId).toBe('toc-0');
+  const target = {
+    coordinateSpace: 'text',
+    section: 1,
+    address: 'b.xhtml#night',
+    outlineId: 'toc-1',
+  } as const;
+  await view.goTo(target);
+  const doc = chapter();
+  vi.useFakeTimers();
+  try {
+    view.indicateLocation(target);
+    const registry = doc.defaultView?.CSS.highlights;
+    expect(Array.from(registry?.get('book-arrival') ?? [], (r) => (r as Range).toString())).toEqual(
+      ['Night'],
+    );
+    expect(doc.body.textContent).toBe('NightThe moon rose.');
+    await vi.advanceTimersByTimeAsync(2300);
+    expect(registry?.has('book-arrival')).toBe(false);
+    view.indicateLocation(target);
+    await view.turn(-1);
+    expect(registry?.has('book-arrival')).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('treats the outer margins as part of the same page and repeated edge clicks as turns', async () => {
+  const { frame, pane, view, events } = await setup();
+  Object.defineProperty(frame, 'clientWidth', { value: 800 });
+  const next = vi.spyOn(pane, 'next');
+  const tap = (x: number, detail: number) =>
+    pane.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, detail }),
+    );
+  tap(799, 1);
+  tap(799, 2);
+  await expect.poll(() => next.mock.calls.length).toBe(2);
+  expect(events).not.toHaveBeenCalledWith({ type: 'reading-tap', count: 2 });
+  tap(1, 1);
+  await expect.poll(() => view.readingAnchor?.section).toBe(0);
+});
+
+it('consumes an annotation tap and the next dismissal even on an edge, including noncancelable clicks', async () => {
+  const { view, chapter, frame, pane } = await setup();
+  Object.defineProperty(frame, 'clientWidth', { value: 500 });
+  const doc = chapter(),
+    text = doc.querySelector('p')?.firstChild;
+  if (text == null) throw new Error('Missing text');
+  const range = doc.createRange();
+  range.setStart(text, 0);
+  range.setEnd(text, 4);
+  const select = vi.fn<(v: TextSelection | null) => void>();
+  view.selectionObserver.onSelection(select);
+  doc.getSelection()?.addRange(range);
+  doc.dispatchEvent(new Event('selectionchange'));
+  const token = select.mock.lastCall?.[0]?.token;
+  if (token == null) throw new Error('Missing selection');
+  const focus = vi.fn();
+  view.annotationInteraction?.onAnnotationFocus(focus);
+  await view.annotationInteraction?.commitSelection(token, { kind: 'highlight', color: '#abcdef' });
+  const prev = vi.spyOn(pane, 'prev');
+  const hit = () =>
+    doc.body.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, clientX: 12, clientY: 10, detail: 1 }),
+    );
+  hit();
+  expect(focus).toHaveBeenCalledWith(expect.objectContaining({ editable: true }));
+  pane.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 3, detail: 1 }));
+  expect(focus).toHaveBeenLastCalledWith(null);
+  await Promise.resolve();
+  expect(prev).not.toHaveBeenCalled();
+});
+
+it('matches a fixed-layout sheet by its load event when getContents omits the index', async () => {
+  const { view, pane, chapter } = await setup('pre-paginated', 'First title');
+  const doc = chapter();
+  Object.assign(pane, { getContents: () => [{ doc }] });
+  view.indicateLocation({
+    coordinateSpace: 'text',
+    section: 0,
+    address: 'a.xhtml',
+    outlineId: 'toc-0',
+  });
+  expect(doc.defaultView?.CSS.highlights.has('book-arrival')).toBe(true);
+  expect(doc.head.textContent).toContain('::highlight(book-arrival)');
 });

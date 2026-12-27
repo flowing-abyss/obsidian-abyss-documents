@@ -569,3 +569,25 @@ it('releases pending search input when a sidebar is destroyed', () => {
   input.dispatchEvent(new Event('input'));
   expect(handlers.onSearchQuery).not.toHaveBeenCalled();
 });
+
+it('uncovers a selected text heading on mobile and reveals the current row on reopen', () => {
+  const handlers = callbacks();
+  const sidebar = new ReaderSidebar(createDiv(), handlers, { mobile: true });
+  const panel = sidebar.outlinePanel;
+  if (panel === undefined) throw new Error('Missing outline');
+  const target = {
+    coordinateSpace: 'text',
+    section: 0,
+    address: 'a.xhtml#chapter',
+    outlineId: 'chapter',
+  } as const;
+  panel.render([{ id: 'chapter', label: 'Chapter', target, children: [] }]);
+  sidebar.open('outline');
+  panel.root.querySelector<HTMLElement>('[data-outline-label]')?.click();
+  expect(handlers.onOutlineNavigate).toHaveBeenCalledWith(target, 'Chapter');
+  expect(sidebar.isOpen).toBe(false);
+  const reveal = vi.spyOn(panel, 'revealCurrent');
+  sidebar.open('outline');
+  expect(reveal).toHaveBeenCalled();
+  sidebar.destroy();
+});

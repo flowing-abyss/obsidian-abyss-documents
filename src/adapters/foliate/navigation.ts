@@ -6,6 +6,7 @@ import type {
   TextLocation,
 } from '../../document-core/document.js';
 import { createSearchPreview } from '../../document-core/search-preview.js';
+import { BookOutline } from './outline.js';
 
 export function typography(
   width: number,
@@ -26,7 +27,8 @@ interface Match {
 }
 export class Navigation {
   readonly outline: readonly OutlineItem[];
-  private readonly labels = new Map<number, string>();
+  readonly bookOutline: BookOutline;
+  private readonly labels = new Map<number | string, string>();
   private readonly starts: number[] = [0];
   private readonly matches = new Map<string, Match>();
   private query = '';
@@ -40,6 +42,7 @@ export class Navigation {
       this.starts.push(count / total);
     }
     this.outline = this.headings(book.toc ?? [], 'toc');
+    this.bookOutline = new BookOutline(book, this.outline);
   }
   private headings(items: readonly BookHeading[], prefix: string): OutlineItem[] {
     return items.map(({ label, href, subitems }, i) => {
@@ -47,19 +50,27 @@ export class Navigation {
       const index = href != null ? this.book.resolveHref(href)?.index : undefined;
       let target: TextLocation | null = null;
       if (index !== undefined && index >= 0 && href != null) {
-        target = { coordinateSpace: 'text', section: index, address: href };
+        target = { coordinateSpace: 'text', section: index, address: href, outlineId: id };
+        this.labels.set(id, label);
         if (!this.labels.has(index)) this.labels.set(index, label);
       }
       return { id, label, target, children: this.headings(subitems ?? [], id) };
     });
   }
-  progress(section: number, within: number): { fraction: number; chapter: string } {
+  progress(
+    section: number,
+    within: number,
+    outlineId?: string,
+  ): { fraction: number; chapter: string } {
     const start = this.starts[section] ?? 0;
     const fraction =
       start +
       ((this.starts[section + 1] ?? 1) - start) *
         Math.max(0, Math.min(1, Number.isFinite(within) ? within : 0));
-    return { fraction, chapter: this.labels.get(section) ?? `Section ${String(section + 1)}` };
+    return {
+      fraction,
+      chapter: this.labels.get(outlineId ?? section) ?? `Section ${String(section + 1)}`,
+    };
   }
   target(fraction: number): BookTarget {
     const index = Math.min(

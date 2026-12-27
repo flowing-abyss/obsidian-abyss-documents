@@ -174,8 +174,8 @@ export class OutlinePanel {
     const visibleItems = this.filteredItems(this.items);
     for (const item of visibleItems) this.appendItem(this.tree, item, 1, null);
     this.restoreRovingRow(focusedId);
-    this.updateCurrentPage();
     this.updateStatus(visibleItems.length > 0);
+    this.updateCurrentPage();
   }
 
   private updateStatus(hasItems: boolean): void {
@@ -511,9 +511,39 @@ export class OutlinePanel {
     this.currentRow?.removeAttribute('aria-current');
     row?.setAttribute('aria-current', 'location');
     this.currentRow = row;
+    this.revealCurrent();
+  }
+
+  revealCurrent(): void {
+    if (
+      this.currentLocation.coordinateSpace !== 'text' ||
+      this.query !== '' ||
+      this.currentRow === null
+    )
+      return;
+    this.expandPath(this.currentRow);
+    const row = this.currentRow.firstElementChild?.getBoundingClientRect();
+    const box = this.tree.getBoundingClientRect();
+    if (row === undefined || row.height === 0 || box.height === 0) return;
+    if (row.top < box.top || row.bottom > box.bottom)
+      this.tree.scrollTop += row.top - box.top - (box.height - row.height) / 2;
+  }
+
+  private expandPath(row: HTMLLIElement): void {
+    let parent = this.rows[this.rowIndex(row)]?.parentIndex;
+    while (parent != null) {
+      const ancestor = this.rows[parent];
+      if (ancestor?.group?.hidden === true) this.setExpanded(parent, true);
+      parent = ancestor?.parentIndex;
+    }
   }
 
   private currentHeadingId(): string | null {
+    if (this.currentLocation.coordinateSpace === 'text')
+      return this.currentLocation.outlineId ?? this.nearestHeadingId();
+    return this.nearestHeadingId();
+  }
+  private nearestHeadingId(): string | null {
     const page = this.currentLocation.pageIndex ?? this.currentLocation.section;
     const offset = readingOffset(this.currentLocation);
     const index = firstHeadingAfter(this.headings, page, offset);

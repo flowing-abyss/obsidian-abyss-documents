@@ -120,3 +120,72 @@ it('ignores hidden chapter content and highlights visible matches across inline 
   expect(nav.ranges(doc, 0).map((range) => range.toString())).toEqual(['sky', 'sky']);
   book.destroy();
 });
+
+it('locates nested headings in one spine resource, including an empty fragment before a title', async () => {
+  const book = await openPublication(
+    new EpubArchive(
+      sampleBook(
+        'intro</p><span id="one"><div><p>First</p></div><p>mid</p></span><a id="two"></a><h2>Second</h2><p>end',
+      ),
+    ),
+  );
+  book.toc = [
+    {
+      label: 'Parent',
+      href: 'a.xhtml',
+      subitems: [
+        { label: 'First', href: 'a.xhtml#one' },
+        { label: 'Second', href: 'a.xhtml#two' },
+        { label: 'Missing', href: 'a.xhtml#no' },
+      ],
+    },
+  ];
+  const nav = new Navigation(book);
+  const doc = await book.sections[0]?.createDocument();
+  if (doc === undefined) throw new Error('Empty test chapter');
+  const range = doc.createRange();
+  const paragraphs = doc.querySelectorAll('p,h2');
+  function visible(first: number, last: number) {
+    const start = paragraphs[first],
+      end = paragraphs[last];
+    if (start == null || end == null) throw new Error('Missing paragraph');
+    range.setStartBefore(start);
+    range.setEndAfter(end);
+    return nav.bookOutline.current(0, range);
+  }
+  expect(visible(0, 0)?.label).toBe('Parent');
+  expect(visible(1, 2)?.label).toBe('First');
+  expect(visible(1, 4)?.label).toBe('First');
+  expect(nav.progress(0, 0.5, visible(3, 4)?.id).chapter).toBe('Second');
+  expect(visible(2, 2)?.id).toBe('toc-0-0');
+  expect(visible(2, 4)?.label).toBe('Second');
+  expect(visible(4, 4)?.label).toBe('Second');
+  expect(nav.outline[0]?.children[1]?.target).toMatchObject({ outlineId: 'toc-0-1' });
+  book.destroy();
+});
+
+it('resolves coincident and unsorted anchors and ignores trailing empty targets', async () => {
+  const book = await openPublication(
+    new EpubArchive(
+      sampleBook(
+        'intro</p><div id="one">  <span hidden="">hidden</span>First</div><p id="two">Last</p><p id="empty">',
+      ),
+    ),
+  );
+  book.toc = [
+    { label: 'Last', href: 'a.xhtml#two' },
+    { label: 'Group', href: 'a.xhtml#one', subitems: [{ label: 'First', href: 'a.xhtml#one' }] },
+    { label: 'Empty', href: 'a.xhtml#empty' },
+  ];
+  const nav = new Navigation(book);
+  const doc = await book.sections[0]?.createDocument();
+  if (doc === undefined) throw new Error('Empty test chapter');
+  const range = doc.createRange();
+  range.selectNodeContents(doc.body);
+  const current = nav.bookOutline.current(0, range);
+  expect(current?.label).toBe('First');
+  if (current === undefined) throw new Error('Missing target');
+  expect(nav.bookOutline.arrival(current.target, doc)?.toString()).toBe('First');
+  expect(nav.bookOutline.arrival({ ...current.target, outlineId: 'toc-2' }, doc)).toBeNull();
+  book.destroy();
+});

@@ -100,7 +100,8 @@ export class ReaderSidebar {
     if (this.tabButtons.has('outline'))
       this.outlinePanel = new OutlinePanel(this.panelHost, (location, label) => {
         callbacks.onOutlineNavigate(location, label);
-        this.dismissOverlay();
+        if (location.coordinateSpace === 'text' && this.root.hasClass('is-mobile')) this.close();
+        else this.dismissOverlay();
       });
     if (this.tabButtons.has('annotations'))
       this.annotationsPanel = new AnnotationsPanel(this.panelHost, {
@@ -275,8 +276,11 @@ export class ReaderSidebar {
       const panel = this.panel(id);
       if (panel !== undefined) panel.hidden = !active;
     }
-    if (!this.isOpen) return;
+    if (this.isOpen) this.refreshTab(tab);
+  }
+  private refreshTab(tab: ReaderSidebarTab): void {
     this.previews?.setVisible(tab === 'previews');
+    if (tab === 'outline') this.outlinePanel?.revealCurrent();
     if (tab === 'annotations') this.annotationsPanel?.refreshViewport();
     if (tab === 'search') this.searchPanel?.refreshViewport();
   }

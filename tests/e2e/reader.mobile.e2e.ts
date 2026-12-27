@@ -1,6 +1,7 @@
 import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
+import { sampleBook } from '../../src/adapters/foliate/fixture.test-support.js';
 import { chooseCardAction } from './annotation-menu.js';
 import {
   captureAnnotationSaveBaseline,
@@ -163,6 +164,71 @@ async function dismissSidebarFromDocument(): Promise<void> {
   await browser.execute('mobile: clickGesture', { x, y });
   await expect($('[data-region="sidebar"]')).not.toBeDisplayed();
 }
+
+describe('EPUB gestures on Android', () => {
+  afterEach(closeReaderLeaves);
+  it('lets a long press select text and the first edge tap dismiss it without turning', async () => {
+    const bytes = sampleBook(
+      Array.from(
+        { length: 140 },
+        () => 'Morning sunlight reached the other side of the river.',
+      ).join('</p><p>'),
+    );
+    await browser.executeObsidian(async ({ app }, data) => {
+      const file = await app.vault.createBinary(
+        `Documents/Touch-${String(Date.now())}.epub`,
+        Uint8Array.from(data).buffer,
+      );
+      await app.workspace.getLeaf(false).openFile(file, { active: true });
+    }, Array.from(bytes));
+    const page = async () =>
+      browser.execute(() => {
+        const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+        const el = host?.contentDocument?.querySelector('foliate-paginator') as
+          (Element & { page: number }) | null;
+        return el?.page ?? 0;
+      });
+    await browser.waitUntil(async () => (await page()) === 1);
+    const center = await nativeCenter('.abyss-book-frame');
+    const { x, y, right, left } = await browser.execute((origin) => {
+      const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+      const renderer = host?.contentDocument?.querySelector('foliate-paginator') as
+        (Element & { getContents(): Array<{ doc: Document }> }) | null;
+      const doc = renderer?.getContents()[0]?.doc;
+      const paragraph = doc?.querySelectorAll('p')[1];
+      const inner = doc?.defaultView?.frameElement?.getBoundingClientRect();
+      if (host == null || doc === undefined || paragraph === undefined || inner === undefined)
+        throw new Error('Missing reading surface');
+      const range = doc.createRange();
+      range.selectNodeContents(paragraph);
+      const rect = range.getClientRects()[0];
+      if (rect === undefined) throw new Error('Empty paragraph');
+      const offset = (css: number) => Math.round(css * devicePixelRatio);
+      const edge = offset(host.clientWidth / 2 - 24);
+      return {
+        x: origin.x + offset(inner.x + rect.x + 20 - host.clientWidth / 2),
+        y: origin.y + offset(inner.y + rect.y + rect.height / 2 - host.clientHeight / 2),
+        left: origin.x - edge,
+        right: origin.x + edge,
+      };
+    }, center);
+    const input = async (...args: Array<string | number>) =>
+      browser.execute('mobile: shell', {
+        command: 'input',
+        args: ['touchscreen', ...args].map(String),
+      });
+    const editor = $('[data-annotation-editor-popover]:not([hidden])');
+    await input('swipe', x, y, x, y, 780);
+    await editor.waitForDisplayed();
+    await input('tap', right, y);
+    await editor.waitForDisplayed({ reverse: true });
+    expect(await page()).toBe(1);
+    await input('tap', right, y);
+    await browser.waitUntil(async () => (await page()) === 2);
+    await input('tap', left, y);
+    await browser.waitUntil(async () => (await page()) === 1);
+  });
+});
 
 describe('PDF reader foundation on Android', () => {
   afterEach(async () => {

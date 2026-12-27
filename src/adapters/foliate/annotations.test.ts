@@ -223,7 +223,7 @@ it('paints and repositions existing marks, focusing only clicks on text, and det
   expect(focuses).toMatchObject([
     { editable: true, annotations: [{ selectedText: '🌙' }], position: { x: 125, y: 245 } },
   ]);
-  expect(click(95, 130)).toBe(true);
+  expect(click(95, 130)).toBe(false);
   expect(focuses[focuses.length - 1]).toBeNull();
   const other = chapter();
   annotations.attach(other.doc, 1, other.outer);
@@ -700,4 +700,77 @@ it('keeps the native copy menu available when the chapter cannot be annotated', 
   pointer('pointerdown', 'touch');
   select();
   expect(doc.dispatchEvent(new win.MouseEvent('contextmenu', { cancelable: true }))).toBe(true);
+});
+
+it('dismisses the unchanged Android selection even when the native range outlives pointerup', async () => {
+  const { annotations } = await setup([mark]);
+  const { doc, outer, pointer, select, click, highlights, change } = chapter();
+  annotations.attach(doc, 0, outer);
+  const { latest, focuses } = observe(annotations);
+  let token = '';
+  annotations.onAnnotationFocus((focus) => {
+    if (focus === null) annotations.releaseSelection(token);
+  });
+  for (const x of [180, 15]) {
+    pointer('pointerdown', 'touch');
+    select();
+    pointer('pointercancel', 'touch');
+    token = latest().token;
+    annotations.retainSelection(token);
+    pointer('pointerdown', 'touch');
+    pointer('pointerup', 'touch');
+    expect(click(x, 25)).toBe(false);
+    doc.getSelection()?.removeAllRanges();
+    change();
+    expect(highlights.has('abyss-selection')).toBe(false);
+  }
+  expect(focuses).toMatchObject([null, null, { editable: true, focusComment: false }]);
+  expect(click(180, 25)).toBe(false);
+  expect(click(180, 25)).toBe(true);
+});
+
+it('dismisses a retained translation in a read-only book before the next page tap', async () => {
+  const { annotations } = await setup([], false);
+  const { doc, outer, select, change, click } = chapter();
+  annotations.attach(doc, 0, outer);
+  let token = '';
+  annotations.onSelection((value) => {
+    if (value === null) annotations.releaseSelection(token);
+    else {
+      token = value.token;
+      annotations.retainSelection(token);
+    }
+  });
+  select();
+  doc.getSelection()?.removeAllRanges();
+  change();
+  expect(click(200, 20)).toBe(false);
+  expect(annotations.interacting).toBe(false);
+  expect(click(200, 20)).toBe(true);
+  select();
+  annotations.dismissEditor();
+  expect(annotations.interacting).toBe(false);
+});
+
+it('prefers a direct touch over the extended touch area of a neighbouring highlight', async () => {
+  const adjacent = {
+    ...mark,
+    id: 'a46f6c4a-b8a7-45e3-9c4a-0b825ae5f090',
+    start: 8,
+    end: 13,
+    exact: 'world',
+    prefix: 'hello 🌙 ',
+    suffix: '',
+  };
+  const { annotations } = await setup([mark, adjacent]);
+  const { doc, outer, pointer, click, highlights } = chapter();
+  const { focuses } = observe(annotations);
+  annotations.attach(doc, 0, outer);
+  const other = highlights.get(`abyss-${adjacent.id}`)?.[0];
+  if (other === undefined) throw new Error('Missing second highlight');
+  Object.defineProperty(other, 'getClientRects', { value: () => [new DOMRect(41, 20, 20, 10)] });
+  pointer('pointerdown', 'touch');
+  pointer('pointerup', 'touch');
+  click(39, 25);
+  expect(focuses[0]?.annotations[0]?.selectedText).toBe('🌙');
 });

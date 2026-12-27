@@ -1,5 +1,6 @@
 import { Component } from 'obsidian';
 import type { AnnotationTool } from '../document-core/annotation-interaction.js';
+import { pageSide } from '../document-core/reading.js';
 import { ownerWindow } from './owner-dom.js';
 
 interface Contact {
@@ -130,10 +131,7 @@ export class PageTurns extends Component {
   private pageSide(clientX: number): Contact['side'] {
     if (!this.actions.paged()) return 0;
     const box = this.host.getBoundingClientRect();
-    const edge = Math.min(88, Math.max(44, box.width * 0.14), box.width / 4);
-    const x = clientX - box.left;
-    if (x <= edge) return -1;
-    return x >= box.width - edge ? 1 : 0;
+    return pageSide(clientX - box.left, box.width);
   }
 
   private start(event: PointerEvent): void {

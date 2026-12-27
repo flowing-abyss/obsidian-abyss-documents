@@ -35,7 +35,7 @@ function highlights(win: {
 interface Events {
   readonly writable: boolean;
   selection(value: TextSelection | null): void;
-  focus(id: string | null, position: { x: number; y: number }): void;
+  focus(id: string | null, position: { x: number; y: number }, touch: boolean): boolean;
   error(cause: unknown): void;
 }
 interface Painted {
@@ -109,6 +109,7 @@ export class ChapterMarks {
   private moving = false;
   private adjustable = false;
   private suppressClick = false;
+  private selectionAtDown: string | undefined;
   private input: TextSelection['input'] = 'keyboard';
 
   constructor(
@@ -161,6 +162,7 @@ export class ChapterMarks {
         this.adjustable = false;
         this.input = event.pointerType === 'touch' ? 'touch' : 'pointer';
         this.moving = true;
+        this.selectionAtDown = this.selected?.token;
         this.suppressClick = false;
       },
       options,
@@ -299,10 +301,21 @@ export class ChapterMarks {
     return true;
   }
 
+  get hasSelection(): boolean {
+    return this.selected !== null;
+  }
+
   private click(event: MouseEvent): void {
-    if (this.suppressClick || selectionRange(this.doc) !== null) {
-      this.suppressClick = false;
+    // Android may collapse the old native range only after click. A new
+    // selection has a different token, and still owns its finishing click.
+    const existing =
+      this.selectionAtDown !== undefined && this.selectionAtDown === this.selected?.token;
+    this.selectionAtDown = undefined;
+    const suppress = this.suppressClick;
+    this.suppressClick = false;
+    if (!existing && (suppress || selectionRange(this.doc) !== null)) {
       event.preventDefault();
+      event.stopPropagation();
       return;
     }
     if (
@@ -313,18 +326,29 @@ export class ChapterMarks {
     }
     const { clientX: x, clientY: y } = event;
     const point = this.project(new this.win.DOMRect(x, y));
+    const touch = this.input === 'touch';
+    const found = this.hitTest(x, y, touch);
+    if (this.events.focus(found, point, touch)) {
+      // Some WebViews dispatch non-cancelable clicks. Consuming the event must
+      // not depend on preventDefault being reflected in defaultPrevented.
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
+  private hitTest(x: number, y: number, touch: boolean): string | null {
     let found: string | null = null;
+    let nearest = touch ? 4 : 0;
     for (const [id, { range }] of this.ranges) {
-      if (
-        Array.from(range.getClientRects()).some(
-          (r) => r.left <= x && x < r.right && r.top <= y && y < r.bottom,
-        )
-      ) {
-        found = id;
-        event.preventDefault();
+      for (const r of Array.from(range.getClientRects())) {
+        const distance = Math.max(0, r.left - x, x - r.right, r.top - y, y - r.bottom);
+        if (distance <= nearest) {
+          nearest = distance;
+          found = id;
+        }
       }
     }
-    this.events.focus(found, point);
+    return found;
   }
 
   private clearMarks(keep?: Set<string>): void {

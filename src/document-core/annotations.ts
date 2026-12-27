@@ -2,6 +2,8 @@ export interface TextLocation {
   readonly coordinateSpace: 'text';
   readonly section: number;
   readonly address: string;
+  /** Session-local outline item for the displayed passage. Never persisted. */
+  readonly outlineId?: string;
   readonly pageIndex?: never;
   readonly x?: never;
   readonly y?: never;

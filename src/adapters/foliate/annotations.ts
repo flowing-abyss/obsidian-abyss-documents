@@ -134,7 +134,11 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
       selection: (selection) => {
         this.selections.emit(selection);
       },
-      focus: (id, position) => {
+      focus: (id, position, touch) => {
+        const consumed = id !== null || this.interacting;
+        // Let the editor finish or reject a pending draft before replacing it.
+        if (id === null || this.chapter?.hasSelection === true) this.dismissEditor();
+        if (id === null || this.chapter?.hasSelection === true) return consumed;
         const mark = this.save.marks.find((m) => m.id === id);
         this.indicate(id);
         this.focuses.emit(
@@ -144,9 +148,10 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
                 editable: this.writable,
                 annotations: [this.annotation(mark)],
                 position,
-                focusComment: this.writable,
+                focusComment: this.writable && !touch,
               },
         );
+        return consumed;
       },
       error: (cause) => {
         this.emit({
@@ -227,8 +232,12 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     this.chapter?.indicate(id);
   }
 
+  get interacting(): boolean {
+    return this.selectedId !== null || this.chapter?.hasSelection === true;
+  }
   dismissEditor(): void {
     this.clearAnnotationSelection();
+    if (!this.writable && this.chapter?.hasSelection === true) this.selections.emit(null);
     this.focuses.emit(null);
   }
 
@@ -303,6 +312,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     };
     this.edit({ before: [], after: [mark] });
     this.releaseSelection(token);
+    this.indicate(mark.id);
     return this.annotation(mark);
   }
 
