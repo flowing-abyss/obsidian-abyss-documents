@@ -14,6 +14,7 @@ const languages =
   'List of available languages (11):\nrus\neng\nosd\nequ\n-bad\n../bad\nOSD\nEQU\neng-\nſafe\nzh__foo\n';
 const fs = {
   access: vi.fn(),
+  stat: vi.fn(),
   constants: { X_OK: 1 },
   mkdtemp: vi.fn(),
   writeFile: vi.fn().mockResolvedValue(undefined),
@@ -63,6 +64,7 @@ beforeEach(() => {
     stdin: 'Script: Cyrillic\nScript confidence: 1.0\n',
   };
   fs.mkdtemp.mockResolvedValue(cwd);
+  fs.stat.mockResolvedValue({ isFile: () => true });
   fs.readFile.mockResolvedValue(Uint8Array.of(48));
   Object.defineProperty(Platform, 'isDesktopApp', { configurable: true, value: true });
   node.platform = 'darwin';
@@ -215,6 +217,18 @@ describe('desktop OCR', () => {
     );
   });
 
+  it('skips directories named like executables when searching PATH', async () => {
+    node.env = { PATH: '/first:/second' };
+    fs.stat.mockImplementation(async (file: string) => ({
+      isFile: () => file.startsWith('/second/'),
+    }));
+    await probeOcr('', controller.signal);
+    expect(spawned.mock.calls.map(([file]) => file)).toEqual([
+      '/second/ocrmypdf',
+      '/second/tesseract',
+    ]);
+  });
+
   it('rejects relative executable paths without spawning', async () => {
     await expect(probeOcr('bin/ocrmypdf', controller.signal)).rejects.toThrow('absolute');
     expect(spawned).not.toHaveBeenCalled();
@@ -354,31 +368,43 @@ describe('desktop OCR', () => {
     },
   );
 
-  it.each([true, false])(
-    'waits for Windows tree termination before cleanup (taskkill success %s)',
-    async (success) => {
+  it.each(['success', 'nonzero exit', 'error', 'launch exception'])(
+    'waits for Windows tree termination before cleanup (taskkill %s)',
+    async (outcome) => {
       node.platform = 'win32';
       node.env = { SystemRoot: 'D:\\Windows' };
       const child = new Child();
       const killer = new Child();
-      spawned.mockReturnValueOnce(child).mockReturnValueOnce(killer);
+      spawned.mockReturnValueOnce(child).mockImplementationOnce(() => {
+        if (outcome === 'launch exception') throw new Error('taskkill unavailable');
+        return killer;
+      });
       const result = probeOcr('C:\\Tools\\ocrmypdf.exe', controller.signal);
       await vi.waitFor(() => {
         expect(spawned).toHaveBeenCalledTimes(1);
       });
       controller.abort();
-      child.close(1);
+      if (outcome === 'success') child.close(1);
       expect(spawned.mock.calls[1]?.slice(0, 2)).toEqual([
         'D:\\Windows\\System32\\taskkill.exe',
         ['/PID', '1234', '/T', '/F'],
       ]);
       await Promise.resolve();
       expect(fs.rm).not.toHaveBeenCalled();
-      if (!success) killer.emit('error', new Error('taskkill unavailable'));
-      killer.close(success ? 0 : 1);
-      await expect(result).rejects.toMatchObject({ name: 'AbortError' });
-      expect(fs.rm).toHaveBeenCalled();
-      if (!success) expect(child.kill).toHaveBeenCalledOnce();
+      if (outcome === 'error') killer.emit('error', new Error('taskkill unavailable'));
+      if (outcome !== 'launch exception') killer.close(outcome === 'nonzero exit' ? 1 : 0);
+      if (outcome === 'success') {
+        await expect(result).rejects.toBe(controller.signal.reason);
+        expect(child.kill).not.toHaveBeenCalled();
+      } else {
+        await vi.waitFor(() => {
+          expect(child.kill).toHaveBeenCalledOnce();
+        });
+        expect(fs.rm).not.toHaveBeenCalled();
+        child.close(1);
+        await expect(result).rejects.toThrow('Task Manager');
+      }
+      expect(fs.rm).toHaveBeenCalledOnce();
     },
   );
 });

@@ -89,7 +89,7 @@ async function executable(node: Desktop, files: string[], tool: string): Promise
   for (const file of files) {
     try {
       await node.fs.access(file, node.fs.constants.X_OK);
-      return file;
+      if ((await node.fs.stat(file)).isFile()) return file;
     } catch {
       // The next absolute PATH entry may contain the binary.
     }
@@ -121,30 +121,35 @@ export async function withOcr<T>(
   }
 }
 
-async function stop(job: OcrSession, child: ChildProcess): Promise<void> {
-  const { pid } = child;
-  if (pid === undefined) return;
-  if (job.win) {
-    const root = job.env['SystemRoot'] ?? job.env['SYSTEMROOT'] ?? '';
-    const system = /^[A-Za-z]:[\\/]/u.test(root) ? root : 'C:\\Windows';
-    const taskkill = job.path.join(system, 'System32', 'taskkill.exe');
-    return new Promise<void>((resolve) => {
-      const killer = job.spawn(taskkill, ['/PID', String(pid), '/T', '/F'], {
-        cwd: job.cwd,
-        env: job.env,
-        windowsHide: true,
-        stdio: 'ignore',
-        shell: false,
-      });
-      let failed = false;
-      killer.once('error', () => {
-        failed = true;
-      });
-      killer.once('close', (code) => {
-        if (failed || code !== 0) child.kill();
-        resolve();
-      });
+function stopWindowsTree(job: OcrSession, pid: number): Promise<boolean> {
+  const root = job.env['SystemRoot'] ?? job.env['SYSTEMROOT'] ?? '';
+  const system = /^[A-Za-z]:[\\/]/u.test(root) ? root : 'C:\\Windows';
+  const taskkill = job.path.join(system, 'System32', 'taskkill.exe');
+  return new Promise<boolean>((resolve) => {
+    const killer = job.spawn(taskkill, ['/PID', String(pid), '/T', '/F'], {
+      cwd: job.cwd,
+      env: job.env,
+      windowsHide: true,
+      stdio: 'ignore',
+      shell: false,
     });
+    let failed = false;
+    killer.once('error', () => {
+      failed = true;
+    });
+    killer.once('close', (code) => {
+      resolve(!failed && code === 0);
+    });
+  }).catch(() => false);
+}
+
+async function stop(job: OcrSession, child: ChildProcess): Promise<boolean> {
+  const { pid } = child;
+  if (pid === undefined) return true;
+  if (job.win) {
+    const stopped = await stopWindowsTree(job, pid);
+    if (!stopped) child.kill();
+    return stopped;
   }
   try {
     job.process.kill(-pid, 'SIGKILL');
@@ -152,6 +157,7 @@ async function stop(job: OcrSession, child: ChildProcess): Promise<void> {
     // The group may have already exited.
     child.kill('SIGKILL');
   }
+  return true;
 }
 
 interface Status {
@@ -185,7 +191,7 @@ export async function command(job: OcrSession, command: Command): Promise<string
   });
   let output = '';
   const status: Status = { failed: false, timedOut: false };
-  let stopped: Promise<void> | undefined;
+  let stopped: Promise<boolean> | undefined;
   const abort = (): void => {
     stopped ??= stop(job, child);
   };
@@ -228,7 +234,10 @@ export async function command(job: OcrSession, command: Command): Promise<string
   const code = await closed;
   window.clearTimeout(timer);
   signal.removeEventListener('abort', abort);
-  await stopped;
+  if ((await stopped) === false)
+    throw new Error(
+      'Could not stop all OCR processes. Check Task Manager for remaining OCRmyPDF or Tesseract processes.',
+    );
   signal.throwIfAborted();
   checkExit(tool, status, code);
   return output.trim();
