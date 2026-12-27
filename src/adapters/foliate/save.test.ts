@@ -1,0 +1,131 @@
+import { expect, it, vi } from 'vitest';
+import { EpubArchive } from './epub-archive.js';
+import { readState, writeState } from './epub-state.js';
+import { sampleBook } from './fixture.test-support.js';
+import { openPublication, point } from './publication.js';
+import { EpubSave, verifyPublication } from './save.js';
+
+const mark = {
+  source: 'a.xhtml',
+  created: '2026-01-01T00:00:00Z',
+  color: '#ffff00',
+  id: '09efe36c-2222-4444-9999-fea010102333',
+  start: 6,
+  end: 7,
+  exact: '🌙',
+  prefix: 'hello ',
+  suffix: ' world',
+  comment: 'note',
+};
+const token = { sha256: 'a', byteSize: 1, mtime: 1 };
+const signal = new AbortController().signal;
+function setup() {
+  const archive = new EpubArchive(sampleBook());
+  const notify = vi.fn(),
+    latest = vi.fn(async () => ({ archive, token })),
+    sync = vi.fn();
+  const save = new EpubSave(archive, token, latest, sync);
+  save.onRevision = notify;
+  return { archive, save, notify, latest, sync };
+}
+it('restores a CFI and preserves edits made during a write', async () => {
+  const { archive, save, notify } = setup();
+  const book = await openPublication(archive);
+  const doc = await book.sections[0]?.createDocument();
+  if (doc === undefined) throw new Error();
+  const range = doc.createRange();
+  const text = doc.querySelector('p')?.firstChild;
+  if (text == null) throw new Error();
+  range.setStart(text, 3);
+  const address = point(book, 0, range);
+  const location = { coordinateSpace: 'text', section: 0, address } as const;
+  save.queueReadingPosition(location);
+  save.queueReadingPosition(location);
+  expect(notify).toHaveBeenCalledTimes(1);
+  expect(save.isReadingPositionOnly(1)).toBe(true);
+  const prepared = await save.prepare(1, signal);
+  save.edit([mark]);
+  save.commit(prepared, token);
+  expect(save.isReadingPositionOnly(1)).toBe(true);
+  expect(save.isDirty).toBe(true);
+  const next = await save.prepare(2, signal);
+  expect(readState(new EpubArchive(next.bytes))).toMatchObject({
+    position: address,
+    marks: [mark],
+  });
+  save.commit(next, token);
+  expect(save.isDirty).toBe(false);
+  save.destroy();
+  book.destroy();
+});
+it('refuses different publications on rebase and corrupt files on reopen', async () => {
+  const { latest, save } = setup();
+  save.edit([mark]);
+  latest.mockResolvedValue({ archive: new EpubArchive(sampleBook('different')), token });
+  await expect(save.rebase(signal)).rejects.toThrow();
+  await expect(verifyPublication(new Uint8Array([1]), signal)).rejects.toThrow();
+});
+it('keeps new annotations on disk when rebasing disjoint edits', async () => {
+  const { archive, latest, save } = setup();
+  const other = { ...mark, id: crypto.randomUUID() };
+  latest.mockResolvedValue({ archive: new EpubArchive(writeState(archive, null, [other])), token });
+  save.edit([mark]);
+  await save.rebase(signal);
+  const prepared = await save.prepare(1, signal);
+  expect(readState(new EpubArchive(prepared.bytes)).marks).toEqual([other, mark]);
+});
+
+it('discards only the latest position-only revision and keeps pending annotations', async () => {
+  const { save } = setup();
+  const first = { coordinateSpace: 'text', section: 0, address: 'epubcfi(/6/2)' } as const;
+  const second = { coordinateSpace: 'text', section: 1, address: 'epubcfi(/6/4)' } as const;
+  save.queueReadingPosition({ pageIndex: 1 });
+  expect(save.isDirty).toBe(false);
+  save.queueReadingPosition(first);
+  save.queueReadingPosition(second);
+  save.discardReadingPosition(1);
+  expect(save.isDirty).toBe(true);
+  save.discardReadingPosition(2);
+  expect(save.isDirty).toBe(false);
+  await expect(save.prepare(2, signal)).rejects.toThrow();
+  save.edit([mark]);
+  save.queueReadingPosition(second);
+  save.discardReadingPosition(4);
+  expect(save.isDirty).toBe(true);
+  const replacement = { ...token, sha256: 'b' };
+  save.acceptVerifiedReload(replacement);
+  const prepared = await save.prepare(4, signal);
+  expect(prepared.baseToken).toEqual(replacement);
+  expect(readState(new EpubArchive(prepared.bytes))).toMatchObject({
+    position: second.address,
+    marks: [mark],
+  });
+});
+
+it('refuses to delete an externally edited highlight without losing the local revision', async () => {
+  const { save, latest } = setup();
+  save.edit([mark]);
+  const original = await save.prepare(1, signal);
+  save.commit(original, token);
+  save.edit([]);
+  const base = new EpubArchive(original.bytes);
+  const external = { ...mark, comment: 'edited elsewhere' };
+  const updatedToken = { ...token, sha256: 'updated' };
+  latest.mockResolvedValue({
+    archive: new EpubArchive(writeState(base, null, [external])),
+    token: updatedToken,
+  });
+  await expect(save.rebase(signal)).rejects.toThrow(/both copies/u);
+  expect(save.baseToken).toEqual(token);
+  expect(save.isDirty).toBe(true);
+  expect(save.marks).toEqual([]);
+  const other = { ...mark, id: crypto.randomUUID() };
+  latest.mockResolvedValue({
+    archive: new EpubArchive(writeState(base, null, [mark, other])),
+    token: updatedToken,
+  });
+  await save.rebase(signal);
+  const prepared = await save.prepare(2, signal);
+  expect(prepared.baseToken).toEqual(updatedToken);
+  expect(readState(new EpubArchive(prepared.bytes)).marks).toEqual([other]);
+});
