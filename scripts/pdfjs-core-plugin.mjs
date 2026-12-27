@@ -3,6 +3,7 @@ import path from 'node:path';
 import { adaptHighlightEditor } from './pdfjs-highlight.mjs';
 import { adaptImageInversion } from './pdfjs-images.mjs';
 import { adaptInk } from './pdfjs-ink.mjs';
+import { adaptOcrTransport } from './pdfjs-ocr.mjs';
 import { adaptCoreOwner } from './pdfjs-owner-window.mjs';
 import { adaptReadingPositionTransport } from './pdfjs-reading-position.mjs';
 
@@ -67,7 +68,7 @@ export function adaptPdfjsCoreSource(source) {
     );
   const core = adaptCoreOwner(adaptPdfjsLayerDimensions(source).replace(body, wrapped));
   const drawing = adaptDrawingRemoval(adaptHighlightEditor(adaptInk(adaptImageInversion(core))));
-  return adaptReadingPositionTransport(drawing);
+  return adaptOcrTransport(adaptReadingPositionTransport(drawing));
 }
 
 export function createPdfjsCorePlugin() {

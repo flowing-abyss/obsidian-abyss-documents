@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { adaptHighlightDisplay } from './pdfjs-highlight.mjs';
 import { createMarkupClass } from './pdfjs-markup.mjs';
+import { adaptOcrWorker } from './pdfjs-ocr.mjs';
 import { adaptReadingPositionWriter } from './pdfjs-reading-position.mjs';
 
 function bindMarkup(source) {
@@ -100,7 +101,7 @@ export function adaptPdfjsWorkerSource(source) {
   // the minifier can rename classes and functions throughout the worker.
   const subtypeCheck = 'this.constructor.name !== "Annotation"';
   if (source.split(subtypeCheck).length !== 2) throw new Error('PDF.js Invisible binding changed.');
-  return adaptReadingPositionWriter(adaptHighlightDisplay(bindMarkup(source)))
+  return adaptOcrWorker(adaptReadingPositionWriter(adaptHighlightDisplay(bindMarkup(source))))
     .replace(marker, '$& freetext.delete("AP");')
     .replace(subtypeCheck, 'this.constructor !== Annotation')
     .replace(form, 'stateManager: xObjStateManager, intersector, includeMarkedContent,');
