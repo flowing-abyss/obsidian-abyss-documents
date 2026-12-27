@@ -2342,6 +2342,7 @@ export class ReaderController {
     if (file === null || native === null || engine === undefined || !this.canSaveDocument()) return;
     this.cancelOcr();
     const state = this.captureResumeState();
+    let pendingAnchor: DocumentLocation | null = null;
     const { signal } = (this.ocrAbort = new AbortController());
     this.services.openOcr?.({
       file,
@@ -2351,6 +2352,10 @@ export class ReaderController {
       ready: () => this.nativeSaveSession === native && !this.hasLocalWork(),
       flush: async () => {
         signal.throwIfAborted();
+        pendingAnchor =
+          this.cancelPositionTimer !== null || this.positionCheckpointPending
+            ? this.observedAnchor
+            : null;
         this.positionPausedForOcr = signal;
         await this.saveDocument(false);
         if (this.shell?.annotationEditorOpen === true) this.shell.closeAnnotationEditor();
@@ -2373,6 +2378,7 @@ export class ReaderController {
         const current = this.nativeSaveSession;
         if (current === null || this.currentFile !== file || !tokensEqual(current.baseToken, token))
           throw new Error('The saved PDF could not be reloaded.');
+        this.resumePeerPosition(file, pendingAnchor, false);
       },
     });
   }

@@ -9858,6 +9858,9 @@ it.each([true, false])(
         expect(await ctx.flush()).toEqual(token);
         await vi.advanceTimersByTimeAsync(31_000);
         expect(position).not.toHaveBeenCalled();
+        // The freshly mounted reader restores its anchor passively.
+        Object.assign(view.value, { readingAnchor: null });
+        await ctx.refresh(token);
         ctx.finish();
         await vi.advanceTimersByTimeAsync(31_000);
         expect(position).toHaveBeenCalledWith(location);

@@ -347,6 +347,18 @@ describe('reader compact toolbar', () => {
   });
   afterEach(closeReaders);
 
+  it('opens OCR in a single reader dialog with no prerequisite installation', async () => {
+    await chooseMenuOption('OCR…');
+    const dialog = $('.modal .abyss-ocr');
+    await dialog.waitForDisplayed();
+    await expect(dialog.$('[data-action="test"]')).toHaveText('Test connection');
+    await expect(dialog.$('[data-action="start"]')).toHaveText('Start');
+    await expect(dialog.$('[aria-label="Pages"]')).toHaveValue('all');
+    await expect(dialog.$('[aria-label="Save to"]')).toHaveValue('original');
+    await dialog.$('[data-action="cancel"]').click();
+    await dialog.waitForExist({ reverse: true });
+  });
+
   it('aligns reader preference dialogs', async () => {
     const metrics = [];
     for (const label of [
@@ -1012,7 +1024,7 @@ describe('reader compact toolbar', () => {
     expect(menuText).toContain('Appearance');
     expect(menuText).toContain('Default');
     expect(menuText).toContain('Export annotations');
-    expect(menuText).not.toContain('OCR');
+    expect(menuText).toContain('OCR…');
     expect(menuText).not.toContain('Recognize');
     const menuTitles = await browser.execute(() =>
       Array.from(document.querySelectorAll<HTMLElement>('.menu .menu-item-title')).map((item) =>
@@ -1041,6 +1053,7 @@ describe('reader compact toolbar', () => {
       'Translation…',
       'Annotation colors…',
       'Annotation format…',
+      'OCR…',
       'Export annotations…',
     ]);
     const layoutGeometry = await browser.execute(() => {
