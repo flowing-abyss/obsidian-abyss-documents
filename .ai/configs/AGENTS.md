@@ -17,14 +17,15 @@ This repository is bound to **Abyss Documents**. For “this task”, always cal
 
 - Before substantial work, find or automatically create one task per goal.
   Give it a short, self-contained title. Track major milestones as subtasks.
-- Read `taskStatuses` from `find_projects` with `include: ["schema"]` and update
-  status as work progresses. Use `statusSymbol` for custom stages.
-- Move finished work to **In review** for the user's review. Keep it there until
-  the user approves. Close development tasks only after approval, a successful
-  push, green CI and a successful plugin build.
-- Keep lasting context in the description. Comment briefly on request or for key
-  findings and decisions. For longer research, link to an Obsidian note in the
-  comment. Skip routine logs.
+- Read `taskStatuses` from `find_projects` with `include: ["schema"]`. Use
+  `statusSymbol` for custom stages.
+- Keep the status in sync with the work. Signal when the user's review is
+  needed and update it again when work resumes. Close the task automatically
+  once the final changes are pushed and all agreed work is complete.
+- Keep lasting context in the description. Use Markdown links with short,
+  descriptive labels for key resources the user is likely to revisit.
+- Comment briefly on request or for key findings and decisions. For longer
+  research, link to an Obsidian note in the comment. Skip routine logs.
 
 ## Commands
 
