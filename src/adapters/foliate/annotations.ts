@@ -180,6 +180,10 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     return this.chapter?.anchor(token) ?? null;
   }
 
+  positionComments(): void {
+    this.chapter?.positionComments();
+  }
+
   refresh(): void {
     if (this.destroyed) {
       return;

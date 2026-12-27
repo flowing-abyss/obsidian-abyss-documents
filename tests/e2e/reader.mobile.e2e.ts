@@ -167,7 +167,7 @@ async function dismissSidebarFromDocument(): Promise<void> {
 
 describe('EPUB gestures on Android', () => {
   afterEach(closeReaderLeaves);
-  it('lets a long press select text and the first edge tap dismiss it without turning', async () => {
+  async function openTouchBook() {
     const bytes = sampleBook(
       Array.from(
         { length: 140 },
@@ -189,8 +189,11 @@ describe('EPUB gestures on Android', () => {
         return el?.page ?? 0;
       });
     await browser.waitUntil(async () => (await page()) === 1);
+    return page;
+  }
+  async function pressTargets() {
     const center = await nativeCenter('.abyss-book-frame');
-    const { x, y, right, left } = await browser.execute((origin) => {
+    return browser.execute((origin) => {
       const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
       const renderer = host?.contentDocument?.querySelector('foliate-paginator') as
         (Element & { getContents(): Array<{ doc: Document }> }) | null;
@@ -212,11 +215,15 @@ describe('EPUB gestures on Android', () => {
         right: origin.x + edge,
       };
     }, center);
-    const input = async (...args: Array<string | number>) =>
-      browser.execute('mobile: shell', {
-        command: 'input',
-        args: ['touchscreen', ...args].map(String),
-      });
+  }
+  const input = async (...args: Array<string | number>) =>
+    browser.execute('mobile: shell', {
+      command: 'input',
+      args: ['touchscreen', ...args].map(String),
+    });
+  it('lets a long press select text and the first edge tap dismiss it without turning', async () => {
+    const page = await openTouchBook();
+    const { x, y, right, left } = await pressTargets();
     const editor = $('[data-annotation-editor-popover]:not([hidden])');
     await input('swipe', x, y, x, y, 780);
     await editor.waitForDisplayed();
@@ -227,6 +234,92 @@ describe('EPUB gestures on Android', () => {
     await browser.waitUntil(async () => (await page()) === 2);
     await input('tap', left, y);
     await browser.waitUntil(async () => (await page()) === 1);
+  });
+  it('enters and leaves reading mode by double tap and shows the toolbar on a single tap', async () => {
+    await openTouchBook();
+    const frame = $('.abyss-book-frame');
+    const original = await frame.elementId;
+    const gesture = async (double: boolean) =>
+      browser.execute(
+        double ? 'mobile: doubleClickGesture' : 'mobile: clickGesture',
+        await nativeCenter('.abyss-book-frame'),
+      );
+    const root = $('[data-abyss-document]');
+    await gesture(true);
+    await expect(root).toHaveAttribute('popover', 'manual');
+    await expect($('[data-region="toolbar"]')).not.toBeDisplayed();
+    await gesture(false);
+    await expect($('[data-region="toolbar"]')).toBeDisplayed();
+    await gesture(false);
+    await expect($('[data-region="toolbar"]')).not.toBeDisplayed();
+    await gesture(true);
+    await expect(root).not.toHaveAttribute('popover');
+    await expect($('[data-region="toolbar"]')).toBeDisplayed();
+    expect(await $('.abyss-book-frame').elementId).toBe(original);
+  });
+
+  it('keeps the spread and comment together when the keyboard opens, then restores the page', async () => {
+    const page = await openTouchBook();
+    const { x, y } = await pressTargets();
+    const frame = $('.abyss-book-frame');
+    const initial = await frame.getSize('height');
+    await input('swipe', x, y, x, y, 780);
+    const field = 'textarea[aria-label="Comment"]';
+    await $(field).waitForDisplayed();
+    await browser.execute('mobile: clickGesture', await nativeCenter(field));
+    await browser.waitUntil(
+      async () =>
+        browser.execute((selector) => {
+          const el = document.querySelector(selector);
+          return (
+            el !== null &&
+            document.activeElement === el &&
+            parseFloat(getComputedStyle(el).getPropertyValue('--keyboard-height')) > 0 &&
+            !document.body.hasClass('keyboard-animating')
+          );
+        }, field),
+      { timeout: 10000 },
+    );
+    await browser.execute('mobile: shell', { command: 'input', args: ['text', 'check'] });
+    const marker = $('.abyss-book-comment-indicator');
+    await marker.waitForDisplayed();
+    expect(await frame.getSize('height')).toBe(initial);
+    expect(await page()).toBe(1);
+    expect(
+      await browser.execute(() => {
+        const indicator = document
+          .querySelector('.abyss-book-comment-indicator')
+          ?.getBoundingClientRect();
+        const sheet = document
+          .querySelector('[data-annotation-editor-popover]')
+          ?.getBoundingClientRect();
+        const host = document.querySelector('[data-region="document"]')?.getBoundingClientRect();
+        return (
+          indicator != null &&
+          sheet != null &&
+          host != null &&
+          indicator.top >= host.top &&
+          indicator.bottom < sheet.top
+        );
+      }),
+    ).toBe(true);
+    await browser.execute('mobile: shell', {
+      command: 'input',
+      args: ['keyevent', 'KEYCODE_BACK'],
+    });
+    await browser.waitUntil(async () =>
+      browser.execute(() => {
+        const host = document.querySelector('[data-region="document"]');
+        const frame = host?.querySelector('.abyss-book-frame');
+        return (
+          host != null &&
+          frame != null &&
+          Math.abs(host.getBoundingClientRect().top - frame.getBoundingClientRect().top) < 1 &&
+          !document.body.hasClass('keyboard-animating')
+        );
+      }),
+    );
+    expect(await page()).toBe(1);
   });
 });
 

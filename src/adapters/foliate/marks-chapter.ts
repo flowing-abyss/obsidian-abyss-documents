@@ -1,4 +1,5 @@
 import type { TextSelection } from '../../document-core/annotation-interaction.js';
+import { BookComments } from './comments.js';
 import type { EpubMark } from './epub-state.js';
 import { PenStroke } from './pen.js';
 import { offsets, textRange } from './publication.js';
@@ -101,6 +102,7 @@ const fallbackStyle = '::highlight(abyss-selection){background-color:#6199ff66}'
 export class ChapterMarks {
   private readonly win: Window & typeof globalThis;
   private readonly abort: AbortController;
+  private readonly comments: BookComments;
   private readonly ranges = new Map<string, Painted>();
   private rules = fallbackStyle;
   private readonly style: HTMLElement;
@@ -123,6 +125,7 @@ export class ChapterMarks {
       throw new Error('Missing chapter window.');
     }
     this.win = win;
+    this.comments = new BookComments(outer, (range) => this.rects(range));
     this.registry = highlights(win);
     this.abort = new win.AbortController();
     const options = { signal: this.abort.signal, capture: true };
@@ -375,6 +378,7 @@ export class ChapterMarks {
       this.registry.set(name, new this.win.Highlight(range));
       this.ranges.set(mark.id, { range, mark });
     }
+    this.comments.observe(mark.id, mark.comment, this.ranges.get(mark.id)?.range);
     const color = /^#[\da-f]{6}$/iu.test(mark.color) ? mark.color : '#ffd400';
     return `::highlight(${name}){background-color:${color}66}`;
   }
@@ -387,7 +391,12 @@ export class ChapterMarks {
         : '');
   }
 
+  positionComments(): void {
+    this.comments.schedule();
+  }
+
   paint(marks: readonly EpubMark[], active: string | null): void {
+    this.comments.reset();
     const keep = new Set<string>();
     let rules = fallbackStyle;
     try {
@@ -407,9 +416,11 @@ export class ChapterMarks {
     this.clearMarks(keep);
     this.rules = rules;
     this.indicate(active);
+    this.positionComments();
   }
 
   destroy(): void {
+    this.comments.destroy();
     this.abort.abort();
     this.clearMarks();
     this.style.remove();

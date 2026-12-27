@@ -16,6 +16,7 @@ import {
   type AnnotationSuggestionProvider,
 } from './link-suggestions.js';
 import { focusableTarget, ownerWindow } from './owner-dom.js';
+import { ReadingSheet } from './reading-sheet.js';
 import { RovingButtons } from './roving-buttons.js';
 import { SelectionTranslation } from './selection-translation.js';
 import {
@@ -152,6 +153,8 @@ export class AnnotationEditorPopover {
 
   readonly translation: SelectionTranslation;
   #targets: AnnotationTargets | undefined;
+  #reflowHost: HTMLElement | undefined;
+  #readingSheet: ReadingSheet | undefined;
   readonly #styles: HTMLDivElement;
   #styleFocus: RovingButtons<ConvertibleAnnotationType> | undefined;
   readonly #paletteElement: HTMLDivElement;
@@ -301,7 +304,13 @@ export class AnnotationEditorPopover {
   #registerMetadataListeners(): void {
     this.listen(this.#commentInput, 'focus', () => {
       if (this.element.hasAttribute('data-docked')) this.revealDockedComment();
-      else if (this.element.dataset['presentation'] === 'sheet') this.#placeActive();
+      else if (this.element.dataset['presentation'] === 'sheet') {
+        if (this.#reflowHost !== undefined && this.#placement !== null) {
+          this.#readingSheet ??= new ReadingSheet(this.#reflowHost, this.#placement.anchor);
+          this.#anchorResizeObserver?.observe(this.#reflowHost);
+        }
+        this.#placeActive();
+      }
     });
     this.listen(this.#commentInput, 'compositionstart', () => {
       this.#hideSuggestions();
@@ -415,8 +424,9 @@ export class AnnotationEditorPopover {
     });
   }
 
-  setAnnotationTargets(targets: AnnotationTargets | undefined): void {
+  setAnnotationTargets(targets: AnnotationTargets | undefined, reflowHost?: HTMLElement): void {
     this.#targets = targets;
+    this.#reflowHost = reflowHost;
   }
 
   private isAnnotationInteractionTarget(target: EventTarget | null): boolean {
@@ -509,6 +519,7 @@ export class AnnotationEditorPopover {
     if (deferredCloseReason !== null && deferredCloseReason !== undefined) return false;
     if (!this.flushPendingMetadata()) return false;
     if (this.updateTouchRange(request)) return true;
+    this.#stopLiveAnchor();
     const focusReturnTarget = this.#focusReturnTargetForOpen(
       options.focusReturnTarget,
       options.focusReturnTargetOwned === true,
@@ -1316,7 +1327,7 @@ export class AnnotationEditorPopover {
     const anchor = selectionExtent(focus, target);
     if (this.element.hasAttribute('data-docked')) return;
     const owner = ownerWindow(this.host);
-    const viewport = documentViewportBounds(this.host, this.element, owner);
+    const viewport = documentViewportBounds(this.host, this.element, owner, this.#reflowHost);
     this.#applyViewportConstraints(viewport);
     const sheet = this.element.dataset['presentation'] === 'sheet';
     const result = this.translation.element;
@@ -1390,6 +1401,11 @@ export class AnnotationEditorPopover {
       bounds.height,
     );
     const bottom = Math.max(viewport.top, viewport.bottom - height);
+    this.#positionSheet(viewport, bottom, above);
+  }
+  #positionSheet(viewport: FixedViewportBounds, bottom: number, above: boolean): void {
+    if (this.#readingSheet?.place(bottom, viewport.bottom + POPOVER_EDGE_INSET) === false)
+      this.#readingSheet = undefined;
     const parent = this.element.offsetParent;
     // Let layout follow the keyboard even while the PDF renderer is busy.
     if (!above && parent !== null) {
@@ -1432,7 +1448,12 @@ export class AnnotationEditorPopover {
   #refreshLivePlacement(): void {
     const request = this.active;
     if (request === null || this.element.hasAttribute('data-docked')) return;
-    const viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host));
+    const viewport = documentViewportBounds(
+      this.host,
+      this.element,
+      ownerWindow(this.host),
+      this.#reflowHost,
+    );
     this.#applyViewportConstraints(viewport);
     // Keyboard animation may temporarily detach the page during a refit.
     // A focused sheet is anchored to the viewport until editing finishes.
@@ -1458,12 +1479,19 @@ export class AnnotationEditorPopover {
   }
 
   #stopLiveAnchor(): void {
+    this.#readingSheet?.release();
+    this.#readingSheet = undefined;
     this.#cancelAnchorFrame();
     this.#anchorResizeObserver?.disconnect();
   }
 
   #applyViewportConstraints(
-    viewport = documentViewportBounds(this.host, this.element, ownerWindow(this.host)),
+    viewport = documentViewportBounds(
+      this.host,
+      this.element,
+      ownerWindow(this.host),
+      this.#reflowHost,
+    ),
   ): void {
     if (this.element.hasAttribute('data-docked')) {
       this.element.dataset['presentation'] = 'sidebar';
@@ -1547,9 +1575,11 @@ function documentViewportBounds(
   host: HTMLElement,
   element: HTMLElement,
   owner: ReturnType<typeof ownerWindow>,
+  reflowHost?: HTMLElement,
 ): FixedViewportBounds {
   const bounds = fixedViewportBounds(owner, element);
-  const scroller = host.querySelector<HTMLElement>('[data-document-viewport]');
+  // A panned page is larger than its visible window while the IME is open.
+  const scroller = reflowHost ?? host.querySelector<HTMLElement>('[data-document-viewport]');
   if (scroller === null) return bounds;
   const rect = scroller.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return bounds;

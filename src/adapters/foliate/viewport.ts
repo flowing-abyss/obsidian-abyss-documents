@@ -20,7 +20,7 @@ import { Illustrations, illustrationStyles } from './illustration.js';
 import { type Navigation, typography } from './navigation.js';
 import { point } from './publication.js';
 import type { EpubSave } from './save.js';
-import { BookTap, viewportX } from './tap.js';
+import { BookTap, ReadingTaps, viewportX } from './tap.js';
 
 type NavigationMode = 'passive' | 'mark' | 'jump';
 
@@ -40,6 +40,9 @@ function isPageGesture(reason: string | undefined): boolean {
 }
 
 export class FoliateViewport implements DocumentViewport {
+  private readonly readingTaps = new ReadingTaps((count) => {
+    this.emit({ type: 'reading-tap', count });
+  });
   private readonly illustrations = new Illustrations((cause) => {
     this.emit({ type: 'reader-error', message: 'Could not enlarge this illustration.', cause });
   });
@@ -123,11 +126,7 @@ export class FoliateViewport implements DocumentViewport {
     else this.emit({ type: 'reading-progress', ...this.progress });
   }
   async mount(host: HTMLElement): Promise<void> {
-    const frame = host.ownerDocument.createElement('iframe');
-    frame.setAttribute('data-document-viewport', '');
-    frame.className = 'abyss-book-frame';
-    frame.title = 'Book';
-    host.append(frame);
+    const frame = createBookFrame(host);
     this.frame = frame;
     const win = frame.contentWindow;
     if (win === null) throw new Error('Reader frame unavailable.');
@@ -148,6 +147,8 @@ export class FoliateViewport implements DocumentViewport {
     });
     // A hidden leaf has no measurable scroll position by the time onUnloadFile runs.
     renderer.addEventListener('scroll', () => {
+      this.readingTaps.cancel();
+      this.marks.positionComments();
       const before = this.anchor;
       this.captureScroll();
       if (this.anchor !== null && this.anchor !== before) {
@@ -193,6 +194,7 @@ export class FoliateViewport implements DocumentViewport {
   }
   private relocate({ index, range, fraction, reason }: Relocation): void {
     if (this.stopped || this.book.sections[index] === undefined) return;
+    this.marks.positionComments();
     const location = this.location(index, this.fixed ? undefined : range);
     const progress = this.nav.progress(index, this.endVisible() ? 1 : fraction, location.outlineId);
     const moved = this.moved(reason, index);
@@ -209,6 +211,7 @@ export class FoliateViewport implements DocumentViewport {
     // A trailing relocation refines the visible range, but isn't another user
     // motion. Keep identity so a newer scroll in a second tab stays the owner.
     if (reason === 'scroll' && this.sampledScroll) return;
+    this.readingTaps.cancel();
     this.clearArrival?.();
     if (reason !== 'scroll') this.illustrations.close();
     this.anchor = location;
@@ -380,7 +383,7 @@ export class FoliateViewport implements DocumentViewport {
     if (!frame.dispatchEvent(shortcut)) event.preventDefault();
   }
   private bindTaps(doc: Document, frame: HTMLIFrameElement, index?: number): void {
-    const tap = new BookTap(doc);
+    const tap = new BookTap(doc, frame.ownerDocument.body.classList.contains('is-mobile'));
     doc.addEventListener('click', (event) => {
       if (event.defaultPrevented) return;
       const target = event.target as Element | null;
@@ -391,7 +394,7 @@ export class FoliateViewport implements DocumentViewport {
           return;
         }
       } else if (this.activateContent(event, doc, index, frame)) return;
-      if (tap.accept(event)) this.pageTap(event, doc, frame);
+      if (tap.accept(event)) this.pageTap(event, doc, frame, tap.source(event));
     });
   }
   private activateContent(
@@ -424,12 +427,21 @@ export class FoliateViewport implements DocumentViewport {
     }
     return target?.closest('a,button,input,textarea,select,[data-abyss-label]') != null;
   }
-  private pageTap(event: MouseEvent, doc: Document, frame: HTMLIFrameElement): void {
+  private pageTap(
+    event: MouseEvent,
+    doc: Document,
+    frame: HTMLIFrameElement,
+    pointerType: string,
+  ): void {
     const x = viewportX(event.clientX, doc, frame);
     const side =
       this.fixed || this.layout.scrolling !== 'continuous' ? pageSide(x, frame.clientWidth) : 0;
-    if (side === 0) this.emit({ type: 'reading-tap', count: event.detail === 2 ? 2 : 1 });
-    else this.perform(this.turn(this.book.dir === 'rtl' ? (-side as -1 | 1) : side));
+    if (side === 0 || pointerType === 'pen') {
+      this.readingTaps.handle(event, frame.ownerDocument, pointerType);
+      return;
+    }
+    this.readingTaps.cancel();
+    this.perform(this.turn(this.book.dir === 'rtl' ? (-side as -1 | 1) : side));
   }
   private perform(task: Promise<void>): void {
     void task.catch((cause: unknown) => {
@@ -546,6 +558,7 @@ export class FoliateViewport implements DocumentViewport {
   }
   async destroy(): Promise<void> {
     this.stopped = true;
+    this.readingTaps.cancel();
     this.listeners.clear();
     this.nav.cancel();
     this.clearArrival?.();
@@ -553,7 +566,7 @@ export class FoliateViewport implements DocumentViewport {
     this.illustrations.close();
     this.marks.destroy();
     this.renderer?.destroy();
-    this.frame?.remove();
+    this.frame?.closest('.abyss-book-surface')?.remove();
     this.frame = null;
     this.renderer = null;
   }
@@ -582,6 +595,17 @@ function fontBase(frame: HTMLIFrameElement): number {
   return Number.isFinite(size) ? size : 16;
 }
 
+function createBookFrame(host: HTMLElement): HTMLIFrameElement {
+  const frame = host.ownerDocument.createElement('iframe');
+  frame.setAttribute('data-document-viewport', '');
+  frame.className = 'abyss-book-frame';
+  frame.title = 'Book';
+  const surface = host.ownerDocument.createElement('div');
+  surface.className = 'abyss-book-surface';
+  surface.append(frame);
+  host.append(surface);
+  return frame;
+}
 function frameStyles(doc: Document): void {
   const csp = doc.createElement('meta');
   csp.httpEquiv = 'Content-Security-Policy';

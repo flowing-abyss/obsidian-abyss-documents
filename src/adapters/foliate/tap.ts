@@ -1,3 +1,5 @@
+import { DOUBLE_TAP_DISTANCE, DOUBLE_TAP_MS } from '../../document-core/reading.js';
+
 const tolerance = 10;
 
 // Foliate otherwise cancels the browser click and starts a page swipe on
@@ -36,13 +38,19 @@ function guardSwipe(doc: Document): void {
 export class BookTap {
   private down: PointerEvent | null = null;
   private cancelled = false;
-  constructor(private readonly doc: Document) {
+  private pointerType = '';
+  constructor(
+    private readonly doc: Document,
+    mobile = false,
+  ) {
     guardSwipe(doc);
     doc.addEventListener(
       'pointerdown',
       (event) => {
         this.down = event;
-        this.cancelled = !event.isPrimary || event.button !== 0 || event.pointerType === 'pen';
+        this.pointerType = event.pointerType;
+        this.cancelled =
+          !event.isPrimary || event.button !== 0 || (!mobile && event.pointerType === 'pen');
       },
       true,
     );
@@ -60,7 +68,7 @@ export class BookTap {
       'pointerup',
       (event) => {
         track(event);
-        if (this.down !== null && event.timeStamp - this.down.timeStamp > 350)
+        if (this.down !== null && event.timeStamp - this.down.timeStamp > DOUBLE_TAP_MS)
           this.cancelled = true;
         this.down = null;
       },
@@ -72,6 +80,11 @@ export class BookTap {
     };
     doc.addEventListener('pointercancel', cancel, true);
     doc.addEventListener('contextmenu', cancel, true);
+  }
+  source(event: MouseEvent): string {
+    return 'pointerType' in event && typeof event.pointerType === 'string'
+      ? event.pointerType
+      : this.pointerType;
   }
   accept(event: MouseEvent): boolean {
     if (this.cancelled || event.button !== 0 || event.detail === 0) return false;
@@ -89,4 +102,44 @@ export function viewportX(clientX: number, doc: Document, outer: HTMLIFrameEleme
   const rect = sheet.getBoundingClientRect();
   const scale = sheet.clientWidth > 0 ? rect.width / sheet.clientWidth : 1;
   return clientX * scale + rect.left;
+}
+
+// A WebView may report both touch clicks with detail=1. Use screen coordinates
+// because chapter-local coordinates move when the book is paginated.
+export class ReadingTaps {
+  private pending: { first: MouseEvent; pointerType: string; cancel: () => void } | null = null;
+  constructor(private readonly emit: (count: 1 | 2) => void) {}
+  handle(event: MouseEvent, owner: Document, pointerType: string): void {
+    const first = this.pending?.pointerType === pointerType ? this.pending.first : undefined;
+    this.cancel();
+    const win = owner.defaultView;
+    if (win === null || (pointerType !== 'touch' && pointerType !== 'pen')) {
+      this.emit(event.detail === 2 ? 2 : 1);
+      return;
+    }
+    if (
+      first !== undefined &&
+      event.timeStamp - first.timeStamp <= DOUBLE_TAP_MS &&
+      Math.hypot(first.screenX - event.screenX, first.screenY - event.screenY) <=
+        DOUBLE_TAP_DISTANCE
+    ) {
+      this.emit(2);
+      return;
+    }
+    const timer = win.setTimeout(() => {
+      this.pending = null;
+      this.emit(1);
+    }, DOUBLE_TAP_MS);
+    this.pending = {
+      first: event,
+      pointerType,
+      cancel: () => {
+        win.clearTimeout(timer);
+      },
+    };
+  }
+  cancel(): void {
+    this.pending?.cancel();
+    this.pending = null;
+  }
 }

@@ -1,6 +1,6 @@
 import { Component } from 'obsidian';
 import type { AnnotationTool } from '../document-core/annotation-interaction.js';
-import { pageSide } from '../document-core/reading.js';
+import { DOUBLE_TAP_DISTANCE, DOUBLE_TAP_MS, pageSide } from '../document-core/reading.js';
 import { ownerWindow } from './owner-dom.js';
 
 interface Contact {
@@ -14,7 +14,6 @@ interface Contact {
   readonly side: -1 | 0 | 1;
 }
 
-const DOUBLE_TAP_MS = 350;
 export class PageTurns extends Component {
   private contact: Contact | null = null;
   private pending: { contact: Contact; timer: number; run: () => void } | null = null;
@@ -190,7 +189,7 @@ export class PageTurns extends Component {
         contact.down.pointerType === other.down.pointerType &&
         contact.tool === other.tool &&
         contact.start - other.start <= DOUBLE_TAP_MS &&
-        Math.hypot(other.x - contact.x, other.y - contact.y) <= 24
+        Math.hypot(other.x - contact.x, other.y - contact.y) <= DOUBLE_TAP_DISTANCE
       ) {
         this.actions.doubleTap();
         return;

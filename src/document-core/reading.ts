@@ -9,6 +9,9 @@ export interface ReaderLayout {
   readonly scrolling: ReaderScrolling;
 }
 
+export const DOUBLE_TAP_MS = 350;
+export const DOUBLE_TAP_DISTANCE = 24;
+
 // Coordinates are in CSS pixels relative to the complete reading surface.
 export function pageSide(x: number, width: number): -1 | 0 | 1 {
   const edge = Math.min(88, Math.max(44, width * 0.14), width / 4);

@@ -3609,3 +3609,72 @@ it('offers Copy image at the area itself, only if the adapter allows copying', (
   popover.destroy();
   host.remove();
 });
+
+it('holds the original page layout and pans only the covered passage while editing on a tablet', async () => {
+  const root = document.body.createDiv(),
+    surface = root.createDiv();
+  document.body.addClass('is-mobile');
+  const editor = new AnnotationEditorPopover(root);
+  let width = 1280,
+    height = 591;
+  try {
+    Object.defineProperty(editor.element, 'offsetParent', { value: root });
+    vi.spyOn(root, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, width, 177 + height),
+    );
+    vi.spyOn(surface, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 177, width, height),
+    );
+    vi.spyOn(editor.element, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(400, 177 + height - 118, 480, 110),
+    );
+    editor.setAnnotationTargets(undefined, surface);
+    editor.open({
+      ...editorRequest({ kind: 'annotation', annotation: editableAnnotation() }),
+      resolveAnchor: () => new DOMRect(250, 633, 150, 21),
+    });
+    expect(surface.style.getPropertyValue('--abyss-reading-height')).toBe('');
+    editor.element.querySelector('textarea')?.focus();
+    expect(surface.style.getPropertyValue('--abyss-reading-height')).toBe('591px');
+    height = 255;
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(parseFloat(surface.style.getPropertyValue('--abyss-reading-lift'))).toBeLessThan(-340);
+    });
+    expect(editor.isOpen).toBe(true);
+    height = 591;
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(surface.style.getPropertyValue('--abyss-reading-lift')).toBe('0px');
+    });
+    const input = editor.element.querySelector('textarea');
+    input?.blur();
+    editor.open({
+      ...editorRequest({ kind: 'annotation', annotation: editableAnnotation() }),
+      resolveAnchor: () => new DOMRect(250, 220, 150, 20),
+    });
+    expect(surface.style.getPropertyValue('--abyss-reading-height')).toBe('');
+    input?.focus();
+    expect(surface.style.getPropertyValue('--abyss-reading-height')).toBe('591px');
+    height = 255;
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(surface.style.getPropertyValue('--abyss-reading-lift')).toBe('0px');
+    });
+    width = 720;
+    window.dispatchEvent(new Event('resize'));
+    await vi.waitFor(() => {
+      expect(surface.style.getPropertyValue('--abyss-reading-height')).toBe('');
+    });
+    input?.blur();
+    height = 600;
+    input?.focus();
+    expect(surface.style.getPropertyValue('--abyss-reading-height')).toBe('600px');
+    editor.close();
+    expect(surface.style.getPropertyValue('--abyss-reading-lift')).toBe('');
+  } finally {
+    editor.destroy();
+    root.remove();
+    document.body.removeClass('is-mobile');
+  }
+});

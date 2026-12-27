@@ -1,4 +1,4 @@
-import { Platform, setIcon } from 'obsidian';
+import { drawCommentIndicator, type IndicatorPosition as Position } from '../comment-indicator.js';
 import { commentedAnnotationIds } from './pdf-annotations.js';
 import type { Mark, MarkupView } from './pdf-markup-geometry.js';
 
@@ -7,27 +7,8 @@ export interface AnnotationPageBox {
   readonly box: Pick<DOMRect, 'left' | 'top' | 'width' | 'height'>;
 }
 
-interface Position {
-  readonly page: HTMLElement;
-  readonly x: number;
-  readonly y: number;
-}
-
-function draw({ page, x, y }: Position, previous?: HTMLElement): HTMLElement {
-  const icon = previous ?? page.ownerDocument.createElement('span');
-  if (previous === undefined) {
-    icon.className = 'abyss-pdf-comment-indicator';
-    icon.setAttribute('role', 'img');
-    icon.setAttribute('aria-label', 'Has comment');
-    icon.setAttribute('data-no-tooltip', '');
-    // On dense pages a nested SVG per comment adds thousands of DOM nodes.
-    // Mobile uses a single CSS speech bubble with the same accessible label.
-    if (!Platform.isMobile) setIcon(icon, 'message-square-text');
-  }
-  icon.style.setProperty('--abyss-comment-x', `${100 * x}%`);
-  icon.style.setProperty('--abyss-comment-y', `${100 * y}%`);
-  if (icon.parentElement !== page) page.append(icon);
-  return icon;
+function draw(position: Position, previous?: HTMLElement): HTMLElement {
+  return drawCommentIndicator(position, 'abyss-pdf-comment-indicator', previous);
 }
 
 // Use the same PDF-to-page matrix as the SVG. No forced layout after painting a mark.

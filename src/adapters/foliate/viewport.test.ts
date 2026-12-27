@@ -762,3 +762,133 @@ it('matches a fixed-layout sheet by its load event when getContents omits the in
   expect(doc.defaultView?.CSS.highlights.has('book-arrival')).toBe(true);
   expect(doc.head.textContent).toContain('::highlight(book-arrival)');
 });
+
+it('shows a single visible comment indicator outside the publication and repaints on edit and scroll', async () => {
+  const { view, chapter, host, frame, pane } = await setup();
+  const doc = chapter(),
+    text = doc.querySelector('p')?.firstChild;
+  if (text == null) throw new Error('Missing text');
+  const indicator = () => host.querySelector('.abyss-book-comment-indicator');
+  vi.spyOn(window, 'requestAnimationFrame').mockImplementation((fn) =>
+    window.setTimeout(() => {
+      fn(performance.now());
+    }, 0),
+  );
+  const bounds = new DOMRect(0, 0, 500, 700);
+  vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(bounds);
+  const selection = vi.fn<(v: TextSelection | null) => void>();
+  view.selectionObserver.onSelection(selection);
+  const range = doc.createRange();
+  range.setStart(text, 0);
+  range.setEnd(text, 4);
+  doc.getSelection()?.addRange(range);
+  doc.dispatchEvent(new Event('selectionchange'));
+  const token = selection.mock.lastCall?.[0]?.token;
+  if (token == null) throw new Error('No selection');
+  const mark = await view.annotationInteraction?.commitSelection(token, {
+    kind: 'comment',
+    color: '#abcdef',
+    seed: 'note',
+  });
+  if (typeof mark !== 'object') throw new Error('No mark');
+  await expect.poll(() => indicator()?.getAttribute('aria-label')).toBe('Has comment');
+  expect(doc.body.textContent).toBe('hello 🌙 world');
+  bounds.width = 0;
+  pane.dispatchEvent(new Event('scroll'));
+  await expect.poll(indicator).toBeNull();
+  bounds.width = 500;
+  pane.dispatchEvent(new Event('scroll'));
+  await expect.poll(indicator).not.toBeNull();
+  view.annotationInteraction?.updateAnnotations({ annotations: [mark], comment: '  ' });
+  await expect.poll(indicator).toBeNull();
+  await view.annotationEditor?.undo();
+  await expect.poll(indicator).not.toBeNull();
+  await view.turn(1);
+  await expect.poll(indicator).toBeNull();
+});
+
+it('waits for a second touch before showing the toolbar and cancels delayed work on a page turn', async () => {
+  const { frame, chapter, events, pane } = await setup();
+  Object.defineProperty(frame, 'clientWidth', { value: 500 });
+  const tap = (screenX = 250) =>
+    chapter().body.dispatchEvent(
+      new PointerEvent('click', {
+        bubbles: true,
+        detail: 1,
+        pointerType: 'touch',
+        screenX,
+        clientX: screenX,
+        screenY: 150,
+      }),
+    );
+  vi.useFakeTimers();
+  try {
+    events.mockClear();
+    tap();
+    tap(254);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(events.mock.calls.filter(([e]) => e.type === 'reading-tap')).toEqual([
+      [{ type: 'reading-tap', count: 2 }],
+    ]);
+    tap();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(events).toHaveBeenLastCalledWith({ type: 'reading-tap', count: 1 });
+    events.mockClear();
+    tap();
+    const range = chapter().createRange();
+    range.selectNodeContents(chapter().body);
+    Object.assign(pane, { pendingScroll: () => ({ index: 0, range }) });
+    pane.dispatchEvent(new Event('scroll'));
+    pane.dispatchEvent(
+      new CustomEvent('relocate', { detail: { index: 0, range, reason: 'scroll', fraction: 0.1 } }),
+    );
+    await vi.advanceTimersByTimeAsync(400);
+    expect(events).not.toHaveBeenCalledWith({ type: 'reading-tap', count: 1 });
+    tap();
+    tap(490);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(events).not.toHaveBeenCalledWith({ type: 'reading-tap', count: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('accepts short pen taps on mobile without turning pages or combining a pen and a finger', async () => {
+  document.body.addClass('is-mobile');
+  onTestFinished(() => {
+    document.body.removeClass('is-mobile');
+  });
+  const { frame, chapter, events, view } = await setup();
+  Object.defineProperty(frame, 'clientWidth', { value: 500 });
+  const doc = chapter();
+  Object.assign(doc, { caretPositionFromPoint: () => null, caretRangeFromPoint: () => null });
+  const tap = (pointerType = 'pen', clientX = 490) => {
+    for (const type of ['pointerdown', 'pointerup', 'click'])
+      doc.body.dispatchEvent(
+        new PointerEvent(type, {
+          bubbles: true,
+          detail: 1,
+          isPrimary: true,
+          pointerType,
+          clientX,
+          screenX: clientX,
+        }),
+      );
+  };
+  vi.useFakeTimers();
+  try {
+    tap();
+    tap();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(view.readingAnchor).toBeNull();
+    expect(events).toHaveBeenLastCalledWith({ type: 'reading-tap', count: 2 });
+    events.mockClear();
+    tap('touch', 250);
+    tap('pen', 250);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(events).not.toHaveBeenCalledWith({ type: 'reading-tap', count: 2 });
+    expect(events).toHaveBeenLastCalledWith({ type: 'reading-tap', count: 1 });
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -2171,3 +2171,26 @@ it('tracks keyboard changes without ResizeObserver and disconnects on unload', a
     vi.unstubAllGlobals();
   }
 });
+
+it('enters reading mode from an embedded reader and toggles the toolbar only in reading mode', () => {
+  document.body.addClass('is-mobile');
+  const host = document.body.createDiv(),
+    shell = new ReaderShell(host);
+  Object.assign(shell.root, { showPopover: vi.fn(), hidePopover: vi.fn() });
+  try {
+    shell.readingTap(1);
+    expect(shell.root.hasAttribute('data-reading-controls')).toBe(false);
+    shell.readingTap(2);
+    expect(shell.root.hasAttribute('popover')).toBe(true);
+    shell.readingTap(1);
+    expect(shell.root.hasAttribute('data-reading-controls')).toBe(true);
+    shell.readingTap(1);
+    expect(shell.root.hasAttribute('data-reading-controls')).toBe(false);
+    shell.readingTap(2);
+    expect(shell.root.hasAttribute('popover')).toBe(false);
+  } finally {
+    shell.destroy();
+    host.remove();
+    document.body.removeClass('is-mobile');
+  }
+});

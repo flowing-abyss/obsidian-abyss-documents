@@ -8203,7 +8203,7 @@
   z-index: 0;
 }
 
-.abyss-documents .abyss-pdf-comment-indicator {
+.abyss-documents :is(.abyss-pdf-comment-indicator, .abyss-book-comment-indicator) {
   --icon-size: 15px;
   --icon-stroke: 2px;
 
@@ -8220,7 +8220,7 @@
   user-select: none;
 }
 
-.abyss-documents .abyss-pdf-comment-indicator:empty {
+.abyss-documents :is(.abyss-pdf-comment-indicator, .abyss-book-comment-indicator):empty {
   background:
     linear-gradient(currentcolor, currentcolor) 50% 30% / 56% 10% no-repeat,
     linear-gradient(currentcolor, currentcolor) 38% 54% / 40% 10% no-repeat,
@@ -8231,7 +8231,10 @@
 }
 
 /* Fill the Lucide speech bubble and keep the text strokes legible. */
-.abyss-documents .abyss-pdf-comment-indicator .svg-icon > :first-child {
+.abyss-documents
+  :is(.abyss-pdf-comment-indicator, .abyss-book-comment-indicator)
+  .svg-icon
+  > :first-child {
   stroke: var(--interactive-accent);
   fill: var(--interactive-accent);
 }
@@ -8426,6 +8429,12 @@
 
 .abyss-documents [data-translation-only] > .abyss-annotation-editor-actions {
   grid-row: 1;
+}
+
+.abyss-documents .abyss-book-surface {
+  position: relative;
+  height: var(--abyss-reading-height, 100%);
+  translate: 0 var(--abyss-reading-lift, 0);
 }
 
 .abyss-documents .abyss-book-frame {

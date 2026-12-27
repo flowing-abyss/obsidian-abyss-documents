@@ -121,11 +121,7 @@ export class ReaderShell implements AnnotationInteractionHost {
         tool: () => this.annotationToolbar?.tool ?? 'select',
         reading: () => this.root.hasAttribute('popover'),
         hideControlsOrReveal: () => {
-          if (this.annotationEditor.isOpen) return false;
-          if (this.sidebar?.isOpen !== true)
-            return !this.root.toggleAttribute('data-reading-controls');
-          this.closeSidebar();
-          return false;
+          return this.toggleReadingControls();
         },
         turn: (side) => {
           this.intentHandler({ type: side === 1 ? 'next-page' : 'previous-page' });
@@ -194,7 +190,10 @@ export class ReaderShell implements AnnotationInteractionHost {
   configureSurface(features: ReaderFeatures, targets: AnnotationTargets | undefined): void {
     this.targets = targets;
     this.toolbar.setFeatures(features);
-    this.annotationEditor.setAnnotationTargets(targets);
+    this.annotationEditor.setAnnotationTargets(
+      targets,
+      features.reflow === true ? this.documentHost : undefined,
+    );
   }
 
   get features(): ReaderFeatures {
@@ -687,11 +686,18 @@ export class ReaderShell implements AnnotationInteractionHost {
     this.intentHandler({ type: event.shiftKey ? 'redo-annotation' : 'undo-annotation' });
   }
 
+  private toggleReadingControls(): boolean {
+    if (this.annotationEditor.isOpen) return false;
+    if (this.sidebar?.isOpen !== true) return !this.root.toggleAttribute('data-reading-controls');
+    this.closeSidebar();
+    return false;
+  }
+
   readingTap(count: 1 | 2): void {
-    if (!this.root.hasAttribute('popover') || this.annotationEditor.isOpen) return;
-    if (count === 2) this.setReadingMode(false);
-    else if (this.sidebar?.isOpen === true) this.closeSidebar();
-    else this.root.toggleAttribute('data-reading-controls');
+    if (this.annotationEditor.isOpen || hasOpenReaderMenu(this.root)) return;
+    const reading = this.root.hasAttribute('popover');
+    if (count === 2) this.setReadingMode(!reading);
+    else if (reading) this.toggleReadingControls();
   }
 
   setReadingMode(enabled: boolean): void {
