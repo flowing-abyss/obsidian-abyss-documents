@@ -48,7 +48,7 @@ export function assertLocalOnlyBundle(source: string): void {
   }
   for (const external of source.matchAll(EXTERNAL_REQUIRE)) {
     const moduleName = external[1];
-    if (moduleName !== 'obsidian') {
+    if (moduleName !== 'obsidian' && moduleName !== '@codemirror/view') {
       throw new Error(
         `Unapproved external module is forbidden in the local-only Community package: ${moduleName ?? 'unknown'}`,
       );

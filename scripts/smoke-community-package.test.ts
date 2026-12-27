@@ -73,6 +73,15 @@ describe('stageCommunityPackage', () => {
     },
   );
 
+  it('allows the host CodeMirror view without admitting other external modules', () => {
+    expect(() => {
+      assertLocalOnlyBundle('const { EditorView } = require("@codemirror/view");');
+    }).not.toThrow();
+    expect(() => {
+      assertLocalOnlyBundle('require("@codemirror/view"); require("@codemirror/view-extra");');
+    }).toThrow('external module');
+  });
+
   it('rejects unguarded desktop OCR requires', () => {
     expect(() => {
       assertLocalOnlyBundle(
