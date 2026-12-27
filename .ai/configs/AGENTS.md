@@ -1,6 +1,6 @@
 # Abyss Documents
 
-An Obsidian plugin for reading and annotating PDFs. `src/main.ts` connects the
+An Obsidian plugin for reading and annotating documents. `src/main.ts` connects the
 reader and format adapters through `src/document-core/`.
 
 ## Before editing
@@ -22,8 +22,8 @@ This repository is bound to **Abyss Documents**. For “this task”, always cal
 - Keep the status in sync with the work. Signal when the user's review is
   needed and update it again when work resumes. Close the task automatically
   once the final changes are pushed and all agreed work is complete.
-- Keep lasting context in the description. Use Markdown links with short,
-  descriptive labels for key resources the user is likely to revisit.
+- Keep descriptions to one phrase clarifying the title or a compact line of
+  Markdown links. Link only to web pages or vault notes. Omit if unnecessary.
 - Comment briefly on request or for key findings and decisions. For longer
   research, link to an Obsidian note in the comment. Skip routine logs.
 
