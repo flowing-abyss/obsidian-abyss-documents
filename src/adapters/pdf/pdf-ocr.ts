@@ -23,7 +23,27 @@ async function waitForWorker<T>(work: Promise<T>, signal: AbortSignal): Promise<
 }
 
 export function pdfOcr(current: PDFDocumentProxy, lib: PdfRuntime['pdfjsLib']): DocumentOcr {
+  // Keep only a text-presence flag per page for this PDF.js document.
+  const textPages = new Map<number, boolean>();
   return {
+    async inspect(index, signal) {
+      let withText = 0;
+      for (let i = 0; i < current.numPages; i++) {
+        signal.throwIfAborted();
+        if (!textPages.has(i)) {
+          const page = await current.getPage(i + 1);
+          signal.throwIfAborted();
+          const text = await page.getTextContent({ disableNormalization: true });
+          signal.throwIfAborted();
+          textPages.set(
+            i,
+            text.items.some((item) => 'str' in item && item.str.trim().length > 0),
+          );
+        }
+        if (textPages.get(i) === true) withText++;
+      }
+      return { total: current.numPages, withText, currentHasText: textPages.get(index) === true };
+    },
     async sample(index, canvas, signal) {
       const page = await current.getPage(index + 1);
       signal.throwIfAborted();

@@ -23,9 +23,22 @@ function setup(saved: unknown = null) {
   Object.assign(app, { loadLocalStorage: () => saved, saveLocalStorage: save });
   const owner = new AbortController();
   const sample = vi.fn(async () => new Uint8Array([5]));
-  const ctx = { pageIndex: 2, signal: owner.signal, engine: { sample } } as unknown as OcrContext;
+  const inspect = vi.fn(async (_page: number, _signal: AbortSignal) => ({
+    total: 8,
+    withText: 2,
+    currentHasText: false,
+  }));
+  const ctx = {
+    pageIndex: 2,
+    signal: owner.signal,
+    engine: { sample, inspect },
+  } as unknown as OcrContext;
   const tools = {
-    probeOcr: vi.fn(async () => ({ version: '17.16.0', languages: ['eng', 'rus'] })),
+    probeOcr: vi.fn(async () => ({
+      version: '17.16.0',
+      executable: '/opt/homebrew/bin/ocrmypdf',
+      languages: ['eng', 'rus'],
+    })),
     detectScript: vi.fn(async (): Promise<string | null> => 'Cyrillic'),
     recognizePdf: vi.fn(async () => new Uint8Array([9])),
   };
@@ -51,7 +64,7 @@ function setup(saved: unknown = null) {
       expect(button('start').disabled).toBe(false);
     });
   };
-  return { modal, tools, save, owner, sample, start, show, control, button };
+  return { modal, tools, save, owner, sample, inspect, start, show, control, button };
 }
 
 it('suggests a local model and remembers a sibling destination in one dialog', async () => {
@@ -83,17 +96,26 @@ it('loads device choices and rechecks the executable after a change', async () =
   const f = setup({ copy: true, path: '/opt/ocrmypdf' });
   await f.show();
   expect(f.control('Save to').value).toBe('copy');
+  f.button('change').click();
   const path = f.control('OCRmyPDF path');
+  expect(path.hidden).toBe(false);
+  expect(path).toBe(document.activeElement);
   expect(path.value).toBe('/opt/ocrmypdf');
   path.value = '/other';
   path.dispatchEvent(new Event('input'));
   expect(f.modal.contentEl.querySelector('input[type=checkbox]')).toBeNull();
   expect(f.button('start').disabled).toBe(true);
   path.dispatchEvent(new Event('change'));
+  expect(f.tools.probeOcr).toHaveBeenCalledOnce();
+  path.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true }));
+  expect(f.tools.probeOcr).toHaveBeenCalledOnce();
+  path.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
   await vi.waitFor(() => {
     expect(f.button('start').disabled).toBe(false);
   });
   expect(f.tools.probeOcr).toHaveBeenLastCalledWith('/other', expect.any(AbortSignal));
+  expect(f.tools.probeOcr).toHaveBeenCalledTimes(2);
+  expect(document.activeElement).toBe(f.button('change'));
   f.control('rus').click();
   expect(f.button('start').disabled).toBe(true);
   f.modal.onClose();
@@ -107,6 +129,7 @@ it('does not publish stale detections or reset manual selection after a retest',
   await vi.waitFor(() => {
     expect(f.tools.detectScript).toHaveBeenCalledOnce();
   });
+  f.button('change').click();
   f.button('test').click();
   await vi.waitFor(() => {
     expect(f.control('rus').checked).toBe(true);
@@ -114,6 +137,7 @@ it('does not publish stale detections or reset manual selection after a retest',
   f.control('eng').click();
   f.control('rus').click();
   gate.resolve('Cyrillic');
+  f.button('change').click();
   f.button('test').click();
   await vi.waitFor(() => {
     expect(f.button('start').disabled).toBe(false);
@@ -133,6 +157,9 @@ it('shows missing binaries and supports retry when detection fails', async () =>
     expect(f.modal.contentEl.textContent).toContain('Install OCRmyPDF.');
   });
   expect(f.button('start').disabled).toBe(true);
+  expect(f.control('OCRmyPDF path').hidden).toBe(false);
+  expect(f.control('OCRmyPDF path').placeholder).toContain('ocrmypdf');
+  expect(f.button('test').hidden).toBe(false);
   f.sample.mockRejectedValueOnce(new Error('blank'));
   f.button('test').click();
   await vi.waitFor(() => {
@@ -207,7 +234,12 @@ it('discards unavailable selections when changing installations', async () => {
   const f = setup();
   await f.show();
   f.control('eng').click();
-  f.tools.probeOcr.mockResolvedValue({ version: '17', languages: ['deu'] });
+  f.button('change').click();
+  f.tools.probeOcr.mockResolvedValue({
+    version: '17',
+    executable: '/usr/bin/ocrmypdf',
+    languages: ['deu'],
+  });
   f.button('test').click();
   await vi.waitFor(() => {
     expect(f.control('deu').checked).toBe(false);
@@ -234,4 +266,156 @@ it('reports a cleanup failure even if recognition was cancelled', async () => {
   await vi.waitFor(() => {
     expect(notices).toHaveBeenCalled();
   });
+});
+
+it('collapses a verified executable, shows document coverage, and keeps copy settings unlocked', async () => {
+  const f = setup();
+  await f.show();
+  expect(f.control('OCRmyPDF path').hidden).toBe(true);
+  expect(f.button('test').hidden).toBe(true);
+  expect(f.button('change').hidden).toBe(false);
+  expect(f.modal.contentEl.querySelector('.abyss-ocr-engine')?.textContent).toContain(
+    'OCRmyPDF 17.16.0',
+  );
+  expect(f.control('Pages').textContent).toContain('Pages without text (6)');
+  expect(f.modal.contentEl.querySelector('[role=status]')?.textContent).toBe(
+    'Text on 2 of 8 pages',
+  );
+  expect(f.inspect).toHaveBeenCalledWith(2, expect.any(AbortSignal));
+  f.button('change').click();
+  expect(f.control('OCRmyPDF path').placeholder).toContain('/opt/homebrew/bin/ocrmypdf');
+  expect(f.button('test').hidden).toBe(false);
+  expect(f.button('start').disabled).toBe(true);
+  f.button('test').click();
+  await vi.waitFor(() => {
+    expect(f.button('start').disabled).toBe(false);
+  });
+  expect(f.inspect).toHaveBeenCalledOnce();
+  f.modal.onClose();
+});
+
+it('blocks redundant recognition on a fully searchable file even after editing languages', async () => {
+  const f = setup();
+  f.inspect.mockResolvedValue({ total: 8, withText: 8, currentHasText: true });
+  f.modal.onOpen();
+  await vi.waitFor(() => {
+    expect(f.modal.contentEl.textContent).toContain('All 8 pages have text');
+    expect(f.control('rus').checked).toBe(true);
+  });
+  expect(f.sample).not.toHaveBeenCalled();
+  expect(f.tools.detectScript).not.toHaveBeenCalled();
+  f.control('eng').click();
+  expect(f.button('start').disabled).toBe(true);
+  f.button('start').click();
+  expect(f.start).not.toHaveBeenCalled();
+  f.modal.onClose();
+});
+it('explains an already searchable current page without blocking other pages', async () => {
+  const f = setup();
+  f.inspect.mockResolvedValue({ total: 8, withText: 1, currentHasText: true });
+  await f.show();
+  const select = f.control('Pages');
+  select.value = 'page';
+  select.dispatchEvent(new Event('change'));
+  expect(f.modal.contentEl.textContent).toContain('Page 3 already has text');
+  expect(f.button('start').disabled).toBe(true);
+  select.value = 'all';
+  select.dispatchEvent(new Event('change'));
+  expect(f.button('start').disabled).toBe(false);
+  f.modal.onClose();
+});
+it('reports image-only pages and falls back to safe skipping on inspection failure', async () => {
+  const f = setup();
+  f.inspect.mockResolvedValue({ total: 24, withText: 0, currentHasText: false });
+  await f.show();
+  expect(f.modal.contentEl.textContent).toContain('Text on 0 of 24 pages');
+  f.modal.onClose();
+  const g = setup();
+  vi.spyOn(console, 'warn').mockImplementation(() => {});
+  g.inspect.mockRejectedValue(new Error('unreadable'));
+  await g.show();
+  expect(g.modal.contentEl.textContent).toContain('Pages with text will be skipped');
+  g.modal.onClose();
+});
+it('does not replace a failed connection with late statistics and stops inspection on close', async () => {
+  const f = setup();
+  const gate = deferred<{ total: number; withText: number; currentHasText: boolean }>();
+  f.inspect.mockReturnValueOnce(gate.promise);
+  f.tools.probeOcr.mockRejectedValueOnce(new Error('Missing binary'));
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  f.modal.onOpen();
+  await vi.waitFor(() => {
+    expect(f.modal.contentEl.textContent).toContain('Missing binary');
+  });
+  gate.resolve({ total: 2, withText: 2, currentHasText: true });
+  await Promise.resolve();
+  expect(f.modal.contentEl.textContent).toContain('Missing binary');
+  f.modal.onClose();
+  expect(f.inspect.mock.calls[0]?.[1].aborted).toBe(true);
+});
+
+it.each([
+  [true, 'This page already has text. No OCR needed.'],
+  [false, 'No text found on this page.'],
+] as const)('reports a single page with text = %s', async (hasText, message) => {
+  const f = setup();
+  f.inspect.mockResolvedValue({ total: 1, withText: Number(hasText), currentHasText: hasText });
+  f.modal.onOpen();
+  await vi.waitFor(() => {
+    expect(f.modal.contentEl.textContent).toContain(message);
+  });
+  expect(f.button('start').disabled).toBe(hasText);
+  f.modal.onClose();
+});
+
+it('waits for the page check before offering to run OCR', async () => {
+  const f = setup();
+  const gate = deferred<Awaited<ReturnType<typeof f.inspect>>>();
+  f.inspect.mockReturnValueOnce(gate.promise);
+  f.modal.onOpen();
+  await vi.waitFor(() => {
+    expect(f.modal.contentEl.textContent).toContain('Checking pages for text…');
+  });
+  expect(f.button('start').disabled).toBe(true);
+  gate.resolve({ total: 8, withText: 0, currentHasText: false });
+  await vi.waitFor(() => {
+    expect(f.button('start').disabled).toBe(false);
+  });
+  f.modal.onClose();
+});
+
+it('ignores a page check that finishes after the dialog closes', async () => {
+  const f = setup();
+  const gate = deferred<Awaited<ReturnType<typeof f.inspect>>>();
+  f.inspect.mockReturnValueOnce(gate.promise);
+  f.modal.onOpen();
+  const select = f.control('Pages');
+  f.modal.onClose();
+  gate.resolve({ total: 8, withText: 8, currentHasText: true });
+  await Promise.resolve();
+  expect(select.textContent).not.toContain('Pages without text (0)');
+});
+
+it('keeps focus and page status when a superseded binary lookup fails late', async () => {
+  const f = setup();
+  await f.show();
+  const gate = deferred<Awaited<ReturnType<typeof f.tools.probeOcr>>>();
+  const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  f.tools.probeOcr.mockReturnValueOnce(gate.promise);
+  f.button('change').click();
+  f.button('test').click();
+  f.control('Pages').focus();
+  f.button('test').click();
+  await vi.waitFor(() => {
+    expect(f.button('start').disabled).toBe(false);
+  });
+  expect(document.activeElement).toBe(f.control('Pages'));
+  gate.reject(new Error('Old executable missing'));
+  await vi.waitFor(() => {
+    expect(log).toHaveBeenCalled();
+  });
+  expect(f.modal.contentEl.querySelector('[role=status]')?.textContent).toBe(
+    'Text on 2 of 8 pages',
+  );
+  f.modal.onClose();
 });

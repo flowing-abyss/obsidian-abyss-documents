@@ -43,7 +43,7 @@ async function fixture() {
     offerRecovery,
     file,
     pageIndex: 1,
-    engine: { sample: vi.fn(), process },
+    engine: { inspect: vi.fn(), sample: vi.fn(), process },
     flush: async () => original,
     ready,
     refresh,

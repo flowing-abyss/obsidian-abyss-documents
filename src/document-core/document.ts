@@ -185,7 +185,14 @@ export interface DocumentViewport {
   destroy(): Promise<void>;
 }
 
+export interface DocumentTextCoverage {
+  readonly total: number;
+  readonly withText: number;
+  readonly currentHasText: boolean;
+}
+
 export interface DocumentOcr {
+  inspect(index: number, signal: AbortSignal): Promise<DocumentTextCoverage>;
   sample(index: number, canvas: HTMLCanvasElement, signal: AbortSignal): Promise<Uint8Array>;
   process(
     original: Uint8Array,

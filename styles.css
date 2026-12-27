@@ -9016,7 +9016,42 @@
   border: 0;
 }
 
-.abyss-documents.abyss-ocr :is(.abyss-ocr-help, [role='status']) {
+.abyss-documents.abyss-ocr .abyss-ocr-engine {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+  min-height: var(--input-height);
+  padding-block: var(--size-4-2) var(--size-4-4);
+}
+
+.abyss-documents.abyss-ocr .abyss-ocr-name {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+  margin-inline-end: auto;
+  font-size: var(--font-ui-medium);
+}
+
+.abyss-documents.abyss-ocr .abyss-ocr-check {
+  display: none;
+  color: var(--text-success);
+}
+
+.abyss-documents.abyss-ocr .is-connected .abyss-ocr-check {
+  display: flex;
+}
+
+.abyss-documents.abyss-ocr .abyss-ocr-engine [hidden] {
+  display: none;
+}
+
+.abyss-documents.abyss-ocr .setting-item {
+  align-items: center;
+  padding-block: var(--size-4-3);
+}
+
+.abyss-documents.abyss-ocr [role='status'] {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
   margin-block: var(--size-4-2);

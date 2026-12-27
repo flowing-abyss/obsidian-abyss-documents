@@ -111,3 +111,28 @@ it.each(['prepare', 'graft'])(
     await result;
   },
 );
+
+it('counts only nonempty text and reuses the result on the same PDF', async () => {
+  const getPage = vi.fn(async (number: number) => ({
+    getTextContent: async () => ({
+      items: [{ str: number === 2 ? 'text' : '  ' }, { type: 'endMarkedContent' }],
+    }),
+  }));
+  const engine = pdfOcr({ numPages: 3, getPage } as never, {} as never);
+  const signal = new AbortController().signal;
+  expect(await engine.inspect(1, signal)).toEqual({ total: 3, withText: 1, currentHasText: true });
+  expect(await engine.inspect(2, signal)).toEqual({ total: 3, withText: 1, currentHasText: false });
+  expect(getPage).toHaveBeenCalledTimes(3);
+});
+it('does not keep scanning pages after closing the dialog', async () => {
+  const abort = new AbortController();
+  const getPage = vi.fn(async () => ({
+    getTextContent: async () => {
+      abort.abort();
+      return { items: [] };
+    },
+  }));
+  const engine = pdfOcr({ numPages: 35, getPage } as never, {} as never);
+  await expect(engine.inspect(0, abort.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(getPage).toHaveBeenCalledOnce();
+});

@@ -20,6 +20,7 @@ def get_progressbar_class():
 `;
 
 interface Installation {
+  executable: string;
   version: string;
   languages: readonly string[];
 }
@@ -49,7 +50,7 @@ async function probe(job: OcrSession): Promise<Installation> {
   const models = await command(job, { tool: 'tesseract', args: ['--list-langs'] });
   const languages = models.split(/\r?\n/u).filter(isLanguageModel);
   if (languages.length === 0) throw new Error('Install a Tesseract language model and test again.');
-  return { version, languages };
+  return { executable: job.ocrmypdf, version, languages };
 }
 
 export function probeOcr(path: string, signal: AbortSignal): Promise<Installation> {

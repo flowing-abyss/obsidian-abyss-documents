@@ -102,6 +102,7 @@ describe('desktop OCR', () => {
   it('probes version and only installed, safe language models', async () => {
     await expect(probeOcr(path, controller.signal)).resolves.toEqual({
       version,
+      executable: path,
       languages: ['rus', 'eng'],
     });
   });

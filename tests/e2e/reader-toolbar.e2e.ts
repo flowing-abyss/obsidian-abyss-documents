@@ -351,7 +351,22 @@ describe('reader compact toolbar', () => {
     await chooseMenuOption('OCR…');
     const dialog = $('.modal .abyss-ocr');
     await dialog.waitForDisplayed();
-    await expect(dialog.$('[data-action="test"]')).toHaveText('Test connection');
+    const change = dialog.$('[data-action="change"]');
+    const test = dialog.$('[data-action="test"]');
+    await browser.waitUntil(
+      async () => (await change.isDisplayed()) || (await test.isDisplayed()),
+      { timeout: 35_000 },
+    );
+    await expect(dialog.$('[aria-label="Pages"] option[value="all"]')).toHaveText(
+      'Pages without text (0)',
+    );
+    await expect(dialog.$('[data-action="start"]')).toBeDisabled();
+    if (await change.isDisplayed()) {
+      await expect(test).not.toBeDisplayed();
+      await change.click();
+    }
+    await expect(test).toHaveText('Test connection');
+    await expect(dialog.$('[aria-label="OCRmyPDF path"]')).toBeDisplayed();
     await expect(dialog.$('[data-action="start"]')).toHaveText('Start');
     await expect(dialog.$('[aria-label="Pages"]')).toHaveValue('all');
     await expect(dialog.$('[aria-label="Save to"]')).toHaveValue('original');
