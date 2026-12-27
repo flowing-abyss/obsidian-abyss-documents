@@ -583,3 +583,45 @@
   color: var(--text-normal);
   white-space: pre-wrap;
 }
+
+.abyss-documents.abyss-ocr .abyss-ocr-settings {
+  min-inline-size: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+
+.abyss-documents.abyss-ocr :is(.abyss-ocr-help, [role='status']) {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  margin-block: var(--size-4-2);
+}
+
+.abyss-documents.abyss-ocr .setting-item-control {
+  flex-wrap: wrap;
+  gap: var(--size-4-2);
+}
+
+.abyss-documents.abyss-ocr [type='text'] {
+  flex: 1 1 9em;
+  min-width: 0;
+}
+
+.abyss-documents.abyss-ocr .abyss-ocr-progress {
+  inline-size: 100%;
+}
+
+.abyss-documents .abyss-ocr-languages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-1) var(--size-4-3);
+  max-block-size: 9em;
+  overflow: auto;
+}
+
+.abyss-documents .abyss-ocr-languages .abyss-ocr-language {
+  display: inline-flex;
+  align-items: center;
+  font-size: var(--font-ui-small);
+  min-height: var(--input-height);
+}

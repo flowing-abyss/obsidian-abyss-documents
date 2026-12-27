@@ -23,6 +23,7 @@ export type ReaderToolbarIntent =
       readonly type: 'edit-preferences';
       readonly section: 'palette' | 'custom' | 'tools' | 'annotationFormat' | 'translation';
     }
+  | { readonly type: 'ocr' }
   | { readonly type: 'toggle-image-inversion' }
   | { readonly type: 'toggle-sidebar' }
   | { readonly type: 'go-to-page'; readonly pageIndex: number }
@@ -234,6 +235,7 @@ export class ReaderToolbar {
 
   private hasDocumentActions(features: ReaderFeatures): boolean {
     return (
+      features.ocr === true ||
       features.exportAnnotations ||
       (this.preferences !== undefined && (features.writable || features.translation === true))
     );
@@ -474,7 +476,23 @@ export class ReaderToolbar {
         add('annotationFormat', title);
       }
     }
+    this.addOcrChoice(menu);
     if (exportAnnotations) this.addExportChoice(menu);
+  }
+
+  private addOcrChoice(menu: Menu): void {
+    if (this.available.ocr === true) {
+      const { title, preview } = this.previewTitle('ocr', 'OCR…');
+      setIcon(preview, 'scan-text');
+      menu.addItem((item) =>
+        item
+          .setTitle(title)
+          .setSection('abyss-documents-actions')
+          .onClick(() => {
+            this.onIntent({ type: 'ocr' });
+          }),
+      );
+    }
   }
 
   private paletteTitle(palette: readonly AnnotationPaletteEntry[]): DocumentFragment {

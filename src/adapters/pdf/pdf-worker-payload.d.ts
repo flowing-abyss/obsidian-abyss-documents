@@ -6,10 +6,10 @@ declare module 'pdfjs-dist/legacy/build/pdf.mjs' {
   export * from 'pdfjs-dist';
 }
 
-declare module 'pdfjs-dist/legacy/build/pdf.worker.mjs?gzip-base64' {
-  const compressedWorkerBase64: string;
+declare module 'pdfjs-dist/legacy/build/pdf.worker.mjs?gzip-z85' {
+  const compressedWorker: string;
 
-  export default compressedWorkerBase64;
+  export default compressedWorker;
   export const openjpeg: string;
   export const jbig2: string;
 }

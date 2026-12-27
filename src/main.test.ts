@@ -19,6 +19,8 @@ import type { DocumentAnnotation } from './document-core/annotations.js';
 import type { DocumentSession, DocumentViewport } from './document-core/document.js';
 import { DocumentSaveCoordinator } from './document-core/save-coordinator.js';
 import AbyssDocumentsPlugin from './main.js';
+import type { OcrContext, OcrJob } from './ocr/ocr-job.js';
+import * as ocrJobs from './ocr/ocr-job.js';
 import { DEFAULT_DATA, type PluginData } from './plugin-data.js';
 import { readerPerformanceSnapshot } from './reader-performance.js';
 import {
@@ -31,6 +33,7 @@ import {
   type ReaderViewController,
 } from './reader/document-view.js';
 import { LinkSuggestionService } from './reader/link-suggestions.js';
+import { OcrModal } from './reader/ocr-modal.js';
 import { ReaderController } from './reader/reader-controller.js';
 import { ReaderPreferencesModal } from './reader/reader-preferences.js';
 import type { ReaderShell } from './reader/reader-shell.js';
@@ -1669,4 +1672,24 @@ describe('AbyssDocumentsPlugin', () => {
     });
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
+});
+
+it('opens OCR from the invoking reader and targets its leaf for the result', async () => {
+  const { plugin, view } = await loadedReader(DEFAULT_DATA, documentSession('ocr'));
+  const open = vi.spyOn(OcrModal.prototype, 'open').mockImplementation(() => {});
+  const services = (
+    view as unknown as { controller: { services: { openOcr: (context: OcrContext) => void } } }
+  ).controller.services;
+  const context = { pageIndex: 1, signal: new AbortController().signal } as OcrContext;
+  services.openOcr(context);
+  expect(open).toHaveBeenCalledOnce();
+  const dialog = open.mock.contexts[0] as { run: (job: OcrJob) => Promise<boolean> };
+  const run = vi.spyOn(ocrJobs, 'runOcr').mockResolvedValue(true);
+  await dialog.run({} as OcrJob);
+  const publication = run.mock.calls[0]?.[0];
+  const file = pdfFile(plugin.app as unknown as App);
+  const openFile = vi.spyOn(view.leaf, 'openFile').mockResolvedValue(undefined);
+  await publication?.open(file);
+  expect(openFile).toHaveBeenCalledWith(file);
+  plugin.unload();
 });

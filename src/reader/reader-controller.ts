@@ -41,6 +41,7 @@ import {
   SaveConflictError,
   isNativeRecoverySource,
   isNativeSaveRecoveryFailure,
+  tokensEqual,
   type BaseToken,
   type DocumentSaveCoordinator,
   type NativeDocumentSaveRequest,
@@ -49,6 +50,7 @@ import {
   type VerifiedReloadListener,
   type VerifiedReloadSource,
 } from '../document-core/save-coordinator.js';
+import type { OcrContext } from '../ocr/ocr-job.js';
 import {
   beginReaderTimedOperation,
   incrementReaderCounter,
@@ -190,6 +192,7 @@ const DEFAULT_PROFILE_STATE: ReaderProfileState = {
 };
 
 interface ReaderControllerServices {
+  readonly openOcr?: (context: OcrContext) => void;
   readonly translation?: TranslationService;
   readonly editPreferences?: (
     section: 'tools' | 'palette' | 'custom' | 'annotationFormat' | 'translation',
@@ -428,6 +431,7 @@ export class ReaderController {
   private cancelPositionTimer: (() => void) | null = null;
   private nativeSaveSession: NativeEditableSaveSession | null = null;
   private autosave: AutosaveScheduler | null = null;
+  private ocrAbort?: AbortController;
   private saveAbort: AbortController | null = null;
   private recoveryAbort: AbortController | null = null;
   private unregisterSaveBroadcast: (() => void) | null = null;
@@ -479,6 +483,7 @@ export class ReaderController {
   }
 
   private requestOpen(file: TFile, host: HTMLElement, discardCurrent: boolean): Promise<void> {
+    this.cancelOcr();
     this.clearTranslation();
     this.lifecycleRequestGeneration += 1;
     this.activeOpen?.abort();
@@ -488,6 +493,7 @@ export class ReaderController {
   }
 
   async close(): Promise<void> {
+    this.cancelOcr();
     this.clearTranslation();
     // Capture a pending scroll while the host can still be measured.
     const ownsPosition = this.ownsReadingPosition();
@@ -621,20 +627,24 @@ export class ReaderController {
     );
   }
 
-  async saveDocument(): Promise<void> {
+  private commitTextEdit(): void {
+    if (this.shell?.features.writable === true)
+      annotationInteractionOf(this.viewport)?.commitNativeTextEdit?.();
+  }
+
+  async saveDocument(includePosition = true): Promise<void> {
     if (!this.canSaveDocument()) return;
     if (this.deletingRows.size > 0) await this.deletionQueue;
     this.manualSaveOverrideDepth += 1;
     this.wakeDeferredAutomaticSave();
     try {
-      if (this.shell?.features.writable === true)
-        annotationInteractionOf(this.viewport)?.commitNativeTextEdit?.();
+      this.commitTextEdit();
       if ((await this.shell?.flushAnnotationEditor()) === false)
         throw new DOMException(
           'The annotation editor still has changes that could not be persisted.',
           'InvalidStateError',
         );
-      this.queueReadingPosition();
+      if (includePosition) this.queueReadingPosition();
       await this.autosave?.flush();
     } finally {
       this.manualSaveOverrideDepth -= 1;
@@ -2084,6 +2094,7 @@ export class ReaderController {
   }
 
   private detachCurrent(): () => Promise<void> {
+    this.cancelOcr();
     const viewport = this.viewport;
     const session = this.session;
     const shell = this.shell;
@@ -2237,14 +2248,16 @@ export class ReaderController {
     const features = this.shell?.features;
     if (features === undefined || this.session === null) return;
     if (isAnnotationToolbarIntent(intent)) {
-      if (features.writable) this.handleAnnotationToolbarIntent(intent);
+      this.handleAnnotationToolbarIntent(intent, features.writable);
       return;
     }
+
     if (intent.type === 'edit-preferences') {
       this.editPreferences(intent.section, features);
       return;
     }
     const allowed = {
+      ocr: features.ocr === true,
       'export-annotations': features.exportAnnotations,
       'toggle-image-inversion': features.appearance,
       'toggle-sidebar': true,
@@ -2258,6 +2271,10 @@ export class ReaderController {
       'set-layout': features.layout,
     };
     if (!allowed[intent.type]) return;
+    if (intent.type === 'ocr') {
+      this.openOcr();
+      return;
+    }
     if (intent.type === 'export-annotations') {
       this.exportAnnotations();
       return;
@@ -2276,7 +2293,10 @@ export class ReaderController {
     intent: Exclude<
       ReaderShellIntent,
       | AnnotationToolbarIntent
-      | { readonly type: 'export-annotations' | 'edit-preferences' | 'toggle-image-inversion' }
+      | {
+          readonly type:
+            'ocr' | 'export-annotations' | 'edit-preferences' | 'toggle-image-inversion';
+        }
     >,
   ): void {
     switch (intent.type) {
@@ -2308,6 +2328,43 @@ export class ReaderController {
         this.setProfile(intent.profile);
         return;
     }
+  }
+
+  private cancelOcr(): void {
+    this.ocrAbort?.abort();
+  }
+
+  private openOcr(): void {
+    const file = this.currentFile;
+    const native = this.nativeSaveSession;
+    const engine = this.session?.ocr;
+    if (file === null || native === null || engine === undefined || !this.canSaveDocument()) return;
+    this.cancelOcr();
+    const state = this.captureResumeState();
+    const { signal } = (this.ocrAbort = new AbortController());
+    this.services.openOcr?.({
+      file,
+      engine,
+      signal,
+      pageIndex: this.currentPageIndex,
+      ready: () => this.nativeSaveSession === native && !this.hasLocalWork(),
+      flush: async () => {
+        await this.saveDocument(false);
+        if (this.shell?.annotationEditorOpen === true) this.shell.closeAnnotationEditor();
+        return native.baseToken;
+      },
+      resumeCopy: (copy) => {
+        if (this.currentFile !== copy || this.session === null)
+          throw new Error('Could not open OCR copy.');
+        this.restoreReader(state);
+      },
+      refresh: async (token) => {
+        await this.refreshChangedFile(file);
+        const current = this.nativeSaveSession;
+        if (current === null || this.currentFile !== file || !tokensEqual(current.baseToken, token))
+          throw new Error('The saved PDF could not be reloaded.');
+      },
+    });
   }
 
   private editPreferences(
@@ -2409,7 +2466,8 @@ export class ReaderController {
     return this.shell?.annotationToolbar?.hasTool(tool) === true;
   }
 
-  private handleAnnotationToolbarIntent(intent: AnnotationToolbarIntent): void {
+  private handleAnnotationToolbarIntent(intent: AnnotationToolbarIntent, writable: boolean): void {
+    if (!writable) return;
     if ('tool' in intent && !this.hasTool(intent.tool)) return;
     switch (intent.type) {
       case 'set-pen-style':

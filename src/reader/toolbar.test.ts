@@ -798,6 +798,16 @@ describe('ReaderToolbar', () => {
     },
   );
 
+  it.each([true, false])('routes OCR only when available (%s)', (ocr) => {
+    const entries = captureMenuItems();
+    const { host, toolbar, intents } = fixture();
+    toolbar.setFeatures({ ...toolbar.features, ocr });
+    host.querySelector<HTMLButtonElement>('[data-control="overflow"]')?.click();
+    entries.find((item) => item.title === 'OCR…')?.click();
+    expect(intents).toEqual(ocr ? [{ type: 'ocr' }] : []);
+    toolbar.destroy();
+  });
+
   it('omits customization for a read-only document', () => {
     const entries = captureMenuItems();
     const { host, toolbar } = fixture();

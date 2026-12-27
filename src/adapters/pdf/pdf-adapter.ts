@@ -7,6 +7,7 @@ import {
   type PdfAnnotationCapabilities,
 } from './pdf-annotation-capabilities.js';
 import { mapPdfOpenFailure } from './pdf-mappers.js';
+import { pdfOcr } from './pdf-ocr.js';
 import { readPdfReadingPosition, type PdfReadingPosition } from './pdf-reading-position.js';
 import { PdfBinaryDataFactory, type PdfRuntimeLoader } from './pdf-runtime.js';
 import { PdfDocumentSession, type PdfViewportFactory } from './pdf-session.js';
@@ -91,8 +92,15 @@ export class PdfDocumentAdapter implements DocumentAdapter {
     private readonly vault: Pick<Vault, 'readBinary'>,
     private readonly runtimeLoader: Pick<PdfRuntimeLoader, 'load'>,
     private readonly viewportFactory: PdfViewportFactory,
-    private readonly lazyPages = false,
+    private readonly options = { lazyPages: false, desktop: false },
   ) {}
+
+  private ocr(
+    pdf: PDFDocumentProxy,
+    lib: Parameters<typeof pdfOcr>[1],
+  ): ReturnType<typeof pdfOcr> | undefined {
+    return this.options.desktop ? pdfOcr(pdf, lib) : undefined;
+  }
 
   supports(file: TFile): boolean {
     return file.extension.toLocaleLowerCase() === 'pdf';
@@ -113,7 +121,7 @@ export class PdfDocumentAdapter implements DocumentAdapter {
         useWorkerFetch: false,
         // With local bytes this stops PDFViewer from initializing every page
         // after the first paint. Its render queue still prefetches the next page.
-        ...(this.lazyPages ? { disableAutoFetch: true } : {}),
+        ...(this.options.lazyPages ? { disableAutoFetch: true } : {}),
         BinaryDataFactory: PdfBinaryDataFactory,
       });
       ownedLoadingTask = loadingTask;
@@ -132,6 +140,7 @@ export class PdfDocumentAdapter implements DocumentAdapter {
         annotationCapabilities,
         readingPosition,
         openedBaseToken: baseToken,
+        ocr: this.ocr(pdf, runtime.pdfjsLib),
         viewportFactory: this.viewportFactory,
       });
       signal.throwIfAborted();

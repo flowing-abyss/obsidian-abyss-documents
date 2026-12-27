@@ -61,6 +61,7 @@ function pdf(overrides: Partial<PDFDocumentProxy> = {}): PDFDocumentProxy {
 
 function adapterFixture(options: {
   lazyPages?: boolean;
+  desktop?: boolean;
   destroyFailure?: unknown;
   pdf?: PDFDocumentProxy;
   loadFailure?: unknown;
@@ -88,7 +89,10 @@ function adapterFixture(options: {
   } as unknown as Pick<PdfRuntimeLoader, 'load'>;
   const viewportFactory = vi.fn<PdfViewportFactory>();
   return {
-    adapter: new PdfDocumentAdapter(vault, runtimeLoader, viewportFactory, options.lazyPages),
+    adapter: new PdfDocumentAdapter(vault, runtimeLoader, viewportFactory, {
+      lazyPages: options.lazyPages ?? false,
+      desktop: options.desktop ?? false,
+    }),
     bytes,
     destroy,
     getDocument,
@@ -570,3 +574,14 @@ describe('PdfDocumentAdapter', () => {
     });
   });
 });
+
+it.each([true, false])(
+  'offers OCR for writable desktop sessions only (desktop=%s)',
+  async (desktop) => {
+    const { adapter } = adapterFixture({ desktop });
+    const session = await adapter.open(file('Test.pdf'), new AbortController().signal);
+    expect(session.capabilities.has('ocr')).toBe(desktop);
+    expect(session.ocr !== undefined).toBe(desktop);
+    await session.close();
+  },
+);

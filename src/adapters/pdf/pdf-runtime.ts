@@ -11,6 +11,7 @@ import {
   readPdfChromiumVersion,
   readPdfElectronVersion,
 } from './pdf-runtime-compatibility.js';
+import { decodePayload } from './pdf-z85.js';
 
 const PDFJS_VERSION = '6.5.438';
 const PDF_EDITOR_DOCUMENT_METRICS = {
@@ -100,7 +101,7 @@ export class PdfBinaryDataFactory {
     }
     const { gunzipSync, workerPayload } = await import('./pdf-payload.js');
     const compressed = filename === 'openjpeg.wasm' ? workerPayload.openjpeg : workerPayload.jbig2;
-    return gunzipSync(decodeBase64(compressed));
+    return gunzipSync(decodePayload(compressed));
   }
 }
 
@@ -150,7 +151,7 @@ export class PdfRuntimeLoader {
     markReaderPerformance('pdf-imports-start');
     const { gunzipSync, workerPayload, pdfjsLib, pdfjsViewer } = await this.importDependencies();
     markReaderPerformance('pdf-imports-end');
-    const compressed = decodeBase64(workerPayload.default);
+    const compressed = decodePayload(workerPayload.default);
     incrementReaderCounter('gzipDecodes');
     markReaderPerformance('gzip-decode-start');
     const workerSource = gunzipSync(compressed);
@@ -187,11 +188,4 @@ export class PdfRuntimeLoader {
       setReaderCounter('workerUrlsActive', 0);
     }
   }
-}
-
-function decodeBase64(payload: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(payload);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return bytes;
 }

@@ -6,6 +6,7 @@ import {
   Platform,
   Plugin,
   WorkspaceLeaf,
+  type TFile,
   type ViewState,
   type Workspace,
 } from 'obsidian';
@@ -18,6 +19,8 @@ import { AnnotationExportFlow } from './annotation-export.js';
 import { DocumentAdapterRegistry } from './document-core/document-adapter.js';
 import type { ReadingPreferences } from './document-core/reading.js';
 import { DocumentSaveCoordinator } from './document-core/save-coordinator.js';
+import * as desktopOcr from './ocr/desktop-ocr.js';
+import { runOcr, type OcrContext, type OcrServices } from './ocr/ocr-job.js';
 import { DEFAULT_DATA, PluginDataStore, type PluginData } from './plugin-data.js';
 import {
   beginPluginActivation,
@@ -36,6 +39,7 @@ import {
   type AbyssDocumentViewServices,
 } from './reader/document-view.js';
 import { LinkSuggestionService } from './reader/link-suggestions.js';
+import { OcrModal } from './reader/ocr-modal.js';
 import { ownerWindow, type ReaderOwnerWindow } from './reader/owner-dom.js';
 import { ReaderController, type ReaderProfileState } from './reader/reader-controller.js';
 import { ReaderPreferencesModal } from './reader/reader-preferences.js';
@@ -422,13 +426,13 @@ export default class AbyssDocumentsPlugin extends Plugin {
       this.app.vault,
       runtimeLoader,
       createPdfDocumentViewport,
-      Platform.isMobile,
+      { lazyPages: Platform.isMobile, desktop: Platform.isDesktopApp },
     );
     const registry = new DocumentAdapterRegistry([pdfAdapter]);
     const saveBoundary = new PdfWriteBoundary(this.app.vault);
-    const saveCoordinator = new DocumentSaveCoordinator(saveBoundary, (bytes, signal) =>
-      pdfAdapter.verifySavedBytes(bytes, signal),
-    );
+    const verify = pdfAdapter.verifySavedBytes.bind(pdfAdapter);
+    const saveCoordinator = new DocumentSaveCoordinator(saveBoundary, verify);
+    const ocrStorage = { queue: saveCoordinator, boundary: saveBoundary, verify };
     const annotationTransfer = this.createAnnotationIntegration();
     const annotationExporter = new AnnotationExportFlow({
       app: this.app,
@@ -449,7 +453,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       runtimeLoader.dispose();
     });
     return {
-      createController: () =>
+      createController: (leaf) =>
         new ReaderController(
           registry,
           (host, onIntent, shellContext) =>
@@ -461,6 +465,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
           {
             annotationCache,
             annotationExporter,
+            openOcr: this.ocrAction(leaf, ocrStorage),
             editPreferences,
             translation,
             annotationTransfer,
@@ -480,6 +485,20 @@ export default class AbyssDocumentsPlugin extends Plugin {
             },
           },
         ),
+    };
+  }
+
+  private ocrAction(
+    leaf: WorkspaceLeaf,
+    storage: Pick<OcrServices, 'queue' | 'boundary' | 'verify'>,
+  ): (context: OcrContext) => void {
+    const services = {
+      ...storage,
+      vault: this.app.vault,
+      open: (file: TFile) => leaf.openFile(file),
+    };
+    return (context) => {
+      new OcrModal(this.app, context, desktopOcr, (job) => runOcr(services, context, job)).open();
     };
   }
 

@@ -35,6 +35,7 @@ import {
   type PreparedNativeSave,
   type VerifiedReloadListener,
 } from '../document-core/save-coordinator.js';
+import type { OcrContext } from '../ocr/ocr-job.js';
 import {
   beginPluginActivation,
   endPluginActivation,
@@ -9815,3 +9816,44 @@ it('reserves the toolbar during a slow open but exposes it only when the session
   expect(shell.created.sidebar?.isOpen).toBe(true);
   await controller.close();
 });
+
+it.each([true, false])(
+  'checks OCR capabilities and cancels recognition on close (%s)',
+  async (supported) => {
+    const [file] = files('Books/OCR.pdf');
+    if (file === undefined) throw new Error('Missing fixture');
+    const view = interactiveViewport();
+    const doc = session(file.path, view);
+    const token = { sha256: 'f'.repeat(64), byteSize: 2, mtime: 10 };
+    Object.assign(doc.value, {
+      capabilities: new Set([...doc.value.capabilities, 'ocr']),
+      ocr: supported ? { sample: vi.fn(), process: vi.fn() } : undefined,
+      createNativeEditableSession: (onRevision: (revision: number) => void) =>
+        retainedNativeSession(token, view.editor, onRevision),
+    });
+    const shell = capturingShellFactory();
+    const openOcr = vi.fn<(context: OcrContext) => void>();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, doc).value]),
+      shell.createShell,
+      undefined,
+      { openOcr, saveCoordinator: { save: vi.fn() } },
+    );
+    await controller.open(file, createDiv());
+    expect(shell.created.features.ocr).toBe(supported ? true : undefined);
+    shell.send({ type: 'ocr' });
+    expect(openOcr).toHaveBeenCalledTimes(supported ? 1 : 0);
+    const ctx = openOcr.mock.calls[0]?.[0];
+    if (ctx !== undefined) {
+      expect(ctx.ready()).toBe(true);
+      expect(await ctx.flush()).toEqual(token);
+      expect(ctx.pageIndex).toBe(0);
+      expect(() => {
+        ctx.resumeCopy(file);
+      }).not.toThrow();
+      await expect(ctx.refresh({ ...token, mtime: 18 })).rejects.toThrow();
+    }
+    await controller.close();
+    if (ctx !== undefined) expect(ctx.signal.aborted).toBe(true);
+  },
+);

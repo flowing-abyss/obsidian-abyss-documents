@@ -10,16 +10,17 @@ import {
   PdfBinaryDataFactory,
   PdfRuntimeLoader,
 } from './pdf-runtime.js';
+import { encodePayload } from './pdf-z85.js';
 
 const PDFJS_VERSION = '6.5.438';
 function compressed(text: string): string {
-  return btoa(String.fromCharCode(...gzipSync(new TextEncoder().encode(text))));
+  return encodePayload(gzipSync(new TextEncoder().encode(text)));
 }
 
 const WORKER_PAYLOAD = compressed('worker source');
 const WORKER_BYTES = new TextEncoder().encode('worker source');
 
-vi.mock('pdfjs-dist/legacy/build/pdf.worker.mjs?gzip-base64', () => ({
+vi.mock('pdfjs-dist/legacy/build/pdf.worker.mjs?gzip-z85', () => ({
   default: WORKER_PAYLOAD,
   jbig2: compressed('jbig2'),
   openjpeg: compressed('openjpeg'),
@@ -198,7 +199,7 @@ describe('PdfRuntimeLoader', () => {
       async () => ({
         ...runtimeDependencies(),
         gunzipSync: decompress,
-        workerPayload: { default: btoa(String.fromCharCode(...bytes)) },
+        workerPayload: { default: encodePayload(bytes) },
       }),
       () => '130.0.6723.91',
       () => undefined,

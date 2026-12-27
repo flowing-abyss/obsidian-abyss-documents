@@ -5,6 +5,7 @@ import type {
   DocumentCapability,
   DocumentDescriptor,
   DocumentLocation,
+  DocumentOcr,
   DocumentSession,
   DocumentViewport,
   OutlineItem,
@@ -51,6 +52,7 @@ export interface PdfViewportContext {
 }
 
 interface PdfSessionAnnotationAccess {
+  readonly ocr?: DocumentOcr | undefined;
   readonly annotationCapabilities: PdfAnnotationCapabilities;
   readonly readingPosition?: PdfReadingPosition;
   readonly viewportFactory: PdfViewportFactory;
@@ -59,6 +61,7 @@ interface PdfSessionAnnotationAccess {
 
 export class PdfDocumentSession implements DocumentSession {
   readonly descriptor: DocumentDescriptor;
+  readonly ocr?: DocumentOcr;
   readonly initialReadingPosition: DocumentLocation | null;
   readonly annotationCacheKey: string;
   readonly capabilities: ReadonlySet<DocumentCapability>;
@@ -89,12 +92,15 @@ export class PdfDocumentSession implements DocumentSession {
       pdf.fingerprints[1] ??
       this.descriptor.fingerprint;
     this.annotationCacheKey = `pdf-markup-6:${revision}`;
-    this.capabilities = new Set([
-      ...PDF_READ_CAPABILITIES,
-      ...(annotationAccess.annotationCapabilities.readOnlyReason === null
-        ? (['annotation-write'] as const)
-        : []),
-    ]);
+    const capabilities = new Set(PDF_READ_CAPABILITIES);
+    if (annotationAccess.annotationCapabilities.readOnlyReason === null) {
+      capabilities.add('annotation-write');
+      if (annotationAccess.ocr !== undefined) {
+        this.ocr = annotationAccess.ocr;
+        capabilities.add('ocr');
+      }
+    }
+    this.capabilities = capabilities;
     this.annotationCapabilities = annotationAccess.annotationCapabilities;
     this.initialReadingPosition = annotationAccess.readingPosition?.location ?? null;
     this.editingCapabilities = annotationAccess.annotationCapabilities.editing;

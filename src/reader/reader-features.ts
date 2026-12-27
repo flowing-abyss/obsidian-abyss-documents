@@ -17,6 +17,7 @@ export interface ReaderFeatures {
   readonly appearance: boolean;
   readonly annotationTools: boolean;
   readonly writable: boolean;
+  readonly ocr?: boolean;
   readonly translation?: boolean;
   readonly exportAnnotations: boolean;
 }
@@ -50,10 +51,17 @@ export function readerFeatures(
     appearance: capabilities.has('reading-colors') && viewport.setReadingColors !== undefined,
     annotationTools:
       writable || (annotations && session.annotationCapabilities?.readOnlyReason != null),
+    ...ocrFeature(session, writable),
     ...translationFeature(session, viewport),
     writable,
     exportAnnotations: listing && canExport,
   };
+}
+
+function ocrFeature(session: DocumentSession, writable: boolean): Pick<ReaderFeatures, 'ocr'> {
+  return writable && session.capabilities.has('ocr') && session.ocr !== undefined
+    ? { ocr: true }
+    : {};
 }
 
 function supportsPreviews(session: DocumentSession): boolean {

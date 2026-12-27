@@ -135,7 +135,7 @@ interface RetainedPreparation {
 
 export class ReadingPositionDeferredError extends Error {}
 
-type CanReload = (source: NativeSaveSource) => boolean;
+type CanReload = (source: NativeSaveSource | null) => boolean;
 
 export class DocumentSaveCoordinator {
   private readonly tails = new Map<string, Promise<void>>();
@@ -205,6 +205,20 @@ export class DocumentSaveCoordinator {
       throwIfAborted(signal);
       return this.performSave(snapshot, key, signal);
     });
+  }
+
+  // Check again immediately before publication. A second pane can start an
+  // edit while the writer is reading the previous bytes or hashing them.
+  withCleanViews<T>(path: string, publish: (check: () => void) => Promise<T>): Promise<T> {
+    const key = normalizeDocumentPath(path);
+    return this.enqueue(key, () =>
+      publish(() => {
+        for (const ready of this.listeners.get(key)?.values() ?? []) {
+          if (ready?.(null) !== true)
+            throw new Error('Finish editing this PDF in all tabs and try again.');
+        }
+      }),
+    );
   }
 
   private enqueue<T>(key: string, operation: () => Promise<T>): Promise<T> {

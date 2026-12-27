@@ -41,7 +41,7 @@ export interface ReaderViewController {
 }
 
 export interface AbyssDocumentViewServices {
-  createController: () => ReaderViewController;
+  createController: (leaf: WorkspaceLeaf) => ReaderViewController;
 }
 
 export interface AnnotationSaveLifecycleViewBoundary {
@@ -65,7 +65,7 @@ export class AbyssDocumentView extends FileView {
 
   constructor(leaf: WorkspaceLeaf, services: AbyssDocumentViewServices) {
     super(leaf);
-    this.controller = services.createController();
+    this.controller = services.createController(leaf);
     const owner = this.contentEl.doc;
     this.contentEl.addClass('abyss-documents');
     this.registerDomEvent(owner, 'visibilitychange', () => {

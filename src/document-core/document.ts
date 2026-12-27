@@ -185,7 +185,18 @@ export interface DocumentViewport {
   destroy(): Promise<void>;
 }
 
+export interface DocumentOcr {
+  sample(index: number, canvas: HTMLCanvasElement, signal: AbortSignal): Promise<Uint8Array>;
+  process(
+    original: Uint8Array,
+    recognize: (bytes: Uint8Array) => Promise<Uint8Array>,
+    pageIndex: number | undefined,
+    signal: AbortSignal,
+  ): Promise<Uint8Array | null>;
+}
+
 export interface DocumentSession {
+  readonly ocr?: DocumentOcr;
   readonly initialReadingPosition?: DocumentLocation | null;
   /** Revision of derived annotations. Reading preferences use the stable descriptor fingerprint. */
   readonly annotationCacheKey?: string;

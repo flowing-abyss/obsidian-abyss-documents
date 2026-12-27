@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
+import { encodePayload } from '../src/adapters/pdf/pdf-z85.ts';
 import { adaptHighlightDisplay } from './pdfjs-highlight.mjs';
 import { createMarkupClass } from './pdfjs-markup.mjs';
 import { adaptOcrWorker } from './pdfjs-ocr.mjs';
@@ -117,7 +118,7 @@ export function compactPdfjsWorker(source, transformSync) {
 
 function compress(data) {
   // Smaller deflate blocks compress the bundled PDF worker better.
-  return JSON.stringify(gzipSync(data, { level: 9, memLevel: 6 }).toString('base64'));
+  return JSON.stringify(encodePayload(gzipSync(data, { level: 9, memLevel: 6 })));
 }
 
 function decoderAsset(filename) {
@@ -126,16 +127,16 @@ function decoderAsset(filename) {
 
 export function createPdfjsWorkerPlugin() {
   return {
-    name: 'gzip-base64',
+    name: 'gzip-z85',
     setup(build) {
       build.onResolve(
-        { filter: /^pdfjs-dist\/legacy\/build\/pdf\.worker\.mjs\?gzip-base64$/ },
+        { filter: /^pdfjs-dist\/legacy\/build\/pdf\.worker\.mjs\?gzip-z85$/ },
         () => ({
-          namespace: 'gzip-base64',
+          namespace: 'gzip-z85',
           path: import.meta.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs'),
         }),
       );
-      build.onLoad({ filter: /.*/, namespace: 'gzip-base64' }, ({ path }) => {
+      build.onLoad({ filter: /.*/, namespace: 'gzip-z85' }, ({ path }) => {
         const workerSource = compactPdfjsWorker(
           readFileSync(new URL(path), 'utf8'),
           build.esbuild.transformSync,
