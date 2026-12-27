@@ -432,6 +432,7 @@ export class ReaderController {
   private nativeSaveSession: NativeEditableSaveSession | null = null;
   private autosave: AutosaveScheduler | null = null;
   private ocrAbort?: AbortController;
+  private positionPausedForOcr: AbortSignal | null = null;
   private saveAbort: AbortController | null = null;
   private recoveryAbort: AbortController | null = null;
   private unregisterSaveBroadcast: (() => void) | null = null;
@@ -1005,7 +1006,7 @@ export class ReaderController {
       this.positionCheckpointPending = true;
       return;
     }
-    if (this.automaticSaveBlocked()) {
+    if (this.positionPausedForOcr !== null || this.automaticSaveBlocked()) {
       if (this.shell !== null) this.scheduleReadingPosition(this.shell);
       return;
     }
@@ -2349,13 +2350,22 @@ export class ReaderController {
       pageIndex: this.currentPageIndex,
       ready: () => this.nativeSaveSession === native && !this.hasLocalWork(),
       flush: async () => {
+        signal.throwIfAborted();
+        this.positionPausedForOcr = signal;
         await this.saveDocument(false);
         if (this.shell?.annotationEditorOpen === true) this.shell.closeAnnotationEditor();
         return native.baseToken;
       },
-      resumeCopy: (copy) => {
-        if (this.currentFile !== copy || this.session === null)
-          throw new Error('Could not open OCR copy.');
+      finish: () => {
+        if (this.positionPausedForOcr === signal) this.positionPausedForOcr = null;
+      },
+      offerRecovery: (failure) => {
+        this.reportRecoveryNotice(failure.path, 'The OCR write could not be verified.', failure);
+      },
+      resumeCopy: (copy, token) => {
+        const current = this.nativeSaveSession;
+        if (this.currentFile !== copy || current === null || !tokensEqual(current.baseToken, token))
+          throw new Error('Could not open the verified OCR copy.');
         this.restoreReader(state);
       },
       refresh: async (token) => {

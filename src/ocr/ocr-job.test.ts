@@ -36,7 +36,11 @@ async function fixture() {
   const resumeCopy = vi.fn();
   const ready = vi.fn(() => true);
   const open = vi.fn(async () => undefined);
+  const finish = vi.fn();
+  const offerRecovery = vi.fn();
   const ctx: OcrContext = {
+    finish,
+    offerRecovery,
     file,
     pageIndex: 1,
     engine: { sample: vi.fn(), process },
@@ -57,6 +61,8 @@ async function fixture() {
     });
   return {
     run,
+    finish,
+    offerRecovery,
     file,
     queue,
     vault,
@@ -93,7 +99,10 @@ it('selects a free sibling even when an existing file is missing from the index'
   const { run, vault, open, resumeCopy } = await fixture();
   await expect(run(true)).resolves.toBe(true);
   expect(vault.modifyBinary).not.toHaveBeenCalled();
-  expect(resumeCopy).toHaveBeenCalledOnce();
+  expect(resumeCopy).toHaveBeenCalledWith(
+    expect.objectContaining({ path: 'А/Book.ocr 3.pdf' }),
+    expect.objectContaining({ byteSize: 2, mtime: 20 }),
+  );
   expect(open).toHaveBeenCalledWith(expect.objectContaining({ path: 'А/Book.ocr 3.pdf' }));
 });
 it('avoids publishing when there is no new layer', async () => {
@@ -143,4 +152,51 @@ it('does not create a copy if the source changed during name selection', async (
   });
   await expect(f.run(true)).rejects.toThrow('changed');
   expect(f.vault.createBinary).not.toHaveBeenCalled();
+});
+
+it('keeps the verified preimage available for confirmed recovery after a partial write', async () => {
+  const f = await fixture();
+  f.vault.modifyBinary.mockImplementationOnce(async () => {
+    f.replace();
+    throw new Error('partial write');
+  });
+  await expect(f.run()).rejects.toThrow('Restore last verified copy');
+  expect(f.vault.modifyBinary).toHaveBeenCalledOnce();
+  expect(f.offerRecovery).toHaveBeenCalledWith(
+    expect.objectContaining({
+      preimage: new Uint8Array([5]),
+      restored: false,
+    }),
+  );
+  expect(f.finish).toHaveBeenCalledOnce();
+});
+it('reports when the original was automatically restored after failed verification', async () => {
+  const f = await fixture();
+  f.verify.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('broken'));
+  await expect(f.run()).rejects.toThrow('original PDF was restored');
+  expect(f.vault.modifyBinary).toHaveBeenCalledTimes(2);
+  expect(f.offerRecovery).not.toHaveBeenCalled();
+  expect(f.finish).toHaveBeenCalledOnce();
+});
+it('does not offer recovery for cancellation during the final pre-write check', async () => {
+  const f = await fixture();
+  f.vault.readBinary
+    .mockResolvedValueOnce(new Uint8Array([5]).buffer)
+    .mockImplementationOnce(async () => {
+      f.abort.abort();
+      return new Uint8Array([5]).buffer;
+    });
+  await expect(f.run()).rejects.toMatchObject({ name: 'AbortError' });
+  expect(f.offerRecovery).not.toHaveBeenCalled();
+  expect(f.vault.modifyBinary).not.toHaveBeenCalled();
+});
+
+it('reports a last-minute pre-read problem before saving OCR', async () => {
+  const f = await fixture();
+  f.vault.readBinary
+    .mockResolvedValueOnce(new Uint8Array([5]).buffer)
+    .mockRejectedValueOnce(new Error('offline'));
+  await expect(f.run()).rejects.toThrow('Check file access');
+  expect(f.offerRecovery).not.toHaveBeenCalled();
+  expect(f.vault.modifyBinary).not.toHaveBeenCalled();
 });

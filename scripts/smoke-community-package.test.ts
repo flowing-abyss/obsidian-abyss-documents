@@ -73,12 +73,12 @@ describe('stageCommunityPackage', () => {
     },
   );
 
-  it('permits only the local OCR builtins alongside Obsidian', () => {
+  it('rejects unguarded desktop OCR requires', () => {
     expect(() => {
       assertLocalOnlyBundle(
         'require("child_process");require("fs/promises");require("os");require("path");require("process");',
       );
-    }).not.toThrow();
+    }).toThrow();
     expect(() => {
       assertLocalOnlyBundle('require("fs");');
     }).toThrow('external module');

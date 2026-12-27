@@ -9825,11 +9825,14 @@ it.each([true, false])(
     const view = interactiveViewport();
     const doc = session(file.path, view);
     const token = { sha256: 'f'.repeat(64), byteSize: 2, mtime: 10 };
+    const position = vi.fn();
     Object.assign(doc.value, {
       capabilities: new Set([...doc.value.capabilities, 'ocr']),
       ocr: supported ? { sample: vi.fn(), process: vi.fn() } : undefined,
       createNativeEditableSession: (onRevision: (revision: number) => void) =>
-        retainedNativeSession(token, view.editor, onRevision),
+        Object.assign(retainedNativeSession(token, view.editor, onRevision), {
+          queueReadingPosition: position,
+        }),
     });
     const shell = capturingShellFactory();
     const openOcr = vi.fn<(context: OcrContext) => void>();
@@ -9846,10 +9849,26 @@ it.each([true, false])(
     const ctx = openOcr.mock.calls[0]?.[0];
     if (ctx !== undefined) {
       expect(ctx.ready()).toBe(true);
-      expect(await ctx.flush()).toEqual(token);
       expect(ctx.pageIndex).toBe(0);
+      vi.useFakeTimers();
+      try {
+        const location = { pageIndex: 2 };
+        Object.assign(view.value, { readingAnchor: location });
+        view.emit({ type: 'reading-position', location });
+        expect(await ctx.flush()).toEqual(token);
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(position).not.toHaveBeenCalled();
+        ctx.finish();
+        await vi.advanceTimersByTimeAsync(31_000);
+        expect(position).toHaveBeenCalledWith(location);
+      } finally {
+        vi.useRealTimers();
+      }
       expect(() => {
-        ctx.resumeCopy(file);
+        ctx.resumeCopy(file, { ...token, mtime: 12 });
+      }).toThrow();
+      expect(() => {
+        ctx.resumeCopy(file, token);
       }).not.toThrow();
       await expect(ctx.refresh({ ...token, mtime: 18 })).rejects.toThrow();
     }

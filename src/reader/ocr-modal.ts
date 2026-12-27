@@ -146,7 +146,10 @@ export class OcrModal extends Modal {
       this.testing?.abort();
       this.languages.empty();
       this.start.disabled = true;
-      this.status.setText('Test the new path to load languages.');
+      this.status.setText('Finish entering the path to load languages.');
+    });
+    this.bindings.registerDomEvent(this.path, 'change', () => {
+      this.probe();
     });
     this.languages = new Setting(this.controls)
       .setName('Languages')

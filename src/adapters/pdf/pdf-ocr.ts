@@ -6,6 +6,22 @@ interface OcrProxy extends PDFDocumentProxy {
   abyssOcr(output?: Uint8Array, pageIndex?: number): Promise<Uint8Array | null>;
 }
 
+// Interrupt only PDF.js waits. The external process must finish its own cleanup.
+async function waitForWorker<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  let cancel!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    cancel = () => {
+      reject(signal.reason as Error);
+    };
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    return await Promise.race([work, aborted]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 export function pdfOcr(current: PDFDocumentProxy, lib: PdfRuntime['pdfjsLib']): DocumentOcr {
   return {
     async sample(index, canvas, signal) {
@@ -34,16 +50,17 @@ export function pdfOcr(current: PDFDocumentProxy, lib: PdfRuntime['pdfjsLib']): 
     async process(original, recognize, pageIndex, signal) {
       // The editor can retain a proxy from before the last incremental save.
       // Always graft against the exact bytes that passed the vault revision check.
+      signal.throwIfAborted();
       const task = lib.getDocument({ data: original });
       try {
-        const pdf = (await task.promise) as OcrProxy;
+        const pdf = (await waitForWorker(task.promise, signal)) as OcrProxy;
         signal.throwIfAborted();
-        const stripped = await pdf.abyssOcr();
+        const stripped = await waitForWorker(pdf.abyssOcr(), signal);
         if (stripped === null) throw new Error('Could not prepare PDF for OCR.');
         signal.throwIfAborted();
         const output = await recognize(stripped);
         signal.throwIfAborted();
-        return await pdf.abyssOcr(output, pageIndex);
+        return await waitForWorker(pdf.abyssOcr(output, pageIndex), signal);
       } finally {
         await task.destroy();
       }

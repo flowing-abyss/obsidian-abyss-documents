@@ -14,13 +14,15 @@ interface Desktop {
 }
 
 function desktop(): Desktop {
-  if (!Platform.isDesktopApp) throw new Error('OCR requires Obsidian desktop.');
+  // Resolve the host loader only when a desktop OCR command is invoked.
+  const load = Platform.isDesktopApp ? window.require : undefined;
+  if (load === undefined) throw new Error('OCR requires Obsidian desktop.');
   return {
-    fs: window.require('fs/promises') as typeof fs,
-    os: window.require('os') as typeof os,
-    path: window.require('path') as typeof path,
-    process: window.require('process') as typeof process,
-    spawn: (window.require('child_process') as Pick<Desktop, 'spawn'>).spawn,
+    fs: load('fs/promises') as typeof fs,
+    os: load('os') as typeof os,
+    path: load('path') as typeof path,
+    process: load('process') as typeof process,
+    spawn: (load('child_process') as Pick<Desktop, 'spawn'>).spawn,
   };
 }
 

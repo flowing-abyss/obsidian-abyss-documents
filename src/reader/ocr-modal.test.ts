@@ -89,7 +89,7 @@ it('loads device choices and rechecks the executable after a change', async () =
   path.dispatchEvent(new Event('input'));
   expect(f.modal.contentEl.querySelector('input[type=checkbox]')).toBeNull();
   expect(f.button('start').disabled).toBe(true);
-  f.button('test').click();
+  path.dispatchEvent(new Event('change'));
   await vi.waitFor(() => {
     expect(f.button('start').disabled).toBe(false);
   });

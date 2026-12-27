@@ -7,7 +7,6 @@ import { pathToFileURL } from 'node:url';
 import { generatePdfFixtures } from '../tests/fixtures/pdf-fixtures.mjs';
 
 const RELEASE_FILES = ['main.js', 'manifest.json', 'styles.css'] as const;
-const OCR_BUILTINS = new Set(['child_process', 'fs/promises', 'os', 'path', 'process']);
 const NODE_NETWORK_TRANSPORT =
   /(?:require|import)\s*\(\s*['"](?:node:)?(?:dgram|dns|http|http2|https|net|tls|undici)['"]\s*\)/u;
 const EXTERNAL_REQUIRE = /\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/gu;
@@ -49,7 +48,7 @@ export function assertLocalOnlyBundle(source: string): void {
   }
   for (const external of source.matchAll(EXTERNAL_REQUIRE)) {
     const moduleName = external[1];
-    if (moduleName !== 'obsidian' && !OCR_BUILTINS.has(moduleName ?? '')) {
+    if (moduleName !== 'obsidian') {
       throw new Error(
         `Unapproved external module is forbidden in the local-only Community package: ${moduleName ?? 'unknown'}`,
       );

@@ -84,3 +84,30 @@ it('refuses to pass missing data to the external process', async () => {
   ).rejects.toThrow('prepare PDF');
   expect(recognize).not.toHaveBeenCalled();
 });
+
+it.each(['prepare', 'graft'])(
+  'destroys a suspended worker on cancellation during %s',
+  async (phase) => {
+    const { engine, abyssOcr, destroy, abort } = setup();
+    if (phase === 'graft') abyssOcr.mockResolvedValueOnce(new Uint8Array([5]));
+    abyssOcr.mockImplementationOnce(async () => new Promise<never>(() => {}));
+    const pending = engine.process(
+      new Uint8Array([4]),
+      async () => new Uint8Array([5]),
+      undefined,
+      abort.signal,
+    );
+    await vi.waitFor(() => {
+      expect(abyssOcr).toHaveBeenCalledTimes(phase === 'graft' ? 2 : 1);
+    });
+    const result = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    abort.abort();
+    await vi.waitFor(
+      () => {
+        expect(destroy).toHaveBeenCalledOnce();
+      },
+      { timeout: 300 },
+    );
+    await result;
+  },
+);

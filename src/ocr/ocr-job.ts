@@ -1,11 +1,13 @@
 import type { TFile, Vault } from 'obsidian';
-import { baseTokenFor } from '../adapters/pdf/pdf-write-boundary.js';
+import { baseTokenFor, SaveVerificationError } from '../adapters/pdf/pdf-write-boundary.js';
 import type { DocumentOcr } from '../document-core/document.js';
 import {
+  SaveConflictError,
   tokensEqual,
   type BaseToken,
   type DocumentSaveCoordinator,
   type NativePdfWriteBoundary,
+  type NativeSaveRecoveryFailure,
   type PdfReopenVerifier,
 } from '../document-core/save-coordinator.js';
 import type { OcrProgress } from './ocr-provider.js';
@@ -17,7 +19,9 @@ export interface OcrContext {
   readonly signal: AbortSignal;
   flush(): Promise<BaseToken>;
   ready(): boolean;
-  resumeCopy(file: TFile): void;
+  finish(): void;
+  offerRecovery(failure: NativeSaveRecoveryFailure): void;
+  resumeCopy(file: TFile, token: BaseToken): void;
   refresh(token: BaseToken): Promise<void>;
 }
 
@@ -59,6 +63,28 @@ export async function runOcr(
   ctx: OcrContext,
   job: OcrJob,
 ): Promise<boolean> {
+  try {
+    return await processOcr(services, ctx, job);
+  } finally {
+    ctx.finish();
+  }
+}
+
+function reportWriteFailure(cause: unknown, ctx: OcrContext, signal: AbortSignal): never {
+  if (cause instanceof SaveConflictError)
+    throw new Error('The PDF changed. Reopen it before starting OCR again.');
+  if (!(cause instanceof SaveVerificationError)) throw cause;
+  console.error('[abyss-documents] Cannot verify the OCR write', { cause });
+  if (cause.restored) throw new Error('Could not verify OCR. The original PDF was restored.');
+  if (cause.stage === 'pre-read' || cause.stage === 'pre-write') {
+    signal.throwIfAborted();
+    throw new Error('Could not read the PDF. Check file access and try again.');
+  }
+  ctx.offerRecovery(cause);
+  throw new Error('Could not verify OCR. Check the file or choose Restore last verified copy.');
+}
+
+async function processOcr(services: OcrServices, ctx: OcrContext, job: OcrJob): Promise<boolean> {
   const { vault, queue, verify, boundary } = services;
   const { file } = ctx;
   const { path } = file;
@@ -98,31 +124,34 @@ export async function runOcr(
         throw new Error('The PDF changed. Reopen it before starting OCR again.');
       beforeWrite();
       const copy = await vault.createBinary(name, Uint8Array.from(bytes).buffer);
+      const token = await baseTokenFor(bytes, copy.stat.mtime);
       try {
-        const readback = await snapshot(vault, copy, await baseTokenFor(bytes, copy.stat.mtime));
+        const readback = await snapshot(vault, copy, token);
         await verify(readback, new AbortController().signal);
       } catch (cause) {
         console.error('[abyss-documents] Cannot verify the saved OCR copy', { cause });
         throw new Error(`Created ${name} but could not verify it. The original PDF is unchanged.`);
       }
-      return { copy };
+      return { copy, token };
     }
-    return boundary.write({
-      path,
-      expected,
-      bytes,
-      overwrite: false,
-      signal: job.signal,
-      beforeWrite,
-      verifyPdf: verify,
-    });
+    return boundary
+      .write({
+        path,
+        expected,
+        bytes,
+        overwrite: false,
+        signal: job.signal,
+        beforeWrite,
+        verifyPdf: verify,
+      })
+      .catch((cause: unknown) => reportWriteFailure(cause, ctx, job.signal));
   });
   // The invoking view also waits for the save queue. Reopen outside it.
   try {
     if ('copy' in result) {
       ctx.signal.throwIfAborted();
       await services.open(result.copy);
-      ctx.resumeCopy(result.copy);
+      ctx.resumeCopy(result.copy, result.token);
     } else await ctx.refresh(result.token);
   } catch (cause) {
     console.error('[abyss-documents] Cannot open the saved OCR result', { cause });
