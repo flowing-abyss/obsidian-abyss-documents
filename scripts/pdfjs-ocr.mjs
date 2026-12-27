@@ -288,7 +288,7 @@ async function transferOcr({ output, pageIndex }) {
     const bbox = vector(dict.getArray('BBox'), 4);
     const resources = dict.get('Resources');
     keys(resources, ['Font']);
-    const source = resources.get('Font');
+    const source = resources.has('Font') ? resources.get('Font') : Dict.empty;
     check(isDict(source));
     const names = new Set(source.getKeys());
     check([...names].every((name) => /^F\d+$/u.test(name)));
@@ -323,8 +323,17 @@ async function transferOcr({ output, pageIndex }) {
   }
 
   async function contents(page) {
-    const stream = await page.getContentStream();
-    return bytesToString(stream.getBytes()).trim();
+    // qpdf coalesces streams with a newline only when one is missing.
+    // PDF.js StreamsSequenceStream would insert a second one unconditionally.
+    const content = page.content;
+    if (!Array.isArray(content)) return (await page.getContentStream()).getString().trim();
+    let joined = '';
+    for (const stream of content) {
+      check(stream instanceof BaseStream && !stream.isImageStream);
+      joined += stream.getString();
+      if (!joined.endsWith('\n')) joined += '\n';
+    }
+    return joined.trim();
   }
 
   async function graft(page, result) {

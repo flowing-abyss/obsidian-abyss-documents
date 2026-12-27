@@ -60,7 +60,7 @@ const contents = '2 J 0.57 w BT 3 Tr 45 100 Td 100 Tz /F1 12 Tf <0041> Tj ET';
 const placement = 'q 1 0 0 1 7 11 cm /OCR-test Do Q\n';
 
 function pageContents(layer, prefix, index, native) {
-  const original = native ? 'BT 45 100 Td /F1 12 Tf <0041> Tj ET' : '0 0 10 10 re f';
+  const original = native ? 'BT 45 100 Td /F1 12 Tf <0041> Tj ET' : '0 0\n10 10 re f';
   if (!layer) return original;
   const prepend = index === 1 && prefix === placement ? 'q /OCR-test Do Q\n' : prefix;
   return prepend + original;
@@ -82,6 +82,7 @@ async function fixture({
   crop = 10,
   unit = 1,
   native = false,
+  split = false,
   annotated = false,
   objectStreams = true,
 } = {}) {
@@ -151,7 +152,9 @@ async function fixture({
       page.setCropBox(crop, 20, 170, 260);
       page.node.set(PDFName.of('UserUnit'), ctx.obj(unit));
     }
-    page.node.set(PDFName.of('Contents'), stream(pageContents(layer, prefix, i, native)));
+    const data = pageContents(layer, prefix, i, native);
+    const ref = split ? ctx.obj([stream('0 0\n'), stream('10 10 re f')]) : stream(data);
+    page.node.set(PDFName.of('Contents'), ref);
     if (annotated)
       page.node.addAnnot(indirect({ Type: 'Annot', Subtype: 'Text', Rect: [10, 20, 30, 40] }));
   }
@@ -196,6 +199,23 @@ describe('PDF.js incremental OCR', () => {
     expect(run(original, [{ output: await fixture({ native: true, layer: true }) }])).toEqual([
       null,
     ]);
+  });
+
+  it('skips the fontless, empty form emitted for a blank scan', async () => {
+    const output = await fixture({
+      layer: true,
+      commands: '2 J\n0.57 w\n',
+      form: { Resources: {} },
+    });
+    expect(run(await fixture(), [{ output }])).toEqual([null]);
+  });
+
+  it('handles qpdf coalescing page streams that already end in a newline', async () => {
+    const input = await fixture({ split: true });
+    const output = await fixture({ layer: true });
+    const [saved] = run(input, [{ output }]);
+    expect(saved.error).toBeUndefined();
+    expect(saved.pages.map((page) => page.text)).toEqual(['A', 'A']);
   });
 
   it('rejects protected or unsupported inputs before preparation, including signatures without SigFlags', async () => {
