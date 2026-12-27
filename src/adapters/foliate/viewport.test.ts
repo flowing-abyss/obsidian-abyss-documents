@@ -176,6 +176,7 @@ it('leaves shortcuts alone and reverses only horizontal arrows for right-to-left
     );
   }
   expect(key('PageDown', true)).toBe(true);
+  for (const shortcut of ['f', 'z', 's']) expect(key(shortcut, true)).toBe(false);
   expect(key('x')).toBe(true);
   expect(key('ArrowLeft')).toBe(false);
   await expect.poll(() => view.readingAnchor?.section).toBe(1);
@@ -194,6 +195,7 @@ it('turns only on single edge taps outside controls in paginated mode', async ()
     );
   }
   tap(250);
+  expect(events).toHaveBeenCalledWith({ type: 'reading-tap', count: 1 });
   tap(480, chapter().body, 2);
   tap(480, chapter().querySelector('button') ?? chapter().body);
   view.setLayout({ pages: 'single', scrolling: 'continuous' });
@@ -342,4 +344,18 @@ it('allows the next navigation to proceed after a chapter times out', async () =
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('makes absolute chapter font sizes respond to reader scaling and preserves relative styles', async () => {
+  const { chapter } = await setup(
+    'reflowable',
+    '<span style="font-size:12pt!important">Text</span><em style="font-size:1.2em">Large</em><style>p{font-size:12px}</style>',
+  );
+  const doc = chapter();
+  const inline = doc.querySelector('span')?.style;
+  expect(inline?.fontSize).toBe('1rem');
+  expect(inline?.getPropertyPriority('font-size')).toBe('important');
+  expect(doc.querySelector('em')?.style.fontSize).toBe('1.2em');
+  const rule = doc.body.querySelector('style')?.sheet?.cssRules[0] as CSSStyleRule;
+  expect(rule.style.fontSize).toBe('0.75rem');
 });

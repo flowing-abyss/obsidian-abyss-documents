@@ -27,6 +27,7 @@ export interface ReaderViewController {
   setAnnotationLoadTestFault?(fault: AnnotationLoadTestFault | null): void;
   open(file: TFile, host: HTMLElement): Promise<void>;
   refreshChangedFile?(file: TFile): Promise<void>;
+  fileRenamed?(file: TFile): void;
   close(): Promise<void>;
   supportsTab?(tab: 'outline' | 'search'): boolean;
   showOutline(): void;
@@ -129,6 +130,11 @@ export class AbyssDocumentView extends FileView {
   private watchFileChanges(): void {
     let cancel: (() => void) | undefined;
     this.register(() => cancel?.());
+    this.registerEvent(
+      this.app.vault.on('rename', (changed) => {
+        if (this.file?.path === changed.path) this.controller.fileRenamed?.(this.file);
+      }),
+    );
     this.registerEvent(
       this.app.vault.on('modify', (changed) => {
         const file = this.file;

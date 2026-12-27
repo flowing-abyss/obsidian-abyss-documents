@@ -336,7 +336,30 @@ describe('annotation export', () => {
       },
       fileManager: originalApp.fileManager,
       source,
-      records: [stable, legacy],
+      records: [
+        stable,
+        legacy,
+        {
+          ...stable,
+          annotation: {
+            ...stable.annotation,
+            identity: {
+              kind: 'stable',
+              id: asAnnotationId('09efe36c-2222-4444-9999-fea010102333'),
+            },
+            anchor: {
+              kind: 'reflowable-text',
+              location: {
+                coordinateSpace: 'text',
+                section: 0,
+                address: 'mark:09efe36c-2222-4444-9999-fea010102333',
+              },
+              selector: { exact: 'Night', prefix: '', suffix: '' },
+              progression: null,
+            },
+          },
+        },
+      ],
       format: 'markdown',
       destination: artifact.path,
       overwrite: false,
@@ -344,6 +367,7 @@ describe('annotation export', () => {
     });
     expect(written).toContain('annotation=12R');
     expect(written).toContain('Legacy quote');
+    expect(written).toContain('#annotation=09efe36c-2222-4444-9999-fea010102333');
     expect(written).toContain('Source: Guide.pdf, page 2');
     expect(written).not.toContain('legacy-position');
   });

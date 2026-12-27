@@ -105,6 +105,25 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     return Object.freeze({ token: Object.freeze(verified.token) });
   }
 
+  protected permitsRecoveryOverwrite(_path: string): boolean {
+    return false;
+  }
+  private async checkRecoveryBytes(
+    failure: NativeSaveRecoveryFailure,
+    current: Uint8Array,
+    mtime: number,
+  ): Promise<void> {
+    if (this.permitsRecoveryOverwrite(failure.path)) return;
+    const attempted = failure.preparedBytes;
+    if (!identicalBytes(current, attempted)) {
+      throw new SaveConflictError(
+        failure.path,
+        await baseTokenFor(attempted, mtime),
+        await baseTokenFor(current, mtime),
+      );
+    }
+  }
+
   async inspectRecovery(
     failure: NativeSaveRecoveryFailure,
     signal: AbortSignal,
@@ -113,6 +132,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     this.requireRecoverable(failure);
     const file = this.requireFile(failure.path);
     const current = new Uint8Array(await this.vault.readBinary(file));
+    await this.checkRecoveryBytes(failure, current, file.stat.mtime);
     return baseTokenFor(current, file.stat.mtime);
   }
 
@@ -126,6 +146,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     const preimage = this.requireRecoverable(failure);
     const file = this.requireFile(failure.path);
     const current = new Uint8Array(await this.vault.readBinary(file));
+    await this.checkRecoveryBytes(failure, current, file.stat.mtime);
     const actualCurrent = await baseTokenFor(current, file.stat.mtime);
     if (!tokensEqual(actualCurrent, acknowledgedCurrent)) {
       throw new SaveConflictError(failure.path, acknowledgedCurrent, actualCurrent);

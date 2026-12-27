@@ -110,6 +110,11 @@ export interface SearchResultSet {
 }
 
 export type ViewportEvent =
+  | { readonly type: 'reading-tap'; readonly count: 1 | 2 }
+  | {
+      readonly type: 'reader-shortcut';
+      readonly action: 'search' | 'save' | 'undo-annotation' | 'redo-annotation';
+    }
   | { readonly type: 'reading-progress'; readonly fraction: number; readonly chapter: string }
   | { readonly type: 'annotations-updated'; readonly annotations: readonly DocumentAnnotation[] }
   | { readonly type: 'reader-error'; readonly message: string; readonly cause: unknown }

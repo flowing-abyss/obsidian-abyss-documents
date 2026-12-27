@@ -30,21 +30,23 @@ async function open(position: string | null) {
     signal,
   );
 }
-it.each(['epubcfi(/6/2!/4/2/1:9999)', 'epubcfi(/6/66!/4/2/1:1)'])(
-  'protects unresolved progress %s independently of highlights',
-  async (position) => {
-    const session = await open(position);
-    expect(session.initialReadingPosition).toBeNull();
-    expect(session.capabilities.has('position-write')).toBe(false);
-    const save = session.createNativeEditableSession(vi.fn());
-    save.queueReadingPosition({ coordinateSpace: 'text', section: 0, address: 'epubcfi(/6/2)' });
-    expect(save.isDirty).toBe(false);
-    save.edit([mark]);
-    const saved = await save.prepare(1, signal);
-    expect(readState(new EpubArchive(saved.bytes))).toMatchObject({ position, marks: [mark] });
-    await session.close();
-  },
-);
+it.each([
+  'epubcfi(/6/2NOTVALID)',
+  'epubcfi(/6/2!/4/1:4)',
+  'epubcfi(/6/2!/4/2/1:9999)',
+  'epubcfi(/6/66!/4/2/1:1)',
+])('protects unresolved progress %s independently of highlights', async (position) => {
+  const session = await open(position);
+  expect(session.initialReadingPosition).toBeNull();
+  expect(session.capabilities.has('position-write')).toBe(false);
+  const save = session.createNativeEditableSession(vi.fn());
+  save.queueReadingPosition({ coordinateSpace: 'text', section: 0, address: 'epubcfi(/6/2)' });
+  expect(save.isDirty).toBe(false);
+  save.edit([mark]);
+  const saved = await save.prepare(1, signal);
+  expect(readState(new EpubArchive(saved.bytes))).toMatchObject({ position, marks: [mark] });
+  await session.close();
+});
 it('rejects new notes whose text cannot be resolved', async () => {
   const session = await open(null);
   const save = session.createNativeEditableSession(vi.fn());

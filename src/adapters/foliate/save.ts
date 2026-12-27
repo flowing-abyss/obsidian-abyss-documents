@@ -6,9 +6,9 @@ import type {
   PreparedNativeSave,
 } from '../../document-core/save-coordinator.js';
 import { EpubArchive } from './epub-archive.js';
-import { readState, writeState, type EpubMark } from './epub-state.js';
+import { annotationVersions, readState, writeState, type EpubMark } from './epub-state.js';
 import { resolveMark } from './marks-chapter.js';
-import { openPublication } from './publication.js';
+import { openPublication, point } from './publication.js';
 
 export async function savedLocation(
   book: EPUB,
@@ -19,11 +19,9 @@ export async function savedLocation(
     const { index, anchor } = book.resolveCFI(address);
     const section = book.sections[index];
     if (section === undefined) return null;
-    if (
-      address.includes('!') &&
-      (typeof anchor !== 'function' || anchor(await section.createDocument()) === null)
-    )
-      return null;
+    // A missing CFI step can resolve to its neighbour. Only accept points we can reproduce.
+    const range = address.includes('!') ? anchor(await section.createDocument()) : undefined;
+    if (point(book, index, range) !== address) return null;
     return { coordinateSpace: 'text', section: index, address };
   } catch {
     // A stale locator cannot prevent opening the original publication.
@@ -78,10 +76,16 @@ interface Snapshot {
   onlyPosition: boolean;
 }
 type Source = { archive: EpubArchive; token: BaseToken };
+type MergePlan = Source & {
+  revision: number;
+  positionProtected: boolean;
+  updates: ReadonlyArray<readonly [number, Snapshot]>;
+};
 function merge(
   original: readonly EpubMark[],
   mine: readonly EpubMark[],
   theirs: readonly EpubMark[],
+  unchanged: (id: string) => boolean,
 ): EpubMark[] {
   const merged = new Map(theirs.map((m) => [m.id, m]));
   const old = new Map(original.map((m) => [m.id, m]));
@@ -91,7 +95,7 @@ function merge(
       b = local.get(id),
       c = merged.get(id);
     if (sameMark(a, b)) continue;
-    if (!sameMark(a, c)) throw new Error('A highlight changed in both copies.');
+    if (!sameMark(a, c) || !unchanged(id)) throw new Error('A highlight changed in both copies.');
     if (b !== undefined) merged.set(id, b);
     else merged.delete(id);
   }
@@ -108,6 +112,7 @@ export class EpubSave implements NativeEditableSaveSession {
   private readonly changes = new Map<number, Snapshot>();
   private lastPositionRevision = 0;
   private current: Snapshot;
+  motion?: () => TextLocation | null;
   constructor(
     private archive: EpubArchive,
     public baseToken: BaseToken,
@@ -125,7 +130,12 @@ export class EpubSave implements NativeEditableSaveSession {
   }
   edit(marks: readonly EpubMark[]): void {
     this.lastEdit = this.pendingRevision + 1;
-    this.push({ ...this.current, marks, onlyPosition: false });
+    const anchor = this.motion?.();
+    const position =
+      anchor != null && !this.positionProtected && readState(this.archive).positionWritable
+        ? anchor.address
+        : this.current.position;
+    this.push({ position, marks, onlyPosition: false });
   }
   queueReadingPosition(location?: DocumentLocation): void {
     if (
@@ -184,7 +194,17 @@ export class EpubSave implements NativeEditableSaveSession {
   acceptVerifiedReload(token: BaseToken): void {
     this.baseToken = token;
   }
-  async rebase(signal: AbortSignal): Promise<BaseToken> {
+  async canRebase(signal: AbortSignal): Promise<boolean> {
+    try {
+      await this.planRebase(signal);
+      return true;
+    } catch {
+      signal.throwIfAborted();
+      // An unreadable or incompatible replacement must never offer a merge.
+      return false;
+    }
+  }
+  private async planRebase(signal: AbortSignal): Promise<MergePlan> {
     const { archive, token } = await this.latest();
     signal.throwIfAborted();
     const disk = readState(archive);
@@ -193,15 +213,20 @@ export class EpubSave implements NativeEditableSaveSession {
     const original = readState(this.archive);
     const book = await openPublication(archive);
     const revision = this.pendingRevision;
+    let positionProtected: boolean;
     try {
       await validateChanges(book, this.current.marks, original.marks, signal);
-      if (revision !== this.pendingRevision)
-        throw new Error('A note changed while merging. Please retry.');
-      this.positionProtected =
+      positionProtected =
         disk.position !== null && (await savedLocation(book, disk.position)) === null;
     } finally {
       book.destroy();
     }
+    signal.throwIfAborted();
+    if (revision !== this.pendingRevision)
+      throw new Error('A note changed while merging. Please retry.');
+    const previous = annotationVersions(this.archive);
+    const fresh = annotationVersions(archive);
+    const unchanged = (id: string): boolean => previous.get(id) === fresh.get(id);
     const updates = Array.from(
       this.changes,
       ([rev, snapshot]) =>
@@ -209,14 +234,21 @@ export class EpubSave implements NativeEditableSaveSession {
           rev,
           {
             ...snapshot,
-            marks: merge(original.marks, snapshot.marks, disk.marks),
+            marks: merge(original.marks, snapshot.marks, disk.marks, unchanged),
             position: disk.position,
           },
         ] as const,
     );
+    return { updates, archive, token, positionProtected, revision };
+  }
+  async rebase(signal: AbortSignal): Promise<BaseToken> {
+    const { updates, archive, token, positionProtected, revision } = await this.planRebase(signal);
+    signal.throwIfAborted();
+    const pending = updates.find(([rev]) => rev === this.pendingRevision)?.[1];
+    if (pending === undefined || revision !== this.pendingRevision)
+      throw new Error('Missing revision.');
     for (const [rev, snapshot] of updates) this.changes.set(rev, snapshot);
-    const pending = this.changes.get(this.pendingRevision);
-    if (pending === undefined) throw new Error('Missing revision.');
+    this.positionProtected = positionProtected;
     this.current = pending;
     this.archive = archive;
     this.baseToken = token;

@@ -45,6 +45,8 @@ it('opens an EPUB with text controls, persists highlights and resumes in the sec
   const save = session.createNativeEditableSession(revision);
   expect(save.isDirty).toBe(false);
   save.edit([mark]);
+  Object.assign(file, { path: 'Books/Stars.EPUB', name: 'Stars.EPUB' });
+  expect(session.descriptor).toMatchObject({ path: 'Books/Stars.EPUB', name: 'Stars.EPUB' });
   const location = { coordinateSpace: 'text', section: 1, address: 'epubcfi(/6/4)' } as const;
   save.queueReadingPosition(location);
   expect(revision).toHaveBeenLastCalledWith(2);

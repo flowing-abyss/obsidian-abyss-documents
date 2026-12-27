@@ -2002,6 +2002,11 @@ describe('ReaderShell', () => {
     Object.assign(shell.root, { showPopover: vi.fn(), hidePopover: vi.fn() });
     try {
       shell.setReadingMode(true);
+      shell.readingTap(1);
+      expect(shell.root.hasAttribute('data-reading-controls')).toBe(true);
+      shell.readingTap(2);
+      expect(shell.root.hasAttribute('popover')).toBe(false);
+      shell.setReadingMode(true);
       // The mock showPopover does not override the browser's hidden popover rule.
       shell.root.style.display = 'flex';
       shell.root.toggleAttribute('data-reading-controls', true);

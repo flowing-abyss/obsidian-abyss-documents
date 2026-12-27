@@ -62,6 +62,7 @@ it('refuses different publications on rebase and corrupt files on reopen', async
   const { latest, save } = setup();
   save.edit([mark]);
   latest.mockResolvedValue({ archive: new EpubArchive(sampleBook('different')), token });
+  expect(await save.canRebase(signal)).toBe(false);
   await expect(save.rebase(signal)).rejects.toThrow();
   await expect(verifyPublication(new Uint8Array([1]), signal)).rejects.toThrow();
 });
@@ -70,11 +71,25 @@ it('keeps new annotations on disk when rebasing disjoint edits', async () => {
   const other = { ...mark, id: crypto.randomUUID() };
   latest.mockResolvedValue({ archive: new EpubArchive(writeState(archive, null, [other])), token });
   save.edit([mark]);
+  expect(await save.canRebase(signal)).toBe(true);
+  expect(save.marks).toEqual([mark]);
   await save.rebase(signal);
+  expect(latest).toHaveBeenCalledTimes(2);
   const prepared = await save.prepare(1, signal);
   expect(readState(new EpubArchive(prepared.bytes)).marks).toEqual([other, mark]);
 });
 
+it('includes the last reading motion in an annotation autosave without queuing a duplicate rewrite', async () => {
+  const { save } = setup();
+  const location = { coordinateSpace: 'text', section: 1, address: 'epubcfi(/6/4)' } as const;
+  save.motion = () => location;
+  save.edit([mark]);
+  const saved = await save.prepare(1, signal);
+  expect(readState(new EpubArchive(saved.bytes)).position).toBe(location.address);
+  save.commit(saved, token);
+  save.queueReadingPosition(location);
+  expect(save.isDirty).toBe(false);
+});
 it('discards only the latest position-only revision and keeps pending annotations', async () => {
   const { save } = setup();
   const first = { coordinateSpace: 'text', section: 0, address: 'epubcfi(/6/2)' } as const;
@@ -115,10 +130,23 @@ it('refuses to delete an externally edited highlight without losing the local re
     archive: new EpubArchive(writeState(base, null, [external])),
     token: updatedToken,
   });
+  expect(await save.canRebase(signal)).toBe(false);
   await expect(save.rebase(signal)).rejects.toThrow(/both copies/u);
   expect(save.baseToken).toEqual(token);
   expect(save.isDirty).toBe(true);
   expect(save.marks).toEqual([]);
+  const json = base.text('META-INF/annotations.json');
+  if (json === null) throw new Error();
+  const added = json.replace('"items":[{', '"items":[{"extra":{"note":"from another reader"},');
+  expect(added).not.toEqual(json);
+  latest.mockResolvedValue({
+    archive: new EpubArchive(
+      base.replace(new Map([['META-INF/annotations.json', new TextEncoder().encode(added)]])),
+    ),
+    token: updatedToken,
+  });
+  expect(await save.canRebase(signal)).toBe(false);
+  await expect(save.rebase(signal)).rejects.toThrow();
   const other = { ...mark, id: crypto.randomUUID() };
   latest.mockResolvedValue({
     archive: new EpubArchive(writeState(base, null, [mark, other])),

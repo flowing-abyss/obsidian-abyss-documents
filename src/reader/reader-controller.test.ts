@@ -9009,52 +9009,68 @@ describe('ReaderController', () => {
     expect(controller).toHaveProperty('session', secondSession.value);
   });
 
-  it('requires explicit conflict action before overwrite and forwards the destructive flag', async () => {
-    const [pdf] = files('Books/First.pdf');
-    if (pdf === undefined) throw new Error('Expected a PDF fixture.');
-    const createdSession = session(pdf.path);
-    const listeners: Array<(revision: number) => void> = [];
-    const baseToken = { sha256: 'a'.repeat(64), byteSize: 4, mtime: 10 };
-    const source = {
-      baseToken,
-      pendingRevision: 1,
-      isDirty: true,
-      prepare: vi.fn(),
-      commit: vi.fn(),
-      destroy: vi.fn(),
-    } satisfies NativeEditableSaveSession;
-    Object.assign(createdSession.value, {
-      createNativeEditableSession(onRevision: (revision: number) => void) {
-        listeners.push(onRevision);
-        return source;
-      },
-    });
-    const conflict = new SaveConflictError(pdf.path, baseToken, {
-      sha256: 'c'.repeat(64),
-      byteSize: 9,
-      mtime: 30,
-    });
-    const save = vi
-      .fn<(request: NativeDocumentSaveRequest) => Promise<never>>()
-      .mockRejectedValueOnce(conflict)
-      .mockResolvedValueOnce({} as never);
-    const resolveSaveConflict = vi.fn(async () => 'overwrite' as const);
-    const controller = new ReaderController(
-      new DocumentAdapterRegistry([adapterFor(pdf.path, createdSession).value]),
-      undefined,
-      undefined,
-      { saveCoordinator: { save }, resolveSaveConflict },
-    );
-    await controller.open(pdf, createDiv());
-    listeners[0]?.(1);
+  it.each(['overwrite', 'rebase'] as const)(
+    'requires explicit conflict action before %s and uses the right revision',
+    async (action) => {
+      const [pdf] = files('Books/First.pdf');
+      if (pdf === undefined) throw new Error('Expected a PDF fixture.');
+      const createdSession = session(pdf.path);
+      const listeners: Array<(revision: number) => void> = [];
+      const baseToken = { sha256: 'a'.repeat(64), byteSize: 4, mtime: 10 };
+      const source = {
+        baseToken,
+        pendingRevision: 1,
+        isDirty: true,
+        prepare: vi.fn(),
+        commit: vi.fn(),
+        destroy: vi.fn(),
+      } satisfies NativeEditableSaveSession;
+      Object.assign(createdSession.value, {
+        createNativeEditableSession(onRevision: (revision: number) => void) {
+          listeners.push(onRevision);
+          return source;
+        },
+      });
+      const latest = { sha256: 'c'.repeat(64), byteSize: 9, mtime: 30 };
+      if (action === 'rebase')
+        Object.assign(source, { canRebase: async () => true, rebase: async () => latest });
+      const conflict = new SaveConflictError(pdf.path, baseToken, latest);
+      const save = vi
+        .fn<(request: NativeDocumentSaveRequest) => Promise<never>>()
+        .mockRejectedValueOnce(conflict)
+        .mockResolvedValueOnce({} as never);
+      const unregister = vi.fn();
+      const register = vi.fn(() => unregister);
+      const resolveSaveConflict = vi.fn(async () => action);
+      const controller = new ReaderController(
+        new DocumentAdapterRegistry([adapterFor(pdf.path, createdSession).value]),
+        undefined,
+        undefined,
+        { saveCoordinator: { save, register }, resolveSaveConflict },
+      );
+      await controller.open(pdf, createDiv());
+      listeners[0]?.(1);
+      const renamed = 'Books/Renamed.pdf';
+      Object.assign(pdf, { path: renamed });
+      Object.assign(createdSession.value.descriptor, { path: renamed });
+      controller.fileRenamed(pdf);
+      expect(unregister).toHaveBeenCalledOnce();
+      expect(register.mock.lastCall).toEqual([renamed, expect.any(Function), expect.any(Function)]);
+      await controller.saveDocument();
+      expect(save.mock.calls[0]?.[0].path).toBe(renamed);
 
-    await controller.saveDocument();
-
-    expect(resolveSaveConflict).toHaveBeenCalledWith(pdf.path);
-    expect(save).toHaveBeenCalledTimes(2);
-    expect(save.mock.calls[0]?.[0].overwrite).not.toBe(true);
-    expect(save.mock.calls[1]?.[0].overwrite).toBe(true);
-  });
+      expect(save).toHaveBeenCalledTimes(2);
+      expect(save.mock.calls[0]?.[0].overwrite).not.toBe(true);
+      if (action === 'overwrite') {
+        expect(resolveSaveConflict).toHaveBeenCalledWith(pdf.path);
+        expect(save.mock.calls[1]?.[0].overwrite).toBe(true);
+      } else {
+        expect(resolveSaveConflict).toHaveBeenCalledWith(pdf.path, 'compatible');
+        expect(save.mock.calls[1]?.[0].overwrite).not.toBe(true);
+        expect(save.mock.calls[1]?.[0].baseToken).toBe(latest);
+      }
+    },
+  );
 
   it('pauses failed background autosave with one deduplicated Notice and diagnostic', async () => {
     vi.useFakeTimers();
@@ -9910,6 +9926,10 @@ it('navigates a text book and keeps type size, spread and progress independent o
   );
   await reader.open(file, host);
   expect(capture.created.features.reflow).toBe(true);
+  vp.emit({ type: 'reading-tap', count: 1 });
+  vp.emit({ type: 'reader-shortcut', action: 'undo-annotation' });
+  vp.emit({ type: 'reader-shortcut', action: 'save' });
+  vp.emit({ type: 'reader-shortcut', action: 'search' });
   expect(notice).toHaveBeenCalledWith('Signed book', undefined);
   expect(await reader.resolveAnnotationLink({ id: 'missing' })).toBe(false);
   expect(listAnnotations).toHaveBeenCalled();

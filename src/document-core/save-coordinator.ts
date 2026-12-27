@@ -41,6 +41,7 @@ export interface NativeSaveRecoveryFailure extends Error {
   readonly preimage: Uint8Array | null;
   readonly preparedBytes: Uint8Array;
   readonly restored: boolean;
+  readonly restoreCause?: unknown;
   readonly restoredToken?: BaseToken | null;
 }
 
@@ -64,7 +65,7 @@ export class SaveConflictError extends Error {
     readonly expected: BaseToken,
     readonly actual: BaseToken,
   ) {
-    super(`The PDF changed outside this view before annotations could be saved: ${path}`);
+    super(`The document changed outside this view before annotations could be saved: ${path}`);
     this.name = new.target.name;
   }
 }
@@ -77,6 +78,7 @@ export interface PreparedNativeSave {
 
 export interface NativeSaveSource {
   readonly verify?: PdfReopenVerifier;
+  canRebase?(signal: AbortSignal): Promise<boolean>;
   rebase?(signal: AbortSignal): Promise<BaseToken>;
   isReadingPositionOnly?(revision: number): boolean;
   prepare(revision: number, signal: AbortSignal): Promise<PreparedNativeSave>;
@@ -118,6 +120,7 @@ export interface NativeDocumentSaveRequest {
   readonly baseToken: BaseToken;
   readonly revision: number;
   readonly source: NativeSaveSource;
+  readonly beforeWrite?: ((path: string) => void) | undefined;
   readonly beforePrepare?: ((signal: AbortSignal) => void) | undefined;
   readonly overwrite?: boolean;
 }
@@ -258,7 +261,10 @@ export class DocumentSaveCoordinator {
     requirePreparation(prepared, request);
     // A peer can open or start editing during serialization or preimage hashing.
     const writeRequest: PdfWriteRequest = {
-      ...(positionOnly ? { beforeWrite: checkPeers } : {}),
+      beforeWrite: () => {
+        if (positionOnly) checkPeers();
+        request.beforeWrite?.(request.path);
+      },
       path: request.path,
       expected: request.baseToken,
       bytes: prepared.bytes,
@@ -364,6 +370,7 @@ function normalizeRequest(request: NativeDocumentSaveRequest): NativeDocumentSav
     baseToken: Object.freeze({ ...request.baseToken }),
     revision: request.revision,
     source: request.source,
+    beforeWrite: request.beforeWrite,
     ...(request.beforePrepare === undefined ? {} : { beforePrepare: request.beforePrepare }),
     overwrite: request.overwrite === true,
   });

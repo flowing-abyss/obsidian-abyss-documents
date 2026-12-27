@@ -687,6 +687,13 @@ export class ReaderShell implements AnnotationInteractionHost {
     this.intentHandler({ type: event.shiftKey ? 'redo-annotation' : 'undo-annotation' });
   }
 
+  readingTap(count: 1 | 2): void {
+    if (!this.root.hasAttribute('popover') || this.annotationEditor.isOpen) return;
+    if (count === 2) this.setReadingMode(false);
+    else if (this.sidebar?.isOpen === true) this.closeSidebar();
+    else this.root.toggleAttribute('data-reading-controls');
+  }
+
   setReadingMode(enabled: boolean): void {
     const root = this.root;
     if (enabled === root.hasAttribute('popover')) return;

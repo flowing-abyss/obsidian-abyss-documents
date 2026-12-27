@@ -10,6 +10,7 @@ import { isMarkupTool } from './document-core/annotations.js';
 import {
   annotationWithAttachment,
   buildAnnotationTransfer,
+  isTransferableAnnotation,
   renderAnnotationMarkdown,
   type AnnotationTransferContext,
   type AreaRenderer,
@@ -566,11 +567,7 @@ async function renderMarkdownAnnotation(
   destination: string,
   paths: string[],
 ): Promise<string> {
-  if (
-    annotation.identity.kind !== 'stable' ||
-    annotation.identity.linkId === null ||
-    annotation.anchor.kind !== 'fixed-page'
-  ) {
+  if (!isTransferableAnnotation(annotation)) {
     const page =
       annotation.anchor.kind === 'fixed-page' ? `, page ${annotation.anchor.pageIndex + 1}` : '';
     return renderAnnotationMarkdown(

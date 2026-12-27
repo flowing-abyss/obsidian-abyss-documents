@@ -11,9 +11,7 @@ describe('Reading an offline book', () => {
       (_, i) => `Star ${String(i + 1)} 🌙 The sky is clear. По тропе мы вышли к реке.`,
     ).join('</p><p>');
     const bytes = sampleBook(
-      `${
-        words
-      }<script>document.body.innerText="executed"</script><img src="https://invalid.example/blocked"/>`,
+      `<span style="font-size:12pt">Chapter</span>${words}<script>document.body.innerText="executed"</script><img src="https://invalid.example/blocked"/>`,
     );
     await browser.executeObsidian(
       async ({ app }, filePath, data) => {
@@ -28,7 +26,9 @@ describe('Reading an offline book', () => {
     await browser.waitUntil(async () =>
       browser.execute(() => {
         const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
-        return host?.contentDocument?.querySelector('foliate-paginator') !== null;
+        const renderer = host?.contentDocument?.querySelector('foliate-paginator') as
+          (Element & { getContents(): Array<{ doc: Document }> }) | null;
+        return renderer?.getContents()[0]?.doc.body.innerText.includes('🌙') === true;
       }),
     );
     const safety = await browser.execute(() => {
@@ -43,8 +43,23 @@ describe('Reading an offline book', () => {
       ];
     });
     expect(safety).toEqual(['allow-same-origin', 0, true]);
+    const size = async () =>
+      browser.execute(() => {
+        const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+        const el = host?.contentDocument?.body.firstElementChild as Element & {
+          getContents(): Array<{ doc: Document }>;
+        };
+        const doc = el.getContents()[0]?.doc;
+        const span = doc?.querySelector('p span');
+        return span == null
+          ? 0
+          : Number.parseFloat(doc?.defaultView?.getComputedStyle(span).fontSize ?? '0');
+      });
+    const initialSize = await size();
+    expect(initialSize).toBeGreaterThan(0);
     await browser.$('[data-control=zoom-in]').click();
     await expect(browser.$('[data-control=fit]')).toHaveText('110%');
+    await browser.waitUntil(async () => (await size()) > initialSize);
     await browser.$('[data-control=next-page]').click();
     await browser.waitUntil(
       async () => Number(await browser.$('[data-control=page-field]').getValue()) > 0,
@@ -71,6 +86,9 @@ describe('Reading an offline book', () => {
       return new TextDecoder().decode(bytes).includes('epubcfi(');
     }, path);
     expect(saved).toBe(true);
+    await browser.waitUntil(
+      async () => Number(await browser.$('[data-control=page-field]').getValue()) > 0,
+    );
     await browser.executeObsidian(async ({ app }) => {
       await app.workspace.getMostRecentLeaf()?.setViewState({ type: 'empty' });
     });

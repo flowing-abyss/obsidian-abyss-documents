@@ -1177,7 +1177,7 @@ export class AnnotationsPanel {
           }),
       );
     };
-    if (item.anchor.kind !== 'fixed-page') {
+    if (item.anchor.kind !== 'fixed-page' && item.anchor.location === undefined) {
       this.addCopyActions(item, id, add);
       return;
     }
@@ -1274,7 +1274,7 @@ export class AnnotationsPanel {
 
   private allowed(item: DocumentAnnotation, id: string, action: AnnotationCardAction): boolean {
     return (
-      item.anchor.kind === 'fixed-page' &&
+      (item.anchor.kind === 'fixed-page' || item.anchor.location !== undefined) &&
       this.writableRows.get(id) === true &&
       item.capabilities[action === 'delete' ? 'deletion' : action].available
     );

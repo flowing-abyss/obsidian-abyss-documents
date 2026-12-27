@@ -39,7 +39,7 @@ it('offers a checked merge instead of overwrite when the book supports it', asyn
   const modal = new SaveConflictModal(
     App.createConfigured__().asOriginalType__(),
     'Night.epub',
-    true,
+    'compatible',
   );
   document.body.append(modal.containerEl);
   modal.onOpen();
@@ -49,4 +49,18 @@ it('offers a checked merge instead of overwrite when the book supports it', asyn
   modal.onClose();
   await expect(choice).resolves.toBe('rebase');
   modal.containerEl.remove();
+});
+
+it('only offers reload or cancel for overlapping book changes', () => {
+  const modal = new SaveConflictModal(
+    App.createConfigured__().asOriginalType__(),
+    'Night.epub',
+    'incompatible',
+  );
+  modal.onOpen();
+  expect([...modal.contentEl.querySelectorAll('button')].map((e) => e.dataset['action'])).toEqual([
+    'reload-discard',
+    'cancel',
+  ]);
+  modal.onClose();
 });

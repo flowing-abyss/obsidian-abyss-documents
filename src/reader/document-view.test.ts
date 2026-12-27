@@ -156,10 +156,17 @@ describe('AbyssDocumentView', () => {
     try {
       const fixture = controller();
       const refresh = vi.fn(async () => {});
-      const { file, view } = viewFixture({ ...fixture.reader, refreshChangedFile: refresh });
+      const fileRenamed = vi.fn();
+      const { file, view } = viewFixture({
+        ...fixture.reader,
+        fileRenamed,
+        refreshChangedFile: refresh,
+      });
       view.load();
       await view.setState({ file: file.path }, { history: false });
       const vault = view.app.vault;
+      vault.trigger('rename', file, 'Old.pdf');
+      expect(fileRenamed).toHaveBeenCalledWith(file);
       vault.trigger('modify', { path: 'other.pdf' });
       await vi.advanceTimersByTimeAsync(500);
       expect(refresh).not.toHaveBeenCalled();

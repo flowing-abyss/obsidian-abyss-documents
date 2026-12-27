@@ -303,6 +303,27 @@ describe('PdfWriteBoundary', () => {
     });
   });
 
+  it('does not offer or force a recovery over another reader’s book even after confirmation', async () => {
+    const test = fixture();
+    const path = 'Books/Guide.epub';
+    Object.assign(test.source, { path });
+    const failure = new SaveVerificationError({
+      path,
+      stage: 'readback',
+      preimage: new Uint8Array([0]),
+      preparedBytes: new Uint8Array([1]),
+    });
+    const signal = new AbortController().signal;
+    const token = await baseTokenFor(test.bytes, 10);
+    await expect(test.boundary.inspectRecovery(failure, signal)).rejects.toBeInstanceOf(
+      SaveConflictError,
+    );
+    await expect(test.boundary.recover(failure, token, vi.fn(), signal)).rejects.toBeInstanceOf(
+      SaveConflictError,
+    );
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+  });
+
   it('never restores over a foreign change that arrives during failure reconciliation', async () => {
     const test = fixture();
     const expected = await baseTokenFor(test.bytes, 10);

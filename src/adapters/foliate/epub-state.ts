@@ -26,6 +26,17 @@ function read<T>(archive: EpubArchive, path: string, decode: (text: string | nul
   }
 }
 
+// Compare each whole annotation, including fields owned by other readers.
+export function annotationVersions(archive: EpubArchive): Map<string, string> {
+  const data = read(archive, annotations, annotationData);
+  check(data !== null);
+  const versions = new Map<string, string>();
+  for (const item of data.items) {
+    const id = String(item['id']);
+    if (id.startsWith('urn:uuid:')) versions.set(id.slice(9), JSON.stringify(item));
+  }
+  return versions;
+}
 export function readState(archive: EpubArchive): EpubState {
   const position = read(archive, metadata, positionData);
   const set = read(archive, annotations, annotationData);

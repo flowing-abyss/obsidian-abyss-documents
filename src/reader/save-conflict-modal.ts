@@ -1,22 +1,39 @@
 import type { App } from 'obsidian';
 import { ChoiceModal } from './choice-modal.js';
 
+export type MergeAvailability = 'compatible' | 'incompatible';
 export type SaveConflictAction = 'reload-discard' | 'rebase' | 'overwrite' | 'cancel';
 
 export class SaveConflictModal extends ChoiceModal<SaveConflictAction> {
   constructor(
     app: App,
     private readonly documentName: string,
-    private readonly rebase = false,
+    private readonly rebase?: MergeAvailability,
   ) {
     super(app, 'cancel');
   }
 
   override onOpen(): void {
-    this.setTitle(this.rebase ? 'Book changed outside Obsidian' : 'PDF changed outside Obsidian');
+    this.setTitle(
+      this.rebase !== undefined ? 'Book changed outside Obsidian' : 'PDF changed outside Obsidian',
+    );
+    const reload = {
+      label: 'Reload and discard changes',
+      action: 'reload-discard',
+      value: 'reload-discard',
+    } as const;
+    if (this.rebase === 'incompatible') {
+      this.warning(
+        `${
+          this.documentName
+        } has changes that cannot be merged safely. Cancel to keep your edits open.`,
+        [reload],
+      );
+      return;
+    }
     this.warning(`${this.documentName} changed after it was opened. Choose how to continue.`, [
-      { label: 'Reload and discard changes', action: 'reload-discard', value: 'reload-discard' },
-      this.rebase
+      reload,
+      this.rebase === 'compatible'
         ? { label: 'Merge compatible changes', action: 'rebase', value: 'rebase' }
         : { label: 'Overwrite anyway', action: 'overwrite', value: 'overwrite' },
     ]);

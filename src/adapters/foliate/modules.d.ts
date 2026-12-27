@@ -21,7 +21,7 @@ declare module 'foliate-js/epub.js' {
     dir: string;
     rendition: { layout?: string; spread?: string };
     toc?: BookHeading[];
-    resolveCFI(address: string): BookTarget;
+    resolveCFI(address: string): { index: number; anchor: (doc: Document) => Range };
     resolveHref(href: string): BookTarget | null;
     transformTarget: EventTarget;
     destroy(): void;

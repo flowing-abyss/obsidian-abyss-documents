@@ -2628,6 +2628,30 @@ describe('AnnotationsPanel', () => {
 });
 
 describe('AnnotationsPanel retained presentation', () => {
+  it('edits a writable anchored book comment with F2', () => {
+    const root = createDiv();
+    const onActivate = vi.fn();
+    const panel = new AnnotationsPanel(root, { onActivate, onNavigate: vi.fn() });
+    const item = {
+      ...annotation(0),
+      anchor: {
+        kind: 'reflowable-text',
+        location: { coordinateSpace: 'text', section: 0, address: 'mark:abc' },
+        selector: { exact: 'Moon', prefix: '', suffix: '' },
+        progression: null,
+      },
+    } as const;
+    panel.setProjectedAnnotations([
+      { annotation: item, key: 'mark', nativeId: 'abc', writable: true },
+    ]);
+    root
+      .querySelector('.abyss-annotation-card')
+      ?.dispatchEvent(new KeyboardEvent('keydown', { key: 'F2' }));
+    expect(onActivate).toHaveBeenCalledWith(
+      expect.objectContaining({ annotation: item, nativeId: 'abc' }),
+    );
+    panel.destroy();
+  });
   it('retains unchanged facets and edit controls while rebinding actions to the latest annotation', () => {
     const root = createDiv();
     const onActivate = vi.fn<(activation: AnnotationPanelActivation) => void>();

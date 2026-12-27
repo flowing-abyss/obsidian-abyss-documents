@@ -112,7 +112,7 @@ import {
   ReadingProfileService,
   type ObsidianTheme,
 } from './reading-profiles.js';
-import type { SaveConflictAction } from './save-conflict-modal.js';
+import type { MergeAvailability, SaveConflictAction } from './save-conflict-modal.js';
 import { SaveFailureNoticeBoundary } from './save-failure-boundary.js';
 import type { TranslationService } from './selection-translation.js';
 import type { ReaderSidebarCallbacks, ReaderSidebarTab } from './sidebar.js';
@@ -210,7 +210,10 @@ interface ReaderControllerServices {
         'inspectRecovery' | 'recover' | 'register' | 'whenIdle' | 'hasBusyPeer'
       >
     >;
-  readonly resolveSaveConflict?: (path: string, rebase?: boolean) => Promise<SaveConflictAction>;
+  readonly resolveSaveConflict?: (
+    path: string,
+    rebase?: MergeAvailability,
+  ) => Promise<SaveConflictAction>;
   readonly confirmSaveRecovery?: (path: string, current: BaseToken) => Promise<boolean>;
   readonly saveFailureBoundary?: SaveFailureNoticeBoundary;
   readonly annotationTransfer?: Pick<
@@ -1334,6 +1337,10 @@ export class ReaderController {
     const { native, reason, revision, session } = write;
     const request: NativeDocumentSaveRequest = {
       path: session.descriptor.path,
+      beforeWrite: (path) => {
+        if (path !== session.descriptor.path)
+          throw new Error('Document moved during save. Please retry.');
+      },
       baseToken: native.baseToken,
       revision,
       source: native,
@@ -1405,10 +1412,7 @@ export class ReaderController {
   ): Promise<void> {
     const resolver = this.optionsConflictResolver;
     if (!(cause instanceof SaveConflictError) || resolver === null) throw cause;
-    const action =
-      request.source.rebase !== undefined
-        ? await resolver(request.path, true)
-        : await resolver(request.path);
+    const action = await this.chooseConflictAction(resolver, request, signal);
     if (action === 'rebase') return this.retryMergedSave(request, signal);
     if (action === 'overwrite') {
       await this.saveCoordinator?.save({ ...request, overwrite: true }, signal);
@@ -1419,6 +1423,17 @@ export class ReaderController {
       throw new SaveDiscardedError(cause);
     }
     throw cause;
+  }
+
+  private async chooseConflictAction(
+    resolver: (path: string, rebase?: MergeAvailability) => Promise<SaveConflictAction>,
+    request: NativeDocumentSaveRequest,
+    signal: AbortSignal,
+  ): Promise<SaveConflictAction> {
+    if (request.source.rebase === undefined) return resolver(request.path);
+    const canMerge = await request.source.canRebase?.(signal);
+    signal.throwIfAborted();
+    return resolver(request.path, canMerge === true ? 'compatible' : 'incompatible');
   }
 
   private async retryMergedSave(
@@ -1439,6 +1454,17 @@ export class ReaderController {
     shell.toolbar.imagesInverted = viewport.imagesInverted;
   }
 
+  fileRenamed(file: TFile): void {
+    if (
+      this.currentFile !== file ||
+      this.session?.descriptor.path !== file.path ||
+      this.nativeSaveSession === null ||
+      this.autosave === null
+    )
+      return;
+    this.unregisterSaveBroadcast?.();
+    this.registerNativeSaveBroadcast(this.session, this.nativeSaveSession, this.autosave);
+  }
   private registerNativeSaveBroadcast(
     session: DocumentSession,
     native: NativeEditableSaveSession,
@@ -1739,7 +1765,7 @@ export class ReaderController {
   }
 
   private get optionsConflictResolver():
-    ((path: string, rebase?: boolean) => Promise<SaveConflictAction>) | null {
+    ((path: string, rebase?: MergeAvailability) => Promise<SaveConflictAction>) | null {
     return this.services.resolveSaveConflict ?? null;
   }
 
@@ -2075,7 +2101,13 @@ export class ReaderController {
       this.services.confirmSaveRecovery === undefined
     )
       return null;
-    return cause;
+    return this.unsafeRecovery(cause) ? null : cause;
+  }
+  private unsafeRecovery(failure: NativeSaveRecoveryFailure): boolean {
+    return (
+      this.nativeSaveSession?.rebase !== undefined &&
+      failure.restoreCause instanceof SaveConflictError
+    );
   }
 
   private async restoreLastVerifiedCopy(failure: NativeSaveRecoveryFailure): Promise<void> {
@@ -3459,7 +3491,7 @@ export class ReaderController {
     new Notice('Could not open that passage.');
   }
   private navigateRelative(direction: -1 | 1): void {
-    if (this.shell?.features.reflow === true) {
+    if (this.viewport?.turn !== undefined) {
       this.navigatePassage('turn', direction);
       return;
     }
@@ -3949,7 +3981,9 @@ export class ReaderController {
       this.queueAnnotationProjectionEvent(viewport, shell, event);
       return;
     }
-    this.handleDisplayEvent(viewport, shell, event);
+    if (event.type === 'reading-tap') shell.readingTap(event.count);
+    else if (event.type === 'reader-shortcut') this.bookShortcut(event.action);
+    else this.handleDisplayEvent(viewport, shell, event);
   }
   private saveTextScale(scale: ReaderScale, shell: ReaderShell): void {
     if (shell.features.reflow !== true || typeof scale !== 'number' || scale === this.textScale)
@@ -3957,10 +3991,23 @@ export class ReaderController {
     this.textScale = scale;
     this.persistLayout(this.currentLayout, shell);
   }
+  private bookShortcut(
+    action: Extract<ViewportEvent, { type: 'reader-shortcut' }>['action'],
+  ): void {
+    if (action === 'search') this.searchDocument();
+    else if (action === 'save') {
+      if (this.canSaveDocument()) void this.saveDocument().catch(() => undefined);
+    } else this.handleToolbarIntent({ type: action });
+  }
   private handleDisplayEvent(
     viewport: DocumentViewport,
     shell: ReaderShell,
-    event: Exclude<ViewportEvent, ContextViewportEvent | AnnotationProjectionViewportEvent>,
+    event: Exclude<
+      ViewportEvent,
+      | ContextViewportEvent
+      | AnnotationProjectionViewportEvent
+      | { type: 'reader-shortcut' | 'reading-tap' }
+    >,
   ): void {
     switch (event.type) {
       case 'reading-progress':

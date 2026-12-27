@@ -216,12 +216,18 @@ export class FoliateViewport implements DocumentViewport {
     return target;
   }
   private chapter({ doc, index }: Chapter, frame: HTMLIFrameElement): void {
-    if (!this.fixed) this.marks.attach(doc, index, frame);
+    if (!this.fixed) {
+      scalePublicationText(doc);
+      this.marks.attach(doc, index, frame);
+    }
     doc.addEventListener('click', (event) => {
       this.click(event, doc, index, frame);
     });
     doc.addEventListener('keydown', (event) => {
-      if (modified(event)) return;
+      if (modified(event)) {
+        this.shortcut(event);
+        return;
+      }
       if (event.key === 'Enter' && doc.activeElement?.hasAttribute('data-book-href') === true) {
         (doc.activeElement as HTMLElement).click();
         return;
@@ -234,6 +240,24 @@ export class FoliateViewport implements DocumentViewport {
       this.perform(this.turn(next !== rtl ? 1 : -1));
     });
     this.paintSearch(doc, index);
+  }
+  private shortcut(event: KeyboardEvent): void {
+    if (
+      event.defaultPrevented ||
+      event.isComposing ||
+      event.altKey ||
+      !(event.ctrlKey || event.metaKey)
+    )
+      return;
+    const actions = new Map<string, Extract<ViewportEvent, { type: 'reader-shortcut' }>['action']>([
+      ['f', 'search'],
+      ['s', 'save'],
+      ['z', event.shiftKey ? 'redo-annotation' : 'undo-annotation'],
+    ]);
+    const action = actions.get(event.key.toLowerCase());
+    if (action === undefined) return;
+    event.preventDefault();
+    this.emit({ type: 'reader-shortcut', action });
   }
   private click(event: MouseEvent, doc: Document, index: number, frame: HTMLIFrameElement): void {
     if (event.defaultPrevented || doc.getSelection()?.isCollapsed !== true) return;
@@ -258,13 +282,15 @@ export class FoliateViewport implements DocumentViewport {
     frame: HTMLIFrameElement,
     target: Element | null,
   ): void {
-    if (
-      (!this.fixed && this.layout.scrolling === 'continuous') ||
-      event.detail !== 1 ||
-      target?.closest('a,button,input,textarea,select') != null
-    )
+    if (target?.closest('a,button,input,textarea,select') != null || event.detail === 0) return;
+    if (event.detail === 2) {
+      this.emit({ type: 'reading-tap', count: 2 });
       return;
-    this.turnAtEdge(event, doc, frame);
+    }
+    if (event.detail !== 1) return;
+    if (!this.fixed && this.layout.scrolling === 'continuous')
+      this.emit({ type: 'reading-tap', count: 1 });
+    else this.turnAtEdge(event, doc, frame);
   }
   private turnAtEdge(event: MouseEvent, doc: Document, frame: HTMLIFrameElement): void {
     const x =
@@ -272,6 +298,7 @@ export class FoliateViewport implements DocumentViewport {
       frame.clientWidth;
     if (x < 0.18 || x > 0.82)
       this.perform(this.turn(x > 0.82 !== (this.book.dir === 'rtl') ? 1 : -1));
+    else this.emit({ type: 'reading-tap', count: 1 });
   }
   private perform(task: Promise<void>): void {
     void task.catch((cause: unknown) => {
@@ -326,7 +353,7 @@ export class FoliateViewport implements DocumentViewport {
       this.layout.scrolling === 'continuous' ? 'scrolled' : 'paginated',
     );
     renderer.setStyles?.(
-      `html,body{font-size:${String(font)}px!important;line-height:1.55;${
+      `html,body{font-size:var(--book-size)!important;--book-size:${String(font)}px!important;line-height:1.55;${
         this.colors
       }}body{overflow-wrap:anywhere} [data-book-href]{cursor:pointer;text-decoration:underline} ::highlight(book-search){background:#efaf3780}`,
     );
@@ -400,4 +427,41 @@ function frameStyles(doc: Document): void {
   const style = doc.createElement('style');
   style.textContent = 'html,body{height:100%;margin:0;overflow:hidden}';
   doc.head.append(style);
+}
+
+function relativeFont(style: CSSStyleDeclaration): void {
+  const match = /^([0-9.]+)(px|pt|pc)$/iu.exec(style.fontSize);
+  if (match === null) return;
+  const unit = match[2];
+  const base =
+    new Map([
+      ['px', 16],
+      ['pt', 12],
+    ]).get(unit ?? '') ?? 1;
+  style.setProperty(
+    'font-size',
+    `${String(Number(match[1]) / base)}rem`,
+    style.getPropertyPriority('font-size'),
+  );
+}
+function scaleRules(rules: CSSRuleList): void {
+  for (const rule of Array.from(rules)) {
+    if ('style' in rule && 'selectorText' in rule) relativeFont((rule as CSSStyleRule).style);
+    else if ('cssRules' in rule) scaleRules((rule as CSSGroupingRule).cssRules);
+  }
+}
+// Convert absolute publisher sizes once in the rendered document. Relative
+// typography, the original XHTML and fixed-layout publications stay intact.
+function scalePublicationText(doc: Document): void {
+  for (const el of doc.body.querySelectorAll<HTMLElement>('[style]')) {
+    if (el.namespaceURI === doc.body.namespaceURI) relativeFont(el.style);
+  }
+  for (const sheet of Array.from(doc.styleSheets)) {
+    try {
+      scaleRules(sheet.cssRules);
+    } catch (cause) {
+      // A blocked external sheet need not prevent opening a local chapter.
+      if ((cause as Error).name !== 'SecurityError') throw cause;
+    }
+  }
 }

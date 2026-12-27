@@ -73,8 +73,10 @@ async function createSession(
   if (state.positionWritable && !stale) capabilities.add('position-write');
   let viewport: FoliateViewport | undefined;
   const save = new EpubSave(archive, token, read, () => {
+    if (viewport !== undefined) viewport.readingAnchor = null;
     marks.refresh();
   });
+  save.motion = () => viewport?.readingAnchor ?? null;
   save.positionProtected = stale;
   const marks: BookAnnotations = new BookAnnotations(book, save, writable, (event) =>
     viewport?.emit(event),
@@ -87,8 +89,12 @@ async function createSession(
       : {}),
     initialReadingPosition,
     descriptor: {
-      path: file.path,
-      name: file.name,
+      get path() {
+        return file.path;
+      },
+      get name() {
+        return file.name;
+      },
       fingerprint: token.sha256,
       pageCount: fixed ? book.sections.length : 0,
     },
