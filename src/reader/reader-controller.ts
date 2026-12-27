@@ -1442,6 +1442,9 @@ export class ReaderController {
   ): Promise<void> {
     if (request.source.rebase === undefined) throw new Error('Incompatible document.');
     const baseToken = await request.source.rebase(signal);
+    // A merge keeps the position on disk. A later idle or close checkpoint
+    // must not replay the fallback from before the merge.
+    if (Object.is(this.nativeSaveSession, request.source)) this.observedAnchor = null;
     await this.saveCoordinator?.save({ ...request, baseToken }, signal);
   }
   private applyReadingColors(

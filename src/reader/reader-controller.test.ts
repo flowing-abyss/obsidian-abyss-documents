@@ -9014,7 +9014,9 @@ describe('ReaderController', () => {
     async (action) => {
       const [pdf] = files('Books/First.pdf');
       if (pdf === undefined) throw new Error('Expected a PDF fixture.');
-      const createdSession = session(pdf.path);
+      const vp = viewport();
+      const queueReadingPosition = vi.fn();
+      const createdSession = session(pdf.path, vp);
       const listeners: Array<(revision: number) => void> = [];
       const baseToken = { sha256: 'a'.repeat(64), byteSize: 4, mtime: 10 };
       const source = {
@@ -9033,7 +9035,14 @@ describe('ReaderController', () => {
       });
       const latest = { sha256: 'c'.repeat(64), byteSize: 9, mtime: 30 };
       if (action === 'rebase')
-        Object.assign(source, { canRebase: async () => true, rebase: async () => latest });
+        Object.assign(source, {
+          queueReadingPosition,
+          canRebase: async () => true,
+          rebase: async () => {
+            Object.assign(vp.value, { readingAnchor: null });
+            return latest;
+          },
+        });
       const conflict = new SaveConflictError(pdf.path, baseToken, latest);
       const save = vi
         .fn<(request: NativeDocumentSaveRequest) => Promise<never>>()
@@ -9056,6 +9065,12 @@ describe('ReaderController', () => {
       controller.fileRenamed(pdf);
       expect(unregister).toHaveBeenCalledOnce();
       expect(register.mock.lastCall).toEqual([renamed, expect.any(Function), expect.any(Function)]);
+      const localPosition = {
+        coordinateSpace: 'text',
+        section: 0,
+        address: 'epubcfi(/6/2)',
+      } as const;
+      Object.assign(vp.value, { readingAnchor: localPosition });
       await controller.saveDocument();
       expect(save.mock.calls[0]?.[0].path).toBe(renamed);
 
@@ -9068,6 +9083,10 @@ describe('ReaderController', () => {
         expect(resolveSaveConflict).toHaveBeenCalledWith(pdf.path, 'compatible');
         expect(save.mock.calls[1]?.[0].overwrite).not.toBe(true);
         expect(save.mock.calls[1]?.[0].baseToken).toBe(latest);
+        expect(queueReadingPosition).toHaveBeenCalledWith(localPosition);
+        queueReadingPosition.mockClear();
+        await controller.close();
+        expect(queueReadingPosition).not.toHaveBeenCalled();
       }
     },
   );
