@@ -288,7 +288,8 @@ If `$STATE_DIR/events` doesn't exist, the user didn't interact with the browser 
 ## Cleaning Up
 
 ```bash
-bash scripts/stop-server.sh $SESSION_DIR
+# STATE_DIR is the absolute state_dir returned at startup.
+bash scripts/stop-server.sh "$(dirname -- "${STATE_DIR:?missing state_dir}")"
 ```
 
 If the session used `--project-dir`, mockup files persist in `.superpowers/brainstorm/` for later reference. Only `/tmp` sessions get deleted on stop.

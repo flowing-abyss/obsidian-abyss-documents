@@ -34,7 +34,7 @@ before(() => {
   git('switch', '-q', '-');
   writeFileSync(path.join(repo, 'feature.txt'), 'feature\n');
   git('add', 'feature.txt');
-  git('commit', '-q', '-m', 'feature work');
+  git('commit', '-q', '-m', 'feature work', '-m', 'Keep vault data local.');
   head = git('rev-parse', 'HEAD');
 });
 
@@ -50,6 +50,7 @@ test('writes the commits, stat, and diff of BASE..HEAD to the plan workspace', (
   assert.ok(out, result.stdout);
   const content = readFileSync(out, 'utf8');
   assert.match(content, /feature work/);
+  assert.match(content, /Keep vault data local/);
   assert.match(content, /\+feature/);
   assert.doesNotMatch(content, /side work/);
 });
@@ -70,7 +71,8 @@ test('a HEAD that does not descend from BASE exits 3 without writing a package',
   assert.equal(existsSync(out), false);
 });
 
-test('an unknown revision exits 2', () => {
+test('a tree or unknown revision exits 2', () => {
+  assert.equal(run('HEAD^{tree}', head).status, 2);
   const result = run('no-such-revision', head);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /bad BASE/);

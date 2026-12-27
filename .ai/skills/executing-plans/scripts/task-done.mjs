@@ -35,7 +35,7 @@ function git(args) {
 
 function verifyRevision(rev) {
   try {
-    execFileSync('git', ['rev-parse', '--verify', '--quiet', rev], { stdio: 'ignore' });
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -99,12 +99,11 @@ if (import.meta.main) {
     process.exit(status);
   }
 
-  const last = lines.filter((line) => line.trim() !== '').at(-1) ?? '(no output)';
   if (!existsSync(ledgerPath)) {
     writeFileSync(ledgerPath, `# SDD ledger — plan: ${planFile}\n`);
   }
   const range = `${git(['rev-parse', '--short=7', base])}..${git(['rev-parse', '--short=7', 'HEAD'])}`;
-  const line = `Task ${taskNumber}: complete (commits ${range}, tests: ${renderCommand(testCommand)} → ${last})`;
+  const line = `Task ${taskNumber}: complete (commits ${range}, tests: ${renderCommand(testCommand)} → exit ${status}, ${path.basename(logPath)})`;
   appendFileSync(ledgerPath, `${line}\n`);
   console.log(`ledger: ${line}`);
 }

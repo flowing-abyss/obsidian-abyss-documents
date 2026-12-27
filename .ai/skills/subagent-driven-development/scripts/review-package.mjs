@@ -26,7 +26,7 @@ function git(args) {
 
 function verifyRevision(rev) {
   try {
-    execFileSync('git', ['rev-parse', '--verify', '--quiet', rev], { stdio: 'ignore' });
+    execFileSync('git', ['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{commit}`], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
@@ -43,7 +43,7 @@ function isAncestor(base, head) {
 }
 
 export function buildReviewPackage(base, head) {
-  const commits = git(['log', '--oneline', `${base}..${head}`]);
+  const commits = git(['log', '--format=%h %B', `${base}..${head}`]);
   const stat = git(['diff', '--stat', `${base}..${head}`]);
   const diff = git(['diff', '-U10', `${base}..${head}`]);
   const commitCount = git(['rev-list', '--count', `${base}..${head}`]).trim();

@@ -5,12 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, test } from 'node:test';
-import { buildTaskBrief, extractGlobalConstraints, extractTask } from './task-brief.mjs';
+import { buildTaskBrief, extractPlanContext, extractTask } from './task-brief.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const scriptPath = path.join(scriptDir, 'task-brief.mjs');
 
 const FIXTURE_PLAN = `# Fixture Implementation Plan
+
+**Goal:** Keep notes local.
 
 ## Global Constraints
 
@@ -32,13 +34,17 @@ const FIXTURE_PLAN = `# Fixture Implementation Plan
 - vault reads get a Notice() on failure
 
 - [ ] **Step 1: Do the thing**
+
+## Final checks
+
+Run the full suite.
 `;
 
 // --- Unit tests against the pure functions (no process spawn) ---
 
-test('extractGlobalConstraints captures the section by heading level, not just the next line', () => {
+test('extractPlanContext captures the section by heading level, not just the next line', () => {
   const lines = FIXTURE_PLAN.split('\n');
-  const constraints = extractGlobalConstraints(lines);
+  const constraints = extractPlanContext(lines);
   assert.ok(constraints.some((l) => l.includes('Global Constraints')));
   assert.ok(constraints.some((l) => l.includes('Node version: 22+')));
   assert.ok(!constraints.some((l) => l.includes('Task 1')));
@@ -59,6 +65,42 @@ test('extractTask returns an empty array for a task that does not exist', () => 
 
 test('buildTaskBrief returns null when the task is not found', () => {
   assert.equal(buildTaskBrief(FIXTURE_PLAN, '99'), null);
+});
+
+test('a trailing period ends the task number while an internal period belongs to it', () => {
+  const plan = '### Task 1.1: Nested\n### Task 1a: Variant\n### Task 1. First\n### Task 2. Next';
+  assert.equal(buildTaskBrief(plan, '1'), '### Task 1. First\n');
+  assert.equal(buildTaskBrief(plan, '1.1'), '### Task 1.1: Nested\n');
+});
+
+test('the goal keeps its continuation lines up to the next field', () => {
+  const plan = '**Goal:** Read\nand annotate PDFs.\n**Architecture:** Adapters\n### Task 1: Reader';
+  assert.equal(buildTaskBrief(plan, '1'), '**Goal:** Read\nand annotate PDFs.\n\n### Task 1: Reader\n');
+});
+
+test('fenced examples cannot add constraints or cut a task short', () => {
+  for (const fence of ['~~~', '  ```', '````']) {
+    const example = [fence + 'md', '## Global Constraints', '### Task 2: Example', fence];
+    if (fence.length === 4) example.splice(1, 0, '```');
+    const task = ['### Task 1: Document', ...example, 'Run the tests.'];
+    const plan = [...example, ...task, '## Final checks'].join('\n');
+    assert.equal(buildTaskBrief(plan, '1'), task.join('\n') + '\n');
+    assert.equal(buildTaskBrief(plan, '2'), null);
+  }
+});
+
+test('a CRLF brief keeps nested sections and fenced headings but stops at a sibling', () => {
+  const plan = [
+    '### Task 1a: Skip this',
+    '### Task 1: Keep this',
+    '#### Example',
+    '```md',
+    '## A sample heading',
+    '```',
+    '### Final checks',
+    'Run all tests.',
+  ].join('\r\n');
+  assert.equal(buildTaskBrief(plan, '1'), '### Task 1: Keep this\n#### Example\n```md\n## A sample heading\n```\n');
 });
 
 test('buildTaskBrief prepends Global Constraints ahead of the task text', () => {
@@ -111,7 +153,9 @@ test('CLI: Task 2 brief contains Global Constraints and its own Failure-handling
   const content = runTaskBrief(2, out);
   assert.match(content, /Global Constraints/);
   assert.match(content, /Node version: 22\+/);
+  assert.match(content, /Keep notes local/);
   assert.match(content, /Task 2: Second Component/);
+  assert.doesNotMatch(content, /Final checks/);
   assert.match(content, /Failure-handling requirements/);
   assert.match(content, /Notice\(\) on failure/);
 });

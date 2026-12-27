@@ -74,14 +74,14 @@ test('task-start exits 3 for a task the plan does not have', () => {
   assert.match(result.stderr, /task 9 not found/);
 });
 
-test('task-done records a passing task with its range, command, and last output line', () => {
+test('task-done records a passing task with its range, command, exit status, and log', () => {
   const base = git('rev-parse', 'HEAD');
   const head = commit('greeter.txt');
   const script = "console.log('ran'); console.log('3/3 pass')";
   const result = run('task-done.mjs', 'plan.md', '1', base, '--', process.execPath, '-e', script);
 
   assert.equal(result.status, 0, result.stderr);
-  const line = `Task 1: complete (commits ${base.slice(0, 7)}..${head.slice(0, 7)}, tests: ${renderCommand([process.execPath, '-e', script])} → 3/3 pass)`;
+  const line = `Task 1: complete (commits ${base.slice(0, 7)}..${head.slice(0, 7)}, tests: ${renderCommand([process.execPath, '-e', script])} → exit 0, task-1-tests.log)`;
   assert.equal(result.stdout, `ran\n3/3 pass\nledger: ${line}\n`);
   assert.equal(
     readFileSync(path.join(workspace(), 'progress.md'), 'utf8'),
@@ -125,6 +125,12 @@ test('task-done rejects a missing -- separator or an unknown BASE with exit 2', 
   assert.match(badBase.stderr, /bad BASE/);
 });
 
+test('task-done rejects a tree before running the test command', () => {
+  const result = run('task-done.mjs', 'plan.md', '3', 'HEAD^{tree}', '--', process.execPath, '-e', 'process.exit(0)');
+  assert.equal(result.status, 2);
+  assert.equal(existsSync(path.join(workspace(), 'task-3-tests.log')), false);
+});
+
 test('renderCommand quotes only the arguments that need it', () => {
   assert.equal(renderCommand(['pnpm', 'test', '--', 'src/a b.test.ts']), "pnpm test -- 'src/a b.test.ts'");
   assert.equal(renderCommand(['pnpm', 'exec', 'vitest', 'run']), 'pnpm exec vitest run');
@@ -135,7 +141,7 @@ test('task-done records silent and whitespace-only passing commands', () => {
   for (const script of ['', "console.log('  '); console.log('')"]) {
     const result = run('task-done.mjs', 'plan.md', '2', base, '--', process.execPath, '-e', script);
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /→ \(no output\)\)/);
-    assert.match(readFileSync(path.join(workspace(), 'progress.md'), 'utf8'), /→ \(no output\)\)/);
+    assert.match(result.stdout, /→ exit 0, task-2-tests\.log/);
+    assert.match(readFileSync(path.join(workspace(), 'progress.md'), 'utf8'), /→ exit 0, task-2-tests\.log/);
   }
 });

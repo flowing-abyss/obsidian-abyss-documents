@@ -36,7 +36,7 @@ as `Ruling: <what you decided> — <why> — <what it costs if wrong>`, and keep
 going. Deviating from the plan without a ledgered ruling is a decision made
 in secret.
 
-Four things stop you, and only these: an irreversible or destructive
+After setup, four things stop execution: an irreversible or destructive
 operation; a security-sensitive action; a side effect outside this worktree
 that norms say you ask about first (a merge, a push to a shared branch, a
 publish); and a plan so broken that every path forward is a guess. For
@@ -98,7 +98,8 @@ digraph process {
     "Completion contract met?" -> "task-done: run tests, ledger the result; mark todo complete" [label="yes"];
     "task-done: run tests, ledger the result; mark todo complete" -> "More tasks remain?";
     "More tasks remain?" -> "task-start: brief + BASE; read the brief" [label="yes"];
-    "More tasks remain?" -> "Final whole-branch review (fresh reviewer if you have one)" [label="no"];
+    "More tasks remain?" -> "Run closing checks from the plan" [label="no"];
+    "Run closing checks from the plan" -> "Final whole-branch review (fresh reviewer if you have one)";
     "Final whole-branch review (fresh reviewer if you have one)" -> "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green suite; Minor → ledger";
     "Re-grade, then: Critical/Important → ONE fix pass, each fix RED→GREEN + green suite; Minor → ledger" -> "Final review clean: delete this plan's workspace";
     "Final review clean: delete this plan's workspace" -> "Use superpowers:finishing-a-development-branch";
@@ -109,8 +110,11 @@ digraph process {
 
 Ensure the work happens in an isolated workspace: use
 superpowers:using-git-worktrees to create one or verify the existing one.
-Never start implementation on a main/master branch without your human
-partner's explicit consent.
+Check `git branch --show-current` in the working checkout before edits.
+On `main` or `master`, create a task branch with `git switch -c <branch>`
+unless the user explicitly authorized working on that branch. Declining a
+worktree leaves the branch choice separate. If the switch fails, stop and
+report the error.
 
 Conversation memory does not survive compaction. An inline executor that
 loses its place re-implements tasks whose commits already exist — the same
@@ -226,20 +230,25 @@ with the test command the brief names for the whole task. It runs the
 tests, keeps the full output in the workspace, prints the tail, and — only
 if they pass — appends the completion line to the ledger:
 
-`Task <N>: complete (commits <base7>..<head7>, tests: <command> → <result>)`
+`Task <N>: complete (commits <base7>..<head7>, tests: <command> → exit 0, task-<N>-tests.log)`
 
 A failing run records nothing; the task is not complete. When it records,
 mark the todo complete and take the next task.
 
 ## Final Review
 
+Read the closing sections after the last task directly from the plan.
+Run any plan-wide checks before final review and repeat affected checks
+after fixes. Record the results in the ledger. The last brief ends at
+the next plan-level heading.
+
 Explicit user model routing and the actual spawn schema take precedence over
 role recommendations below. Full-history forks inherit settings; use an
 isolated fork for permitted model and effort overrides.
 
-Run `node ../subagent-driven-development/scripts/review-package.mjs PLAN_FILE MERGE_BASE HEAD`
-(MERGE_BASE = the commit the branch started from, e.g.
-`git merge-base main HEAD`) and review from the file it prints.
+Run `node ../subagent-driven-development/scripts/review-package.mjs PLAN_FILE BASE HEAD`
+and review the file it prints. Use the branch's merge base with its target.
+When working directly on the target branch, use the BASE recorded before the first task.
 
 **With a subagent tool:** dispatch the reviewer on the most capable
 available model — the whole-branch review is a judgment task — using
@@ -296,9 +305,8 @@ in the rulings list. There is no second fix pass.
 Before you delete anything, collect every ledger line containing
 `Ruling:` into your final message under "Rulings I made", in the order you
 made them, each with what it costs if wrong, and every `minor (deferred)`
-line under "Deferred minors". Both lists are exhaustive. Your final
-message is the only place the decisions you took on your human partner's
-behalf — and the findings you chose not to act on — reach them.
+line under "Deferred minors". Carry unresolved findings into any authorized
+PR description before removing the ledger.
 
 When the final review is clean and its fixes are committed, delete this
 plan's workspace directory — the git history is the record now. Sibling
@@ -343,7 +351,7 @@ Task 1: Hook installation script
 [Step 4: run it — PASS 1/1. Matches Expected.]
 [Step 5: commit — d4e5f6a]
 [Contract: tests ran, output read, no deviations]
-[task-done plan 1 a1b2c3d -- pnpm test -- hooks → ledger: Task 1: complete (commits a1b2c3d..d4e5f6a, tests: pnpm test -- hooks → 1/1 pass)]
+[task-done plan 1 a1b2c3d -- pnpm test -- hooks → ledger: Task 1: complete (commits a1b2c3d..d4e5f6a, tests: pnpm test -- hooks → exit 0, task-1-tests.log)]
 
 Task 2: Recovery modes
 
@@ -353,11 +361,11 @@ Task 2: Recovery modes
 [Ruling: brief's consumer name is a typo against Task 1's Produces block;
  use installHook — Ledger: Task 2: Ruling: install_hook → installHook — matches Task 1 Produces — cost if wrong: one rename]
 [Steps 2-5 as planned; commit b7c8d9e]
-[task-done plan 2 d4e5f6a -- pnpm test -- recovery → ledger: Task 2: complete (commits d4e5f6a..b7c8d9e, tests: pnpm test -- recovery → 8/8 pass)]
+[task-done plan 2 d4e5f6a -- pnpm test -- recovery → ledger: Task 2: complete (commits d4e5f6a..b7c8d9e, tests: pnpm test -- recovery → exit 0, task-2-tests.log)]
 
 ...
 
-[After all tasks: review-package plan MERGE_BASE HEAD; dispatch code-reviewer, most capable model]
+[After all tasks: run closing checks, record results, review-package plan MERGE_BASE HEAD; dispatch code-reviewer, most capable model]
 Reviewer: One Important finding — progress reporting interval hardcoded. Two Minor.
 [Re-grade: Important stands; minors → ledger as deferred]
 [Fix pass: test_progress_interval_configurable RED → extract PROGRESS_INTERVAL → GREEN; suite 12/12; commit]

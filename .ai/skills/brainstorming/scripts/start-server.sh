@@ -28,6 +28,14 @@ URL_HOST=""
 IDLE_TIMEOUT_MINUTES=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --project-dir|--host|--url-host|--idle-timeout-minutes)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        printf '{"error":"Missing value for %s"}\n' "$1" >&2
+        exit 1
+      fi
+      ;;
+  esac
+  case "$1" in
     --project-dir)
       PROJECT_DIR="$2"
       shift 2
@@ -114,6 +122,8 @@ umask 077
 SESSION_ID="$$-$(date +%s)"
 
 if [[ -n "$PROJECT_DIR" ]]; then
+  # Resolve before changing to the script directory.
+  PROJECT_DIR="$(mkdir -p -- "$PROJECT_DIR" && CDPATH='' cd -- "$PROJECT_DIR" && pwd -P)" || exit 1
   SESSION_DIR="${PROJECT_DIR}/.superpowers/brainstorm/${SESSION_ID}"
   # Persist the bound port and key per project so a restart reuses them and an
   # already-open browser tab reconnects to the same URL with a valid cookie.

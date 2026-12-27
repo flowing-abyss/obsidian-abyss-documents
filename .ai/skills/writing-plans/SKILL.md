@@ -59,7 +59,7 @@ independently testable deliverable.
 ```markdown
 # [Feature Name] Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or superpowers:subagent-driven-development to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** [One sentence describing what this builds]
 
@@ -100,9 +100,8 @@ owns the code, in that task's own step style.]
 ### Task N: [Component Name]
 
 **Files:**
-- Create: `exact/path/to/file.py`
-- Modify: `exact/path/to/existing.py:123-145`
-- Test: `tests/exact/path/to/test.py`
+- Modify: `src/utils/is-markdown.ts`
+- Test: `src/utils/is-markdown.test.ts`
 
 **Interfaces:**
 - Consumes: [what this task uses from earlier tasks — exact signatures]
@@ -135,36 +134,41 @@ without either one having to re-run the skill's own routing logic:
 
 - [ ] **Step 1: Write the failing test**
 
-```python
-def test_specific_behavior():
-    result = function(input)
-    assert result == expected
+```typescript
+it('recognizes uppercase Markdown extensions', () => {
+  expect(isMarkdown('Notes/Ideas.MD')).toBe(true);
+});
 ```
 
 - [ ] **Step 2: Run test to verify it fails**
 
-Run: `pytest tests/path/test.py::test_name -v`
-Expected: FAIL with "function not defined"
+Run: `pnpm test src/utils/is-markdown.test.ts`
+Expected: FAIL because the existing check only recognizes lowercase `.md`.
 
 - [ ] **Step 3: Write minimal implementation**
 
-```python
-def function(input):
-    return expected
+```typescript
+export function isMarkdown(path: string): boolean {
+  return path.toLowerCase().endsWith('.md');
+}
 ```
 
 - [ ] **Step 4: Run test to verify it passes**
 
-Run: `pytest tests/path/test.py::test_name -v`
+Run: `pnpm test src/utils/is-markdown.test.ts`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add tests/path/test.py src/path/file.py
-git commit -m "feat: add specific feature"
+git add src/utils/is-markdown.ts src/utils/is-markdown.test.ts
+git commit -m "fix: recognize uppercase Markdown extensions"
 ```
 ````
+
+End the plan with `## Final checks` after the last task. Include
+`pnpm run verify` and any required Obsidian UI or E2E checks. The executor
+runs these across the complete change before final review.
 
 ## No Placeholders
 
@@ -219,7 +223,7 @@ For each applicable skill, translate its finding into one of the Task
 Structure's optional sections (or the plan-level Risk Scan
 section) — never leave an implementer or reviewer needing to re-run a
 skill's own routing logic themselves. `task-brief` carries the plan's
-Global Constraints and each task's own optional sections straight into
+goal, Global Constraints and each task's own optional sections into
 the brief, so this is the one place that translation needs to happen. Add
 a section only where a skill actually applies; an inapplicable skill gets
 no section, not an empty one.

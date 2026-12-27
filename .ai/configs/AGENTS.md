@@ -1,62 +1,79 @@
-# Obsidian community plugin
+# Abyss Documents
 
-Reference template for an Obsidian Community Plugin (TypeScript → `main.js` via esbuild). Read `src/main.ts`/`src/settings.ts` for the real code pattern, and run `pnpm run <script>` to see what's available — this file only covers what isn't already enforced by config/tooling or discoverable that way.
+An Obsidian plugin for reading and annotating PDFs. `src/main.ts` connects the
+reader and format adapters through `src/document-core/`.
 
-Before taking action, ensure the `using-superpowers` skill is active. Specifically dispatched subagents follow their task brief instead.
+## Before editing
 
-## Reader components
+- Activate `using-superpowers` before acting. Dispatched subagents follow their brief.
+- For reader controls, styling or adapter capabilities, read [Reader UI](.ai/reader-ui.md)
+  and use the version of `ui-sdk` linked in `.ai/skills/`.
+- Keep plans and notes in ignored `docs/`. Never commit or force-add it.
 
-For reader controls, styling and adapter capabilities, read [Reader UI](.ai/reader-ui.md) and use the version-matched `ui-sdk` skill linked by pnpm in `.ai/skills/`.
+## Abyss Tasks MCP
 
-## Manual UI verification
+This repository is bound to **Abyss Documents**. For “this task”, always call
+`get_active_context`. Ask if the selection isn't `active` in this project or is ambiguous.
 
-Obsidian ships a CLI for driving a _running_ Obsidian instance from the terminal — use it instead of guessing whether a UI change works: `obsidian devtools` (toggle DevTools), `obsidian plugin:reload id=<plugin-id>` (hot-reload after a build), `obsidian dev:dom selector=<css>` (query the live DOM), `obsidian dev:screenshot path=out.png`, `obsidian dev:console` / `dev:errors` (captured console/errors), `obsidian eval code="..."` (run JS in-app). Requires Obsidian 1.12+ with **Settings → General → Command line interface** enabled, and the app running. Docs: https://obsidian.md/help/cli#Developer+commands
+- Before substantial work, find or automatically create one task per goal.
+  Give it a short, self-contained title. Track major milestones as subtasks.
+- Read `taskStatuses` from `find_projects` with `include: ["schema"]` and update
+  status as work progresses. Use `statusSymbol` for custom stages.
+- Move finished work to **In review** for the user's review. Keep it there until
+  the user approves. Close development tasks only after approval, a successful
+  push, green CI and a successful plugin build.
+- Keep lasting context in the description. Comment briefly on request or for key
+  findings and decisions. For longer research, link to an Obsidian note in the
+  comment. Skip routine logs.
 
-## Verification
+## Commands
 
-`pnpm run verify` is the canonical quality gate — CI, pre-push, branch
-completion, and the release flow all call this single script, not their own
-lists of checks. Run it directly rather than assembling lint/typecheck/test/
-build by hand. `pnpm run verify:task` is a faster subset (lint, typecheck,
-unit tests) for checking a single task mid-implementation, not a substitute
-for `verify` at branch completion.
+Use pnpm. See `package.json` for the full list and supported versions.
 
-## Constraints nothing else catches
+| Command                | When to use it                                         |
+| ---------------------- | ------------------------------------------------------ |
+| `pnpm dev`             | Rebuild on save                                        |
+| `pnpm build`           | Typecheck and build the production bundle              |
+| `pnpm test`            | Run the unit suite                                     |
+| `pnpm test:ai`         | Check agent tooling, hooks and setup                   |
+| `pnpm run verify:task` | Check lint, styles, types, architecture and unit tests |
+| `pnpm run verify`      | Run the full gate before integration                   |
 
-- `id` in `manifest.json` is permanent once released — never rename it.
-- Releasing means bumping `version` in **both** `manifest.json` and `versions.json`; the release tag must match `manifest.json`'s version exactly (no leading `v`).
-- Any network call or external service needs explicit opt-in and disclosure (README + settings) — default is local/offline. Never fetch-and-eval remote code or self-update outside normal releases.
-- Use `this.register*` (`registerEvent`, `registerDomEvent`, `registerInterval`) for anything that needs cleanup — nothing lints for a raw `addEventListener`/`setInterval` leaking past unload.
-- `docs/` (specs, plans, notes) is gitignored and stays local — never commit or force-add it.
+## Conventions
 
-## Human-facing writing
+- Keep format-specific logic in adapters. The reader can import document core,
+  never the reverse. Neither imports adapters, even for types.
+- Derive reader controls from session capabilities and operations.
+- Route PDF saves through `DocumentSaveCoordinator` and `PdfWriteBoundary`.
+  Test conflicting edits and reopen the saved file to verify the result.
+- Use the view's own document and window. Register cleanup with `this.register*`.
+- Edit `src/styles/*.css` and regenerate `styles.css` with `pnpm build:styles`.
+- Keep the plugin offline by default. Network access requires explicit opt-in and
+  disclosure in settings and the README. Never execute remote code or self-update.
 
-Use `humanizer` before finalizing pull request descriptions, release notes,
-or authorized README edits. Preserve technical facts, commands, links, and
-verification limits; embedded use returns only the final text. This does not
-authorize editing a README excluded by the current task.
+## Verify in Obsidian
+
+Use `dev-documents-vault` for UI and write tests. `pnpm dev:vault` replaces
+`Documents/` and `.obsidian/plugins/abyss-documents/` in that vault and resets
+test settings. Keep personal files out of these directories.
+
+Exercise the change in the running vault. Use the [Obsidian CLI](https://obsidian.md/help/cli#Developer+commands)
+to reload `abyss-documents`, inspect the DOM, capture screenshots and check errors.
+Run `pnpm test:e2e` for desktop or `pnpm test:e2e:android` for Android.
+
+## Writing and releases
+
+- Use `humanizer` for PR descriptions, release notes and authorized README edits.
+  Preserve commands, links and verification limits.
+- Release only on request. Keep the ID `abyss-documents`. Use `pnpm run release`
+  to update `manifest.json` and `versions.json` and tag the exact version without `v`.
 
 ## CodeGraph
 
-Prefer CodeGraph for dependency discovery, blast-radius analysis, unfamiliar code,
-and cross-module refactoring. For obvious local changes, prefer ordinary Read/Search.
+Prefer CodeGraph for unfamiliar code, dependencies and cross-module changes.
+Use source search for local edits, failed syncs or a missing, stale or wrong index.
 
-`pnpm install` initializes/syncs each checkout's own ignored `.codegraph/` as best
-effort, including the main checkout and every worktree. It is skipped in CI and
-whenever pnpm reports dependencies already up to date — run
-`pnpm run codegraph:setup` then. Before a batch of graph queries, check for
-`.codegraph/codegraph.db` at the current checkout root and run
-`pnpm exec codegraph sync` there; repeat after edits. Always pass that absolute root
-(`git rev-parse --show-toplevel`) as MCP `codegraph_explore.projectPath` (load the
-tool by name via tool search if it is deferred), or run
-`pnpm exec codegraph explore "<symbols or question>"` from that root. MCP can
-discover a new index without restarting, but cross-project queries do not start a
-watcher. If the local index is missing, sync fails, or results report another
-worktree/stale files, use Read/Search. This project policy takes precedence over
-CodeGraph's generic agent guidance.
-
-## References
-
-- Obsidian sample plugin: https://github.com/obsidianmd/obsidian-sample-plugin
-- API docs: https://docs.obsidian.md · Developer policies: https://docs.obsidian.md/Developer+policies · Plugin guidelines: https://docs.obsidian.md/Plugins/Releasing/Plugin+guidelines
-- Manifest validation rules: https://github.com/obsidianmd/obsidian-releases/blob/master/.github/workflows/validate-plugin-entry.yml
+At the checkout root (`git rev-parse --show-toplevel`), check for `.codegraph/codegraph.db`.
+Use `pnpm run codegraph:setup` to create an index. Run `pnpm exec codegraph sync` before each
+query batch and after edits. Pass the absolute root as `codegraph_explore.projectPath`
+or run `pnpm exec codegraph explore` there.

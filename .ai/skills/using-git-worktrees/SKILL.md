@@ -46,19 +46,23 @@ Honor any existing declared preference without asking. If the user declines cons
 
 ## Step 1: Create Isolated Workspace
 
-**You have two mechanisms. Try them in this order.**
+Record the source commit with `SOURCE_HEAD=$(git rev-parse HEAD)` before
+creating a worktree. For a plan spanning multiple repositories, do this
+in each repo and use the same branch name where available.
 
 ### 1a. Native Worktree Tools (preferred)
 
-The user has asked for an isolated workspace (Step 0 consent). Do you already have a way to create a worktree? It might be a tool with a name like `EnterWorktree`, `WorktreeCreate`, a `/worktree` command, or a `--worktree` flag. If you do, use it and skip to Step 2.
-
-Native tools handle directory placement, branch creation, and cleanup automatically. Using `git worktree add` when you have a native tool creates phantom state your harness can't see or manage.
-
-Only proceed to Step 1b if you have no native worktree tool available.
+Use the host's worktree tool when available. In the new checkout confirm
+`git merge-base --is-ancestor "$SOURCE_HEAD" HEAD` succeeds before setup.
+If the new branch is behind the source, fast-forward the clean new branch
+with `git merge --ff-only "$SOURCE_HEAD"`. If the histories diverge or the
+user requested a different base, resolve the choice before editing.
+Then skip to Step 2.
 
 ### 1b. Git Worktree Fallback
 
-**Only use this if Step 1a does not apply** — you have no native worktree tool available. Create a worktree manually using git.
+If no native tool is available, tell the user which checkout will receive
+edits. The host's diff and PR controls may still show the original checkout.
 
 #### Directory Selection
 
@@ -77,69 +81,37 @@ Follow this priority order. Explicit user preference always beats observed files
 
 #### Safety Verification (project-local directories only)
 
-**MUST verify directory is ignored before creating worktree:**
+Set `LOCATION` to the chosen directory. From the repository root check
+that exact directory, including the trailing slash for directory rules.
 
 ```bash
-git check-ignore -q .worktrees 2>/dev/null || git check-ignore -q worktrees 2>/dev/null
+git check-ignore -q -- "${LOCATION%/}/"
 ```
 
-**If NOT ignored:** Add to .gitignore, commit the change, then proceed.
-
-**Why critical:** Prevents accidentally committing worktree contents to repository.
+If the project-local directory isn't ignored, add the chosen path to
+`.gitignore` and recheck before creating anything there.
 
 #### Create the Worktree
 
 ```bash
-# Determine path based on chosen location
-path="$LOCATION/$BRANCH_NAME"
-
-git worktree add "$path" -b "$BRANCH_NAME"
-cd "$path"
+WORKTREE_PATH="${LOCATION%/}/$BRANCH_NAME"
+git worktree add -b "$BRANCH_NAME" "$WORKTREE_PATH" "$SOURCE_HEAD" &&
+  cd -- "$WORKTREE_PATH"
 ```
 
 **Sandbox fallback:** If `git worktree add` fails with a permission error (sandbox denial), tell the user the sandbox blocked worktree creation and you're working in the current directory instead. Then run setup and baseline tests in place.
 
 ## Step 2: Project Setup
 
-Auto-detect and run appropriate setup. For a Node.js project (a
-`package.json` is present), detect the package manager before installing —
-never assume npm. Run this skill's `scripts/detect-package-manager.mjs .`
-(from this skill's own directory) — it checks, in order, package.json's
-`packageManager` field, then which lockfile is present, and prints the
-detected manager name on success.
-
-**If it exits non-zero** — status `unknown` (neither signal present),
-`unsupported` (`packageManager` names a manager this detector doesn't
-support), or `conflict` (`packageManager` and the lockfile disagree, or
-multiple lockfiles are present) — it printed why on stderr. The same
-response applies to all three: do not install anything yet, do not fall
-back to npm. Check project instructions (AGENTS.md/CLAUDE.md) for a stated
-package manager; if that's still silent or can't be resolved safely, stop
-and ask the user which one to use before installing anything.
-
-Once a manager is known:
+Run the detector from the new checkout root. It checks `packageManager`
+and the lockfile. Resolve conflicting signals before installing.
 
 ```bash
-case "$pm" in
-  pnpm) [ -f pnpm-lock.yaml ] && pnpm install --frozen-lockfile || pnpm install ;;
-  yarn) [ -f yarn.lock ] && yarn install --immutable || yarn install ;;
-  npm)  [ -f package-lock.json ] && npm ci || npm install ;;
-esac
-
-# Rust
-if [ -f Cargo.toml ]; then cargo build; fi
-
-# Python
-if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
-if [ -f pyproject.toml ]; then poetry install; fi
-
-# Go
-if [ -f go.mod ]; then go mod download; fi
+node .ai/skills/using-git-worktrees/scripts/detect-package-manager.mjs .
 ```
 
-`yarn install --immutable` is the modern (Yarn 2+/Berry) equivalent of
-`--frozen-lockfile`; use whichever the detected Yarn version actually
-supports.
+This template uses `pnpm install --frozen-lockfile`. If it fails, diagnose
+the failure before changing the lockfile.
 
 ### CodeGraph (best effort)
 
@@ -180,9 +152,7 @@ to the main checkout before removing the worktree.
 
 ## Step 3: Verify Clean Baseline
 
-Run tests using the same package manager detected in Step 2 (`pnpm test`,
-`yarn test`, or `npm test` for Node.js; `cargo test` / `pytest` /
-`go test ./...` for the others) to ensure the workspace starts clean.
+Run `pnpm test` for the baseline. Use `pnpm run verify` for completion.
 
 **If tests fail:** Report failures, ask whether to proceed or investigate.
 
@@ -208,10 +178,9 @@ Ready to implement <feature-name>
 | `worktrees/` exists | Use it (verify ignored) |
 | Both exist | Use `.worktrees/` |
 | Neither exists | Check instruction file, then default `.worktrees/` |
-| Directory not ignored | Add to .gitignore + commit |
+| Directory not ignored | Ignore the chosen path and recheck |
 | Permission error on create | Sandbox fallback, work in place |
 | Tests fail during baseline | Report failures + ask |
-| No package.json/Cargo.toml | Skip dependency install |
 
 ## Common Rationalizations
 

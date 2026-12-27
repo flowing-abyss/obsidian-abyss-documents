@@ -126,6 +126,33 @@
     }
   }
 
+  const nativeControls = 'button, a, input, select, textarea';
+
+  function syncPressed(el) {
+    if (el.matches('button, [role="button"]')) {
+      el.setAttribute('aria-pressed', String(el.classList.contains('selected')));
+    }
+  }
+
+  document.querySelectorAll('[data-choice]').forEach(el => {
+    if (!el.matches(nativeControls)) {
+      if (!el.hasAttribute('role')) el.setAttribute('role', 'button');
+      if (!el.hasAttribute('tabindex')) el.tabIndex = 0;
+    }
+    if (!el.hasAttribute('aria-pressed')) syncPressed(el);
+  });
+
+  // Keyboard activation goes through the same click handler as pointer input.
+  document.addEventListener('keydown', (e) => {
+    if (e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const target = e.target;
+    if (!(target instanceof Element) || target.isContentEditable || target.closest(nativeControls)) return;
+    if (!target.matches('[data-choice][role="button"]')) return;
+    e.preventDefault();
+    if (!e.repeat) target.click();
+  });
+
   // Capture clicks on choice elements
   document.addEventListener('click', (e) => {
     const target = e.target.closest('[data-choice]');
@@ -137,7 +164,6 @@
       choice: target.dataset.choice,
       id: target.id || null
     });
-
   });
 
   // Frame UI: selection tracking
@@ -147,13 +173,17 @@
     const container = el.closest('.options') || el.closest('.cards');
     const multi = container && container.dataset.multiselect !== undefined;
     if (container && !multi) {
-      container.querySelectorAll('.option, .card').forEach(o => o.classList.remove('selected'));
+      container.querySelectorAll('.option, .card, [data-choice]').forEach(o => {
+        o.classList.remove('selected');
+        syncPressed(o);
+      });
     }
     if (multi) {
       el.classList.toggle('selected');
     } else {
       el.classList.add('selected');
     }
+    syncPressed(el);
     window.selectedChoice = el.dataset.choice;
   };
 

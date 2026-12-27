@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Extract one task's full text from an implementation plan into a file the
 // implementer reads in one call, so the task text never has to be pasted
-// through the controller's context. Prepends the plan's Global Constraints
+// through the controller's context. Prepends the plan's goal and Global Constraints
 // section (from the plan header) so project-wide requirements — and any
 // optional requirement sections a custom skill added to this task's own
 // block — reach the implementer in the same file as the task text, instead
@@ -20,22 +20,44 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CliError, resolveWorkspace } from './sdd-workspace.mjs';
 
-const TASK_HEADING = /^#+[ \t]+Task[ \t]+[0-9]+/;
+const TASK_HEADING = /^(#+)[ \t]+Task[ \t]+(\d[\w-]*(?:\.[\w-]+)*)(?=:|\.?(?:\s|$))/;
 const GLOBAL_CONSTRAINTS_HEADING = /^#+[ \t]+Global Constraints/;
-const HEADING = /^#+[ \t]/;
-const FENCE = /^```/;
+const HEADING = /^(#+)[ \t]/;
 const HEADER_SEPARATOR = /^---[ \t]*$/;
 
-/** From the Global Constraints heading to the next same-or-shallower heading or the header's closing "---". */
-export function extractGlobalConstraints(lines) {
-  let inFence = false;
+// A shorter fence inside a Markdown example is part of the example.
+function* planLines(lines) {
+  let fence = '';
+  for (const line of lines) {
+    const marker = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = '';
+    }
+    yield { line, inFence: Boolean(fence || marker) };
+  }
+}
+
+/** Only the goal and binding constraints belong in every task brief. */
+export function extractPlanContext(lines) {
+  let inGoal = false;
   let inConstraints = false;
   let level = 0;
   const out = [];
 
-  for (const line of lines) {
-    if (FENCE.test(line)) inFence = !inFence;
-
+  for (const { line, inFence } of planLines(lines)) {
+    if (inGoal && (
+      inFence || !line.trim() || HEADING.test(line) || HEADER_SEPARATOR.test(line) || /^\*\*[^*]+:\*\*/.test(line)
+    )) {
+      out.push('');
+      inGoal = false;
+    }
+    if (!inFence && TASK_HEADING.test(line)) break;
+    if (!inFence && !inConstraints && line.startsWith('**Goal:**')) inGoal = true;
+    if (inGoal) {
+      out.push(line);
+      continue;
+    }
     if (!inFence && !inConstraints && GLOBAL_CONSTRAINTS_HEADING.test(line)) {
       inConstraints = true;
       level = line.match(/^#+/)[0].length;
@@ -59,19 +81,18 @@ export function extractGlobalConstraints(lines) {
 
 /** The exact `### Task N: ...` block, including nested fenced code. */
 export function extractTask(lines, taskNumber) {
-  const exactHeading = new RegExp(`^#+[ \\t]+Task[ \\t]+${taskNumber}([^0-9]|$)`);
-  let inFence = false;
-  let inTask = false;
+  let level = 0;
   const out = [];
 
-  for (const line of lines) {
-    if (FENCE.test(line)) inFence = !inFence;
-
-    if (!inFence && TASK_HEADING.test(line)) {
-      inTask = exactHeading.test(line);
+  for (const { line, inFence } of planLines(lines)) {
+    if (!inFence) {
+      const task = line.match(TASK_HEADING);
+      const heading = line.match(HEADING);
+      if (level && heading && (task || heading[1].length <= level)) break;
+      if (task && task[2] === String(taskNumber)) level = task[1].length;
     }
 
-    if (inTask) out.push(line);
+    if (level) out.push(line);
   }
 
   return out;
@@ -79,14 +100,13 @@ export function extractTask(lines, taskNumber) {
 
 /** @returns {string | null} the brief's full text, or null if the task wasn't found */
 export function buildTaskBrief(planText, taskNumber) {
-  const lines = planText.split('\n');
+  const lines = planText.split(/\r?\n/);
   const taskLines = extractTask(lines, taskNumber);
   if (taskLines.length === 0) {
     return null;
   }
 
-  const constraintsLines = extractGlobalConstraints(lines);
-  const allLines = constraintsLines.length > 0 ? [...constraintsLines, ...taskLines] : taskLines;
+  const allLines = [...extractPlanContext(lines), ...taskLines];
   return `${allLines.join('\n')}\n`;
 }
 

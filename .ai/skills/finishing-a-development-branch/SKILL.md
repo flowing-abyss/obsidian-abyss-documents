@@ -13,13 +13,8 @@ description: Use when implementation is complete, all tests pass, and you need t
 
 ## Step 1: Verify Tests
 
-Run the project's canonical completion gate — for a pnpm project (a
-`pnpm-lock.yaml` at the repo root), that's `pnpm run verify`, the same
-command CI and the release flow run; it is the single source of truth for
-what "done" means, so don't substitute a partial check (lint only, tests
-only). For other ecosystems, use the project's equivalent full check
-(`cargo test`, `pytest`, `go test ./...`, or whatever the project's own
-instructions name).
+Run `pnpm run verify` in the checkout you are integrating. CI and the
+release flow use the same command. A partial check cannot replace it.
 
 **If it fails**, report the failures and stop — the menu comes after a clean run:
 
@@ -63,8 +58,8 @@ If the user already authorized an integration method in this conversation,
 execute that method after verification without asking again. Otherwise present
 the applicable menu below and wait. Before finalizing a pull request's title
 and description, use superpowers:humanizer in embedded mode. Preserve the
-repository's PR template and actual verification results.
-
+repository's PR template, actual verification results and any unresolved
+findings carried forward from the executor's handoff.
 
 **Normal repo and named-branch worktree — present exactly these 3 options:**
 
@@ -110,7 +105,7 @@ git pull
 git merge <feature-branch>
 
 # Verify tests on merged result
-<test command>
+pnpm run verify
 ```
 
 If tests fail on the merged result: stop, leave the worktree and branch in
@@ -118,7 +113,7 @@ place, and investigate — nothing has been pushed, so the merge is local
 and recoverable.
 
 Once the merged result is green: clean up the worktree (Step 6), then
-delete the branch:
+delete the branch only if cleanup succeeded:
 
 ```bash
 git branch -d <feature-branch>
@@ -164,7 +159,7 @@ MAIN_ROOT=$(git -C "$(git rev-parse --git-common-dir)/.." rev-parse --show-tople
 cd "$MAIN_ROOT"
 ```
 
-Then clean up the worktree (Step 6) and force-delete the branch:
+After successful cleanup (Step 6), delete only the confirmed branch:
 
 ```bash
 git branch -D <feature-branch>
@@ -180,52 +175,30 @@ Step 2, from before that directory change.
 
 **If `GIT_DIR == GIT_COMMON`:** Normal repo, no worktree to clean up. Done.
 
-**If `WORKTREE_PATH` is under `.worktrees/` or `worktrees/`:** Superpowers
-created this worktree — we own cleanup.
+Only clean up a worktree created for this task, including a custom
+location specified by the user. If the host owns it, use its exit tool
+when appropriate. Leave unrelated worktrees and branches alone.
 
-**Rescue local docs first.** This project gitignores `docs/` (specs, plans,
-notes stay local), and `git worktree remove` deletes ignored files without
-refusing — the guard below never sees them. List what the worktree holds:
-
-```bash
-find "$WORKTREE_PATH/docs" -type f 2>/dev/null
-```
-
-Move each file to the same path under `docs/` here in the main checkout.
-If a different file with that name already exists here, ask your human
-partner which to keep — never overwrite it silently. Then remove the
-worktree:
+**Before removal**, inspect the checkout from the main repo. Git can
+silently delete ignored files even when the status is clean.
 
 ```bash
-git worktree remove "$WORKTREE_PATH"
-git worktree prune  # Self-healing: clean up any stale registrations
+git -C "$WORKTREE_PATH" status --porcelain --ignored=matching -uall
+find "$WORKTREE_PATH/docs" "$WORKTREE_PATH/.superpowers" -type f 2>/dev/null
 ```
 
-**If removal is refused** (`contains modified or untracked files`): the
-worktree holds files that exist nowhere else — uncommitted plans, notes,
-or scratch work. Never `--force` on your own initiative. Show your human
-partner what is at stake and ask:
+Move local `docs/` files to the same paths in the main checkout. Ask
+before resolving a collision. Never commit or force-add these files.
 
-```bash
-git -C "$WORKTREE_PATH" status --porcelain -uall
-```
+Distinguish generated caches from local work. For uncommitted changes,
+saved brainstorm sessions, unfinished plan workspaces or other user files
+at risk, list the paths and ask what to preserve, move or delete. A merge or discard request alone does not
+authorize losing those files. Without an answer, keep the worktree and
+branch. Keep session keys and file contents private.
 
-```
-Worktree removal refused — these files were never committed:
-
-<file list>
-
-1. Commit them to <branch> before cleanup
-2. Move them into <main repo root>
-3. Delete them (unrecoverable)
-
-Which?
-```
-
-Carry out the choice, then remove the worktree.
-
-**Otherwise:** The host environment owns this workspace — leave it in
-place. If your platform provides a workspace-exit tool, use it.
+Recheck after preservation. Remove only the confirmed clean worktree
+with `git worktree remove "$WORKTREE_PATH"`. If removal fails, report
+the reason and leave the branch in place. Never force removal.
 
 ## Quick Reference
 
@@ -245,7 +218,7 @@ place. If your platform provides a workspace-exit tool, use it.
 | "They seem done with this feature — I'll offer to discard it" | The menu is complete as written. Discard happens only when your human partner asks for it in so many words. |
 | "'Yeah, get rid of it' counts as confirmation" | Only the typed word `discard` authorizes deletion. |
 | "The PR is up, so the worktree is clutter now" | PR feedback gets fixed in that worktree. It stays until the work lands. |
-| "This other worktree looks stale — I'll clean it too" | Clean up only worktrees under `.worktrees/` or `worktrees/`. Everything else belongs to the host. |
+| "This other worktree looks stale — I'll clean it too" | Check who created it. Only this task's own worktree is in scope. |
 | "Removal refused — `--force` is just finishing the cleanup" | The refusal means files exist only in that worktree. `--force` destroys them permanently. Show your human partner and ask. |
 | "Removal went through, so nothing was left behind" | `docs/` is ignored, and ignored files never block removal — they are deleted with it. Move the worktree's local docs out first. |
 | "The merged-result failure is probably flaky" | A failing merged result stops everything. Branch and worktree stay put while you investigate. |
