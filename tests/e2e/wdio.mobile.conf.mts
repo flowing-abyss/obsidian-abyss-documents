@@ -26,6 +26,8 @@ if (env['CI']) {
 export const config: WebdriverIO.Config = {
   runner: 'local',
   framework: 'mocha',
+  // The headless Android emulator needs no Linux display server.
+  displayServerEnabled: false,
 
   // Resolved relative to this config file's own directory (tests/e2e/), not the cwd
   // it's invoked from.

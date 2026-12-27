@@ -1,12 +1,12 @@
 import { Menu, Platform } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
 import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
-import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
+import type { TextSelection } from '../document-core/annotation-interaction.js';
 import { asAnnotationId, type DocumentAnnotation } from '../document-core/annotations.js';
 import type { AnnotationEditorPopoverRequest } from './annotation-editor-popover.js';
 import { ReaderShell } from './reader-shell.js';
 
-function selection(): PdfTextSelection {
+function selection(): TextSelection {
   return {
     clientRect: { bottom: 40, height: 20, left: 10, right: 110, top: 20, width: 100 },
     clientRects: [{ bottom: 40, height: 20, left: 10, right: 110, top: 20, width: 100 }],

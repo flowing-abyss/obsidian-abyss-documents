@@ -43,7 +43,6 @@ export default defineConfig(
           allowDefaultProject: [
             'eslint.config.mts',
             'manifest.json',
-            'vitest.config.ts',
             'commitlint.config.mjs',
             'dependency-cruiser.config.cjs',
             'stylelint.config.mjs',

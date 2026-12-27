@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import type {
-  PdfAnnotationInteraction,
-  PdfAnnotationLogicalMode,
-  PdfSelectionAction,
-} from '../adapters/pdf/pdf-annotation-editor.js';
-import type { PdfAnnotationFocus } from '../adapters/pdf/pdf-comment-bridge.js';
-import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
+  AnnotationFocus,
+  AnnotationInteraction,
+  AnnotationLogicalMode,
+  SelectionAction,
+  TextSelection,
+} from '../document-core/annotation-interaction.js';
 import { asAnnotationId, type DocumentAnnotation } from '../document-core/annotations.js';
 import type {
   AnnotationEditorCloseReason,
@@ -25,7 +25,7 @@ const palette = [
   { color: '#5fb236', meaning: 'Definition', name: 'Green' },
 ] as const;
 
-function textSelection(token = 'selection-1'): PdfTextSelection {
+function textSelection(token = 'selection-1'): TextSelection {
   return {
     clientRect: { bottom: 40, height: 20, left: 10, right: 110, top: 20, width: 100 },
     clientRects: [{ bottom: 40, height: 20, left: 10, right: 110, top: 20, width: 100 }],
@@ -77,19 +77,19 @@ function deferred<T>() {
 }
 
 function fixture(
-  initialMode: PdfAnnotationLogicalMode = 'neutral',
+  initialMode: AnnotationLogicalMode = 'neutral',
   options: AnnotationInteractionControllerOptions = {},
 ) {
-  const annotationFocusListeners = new Set<(value: PdfAnnotationFocus | null) => void>();
+  const annotationFocusListeners = new Set<(value: AnnotationFocus | null) => void>();
   const colorListeners = new Set<(value: string) => void>();
   let mode = initialMode;
-  const modeListeners = new Set<(value: PdfAnnotationLogicalMode) => void>();
-  const selectionListeners = new Set<(value: PdfTextSelection | null) => void>();
+  const modeListeners = new Set<(value: AnnotationLogicalMode) => void>();
+  const selectionListeners = new Set<(value: TextSelection | null) => void>();
   const nativeTextListeners = new Set<() => boolean>();
   const commitSelection = vi.fn(
     async (
       _token: string,
-      _action: PdfSelectionAction,
+      _action: SelectionAction,
       _signal?: AbortSignal,
     ): Promise<DocumentAnnotation | 'dismissed'> => nativeAnnotation(''),
   );
@@ -99,7 +99,7 @@ function fixture(
       for (const listener of modeListeners) listener(mode);
     },
   );
-  const updateAnnotations = vi.fn<PdfAnnotationInteraction['updateAnnotations']>(() => true);
+  const updateAnnotations = vi.fn<AnnotationInteraction['updateAnnotations']>(() => true);
   const deleteAnnotations = vi.fn(() => true);
   const focusAnnotation = vi.fn(async () => 'editable' as const);
   const abortInteraction = vi.fn(async () => undefined);
@@ -107,7 +107,7 @@ function fixture(
   const retainSelection = vi.fn(() => true);
   const releaseSelection = vi.fn(() => true);
   const selectAnnotation = vi.fn(() => true);
-  const interaction: PdfAnnotationInteraction = {
+  const interaction: AnnotationInteraction = {
     abortInteraction,
     clearAnnotationSelection,
     selectionStyles: ['highlight', 'underline', 'strikeout'],
@@ -159,7 +159,7 @@ function fixture(
   };
   const failures: Array<{ action: string; cause: unknown }> = [];
   const observedColors: string[] = [];
-  const observedModes: PdfAnnotationLogicalMode[] = [];
+  const observedModes: AnnotationLogicalMode[] = [];
   const controller = new AnnotationInteractionController(interaction, host, palette, {
     ...options,
     onColorChange: (color) => observedColors.push(color),
@@ -176,14 +176,14 @@ function fixture(
     emitColor(color: string) {
       for (const listener of colorListeners) listener(color);
     },
-    emitAnnotationFocus(focus: PdfAnnotationFocus | null) {
+    emitAnnotationFocus(focus: AnnotationFocus | null) {
       for (const listener of annotationFocusListeners) listener(focus);
     },
-    emitMode(next: PdfAnnotationLogicalMode) {
+    emitMode(next: AnnotationLogicalMode) {
       mode = next;
       for (const listener of modeListeners) listener(next);
     },
-    emitSelection(selection: PdfTextSelection | null) {
+    emitSelection(selection: TextSelection | null) {
       for (const listener of selectionListeners) listener(selection);
     },
     failures,
@@ -676,8 +676,8 @@ describe('AnnotationInteractionController', () => {
   it('hands the created native identity into the same shell editor and persists the latest draft', async () => {
     const host = document.body.createDiv();
     const shell = new ReaderShell(host);
-    const selectionListeners = new Set<(selection: PdfTextSelection | null) => void>();
-    const modeListeners = new Set<(mode: PdfAnnotationLogicalMode) => void>();
+    const selectionListeners = new Set<(selection: TextSelection | null) => void>();
+    const modeListeners = new Set<(mode: AnnotationLogicalMode) => void>();
     const created = deferred<DocumentAnnotation>();
     const updateAnnotations = vi.fn(() => true);
     const deleteAnnotations = vi.fn(() => true);
@@ -686,18 +686,18 @@ describe('AnnotationInteractionController', () => {
       deleteAnnotations,
       onColor: () => () => undefined,
       onAnnotationFocus: () => () => undefined,
-      onMode(listener: (mode: PdfAnnotationLogicalMode) => void) {
+      onMode(listener: (mode: AnnotationLogicalMode) => void) {
         modeListeners.add(listener);
         listener('neutral');
         return () => modeListeners.delete(listener);
       },
-      onSelection(listener: (selection: PdfTextSelection | null) => void) {
+      onSelection(listener: (selection: TextSelection | null) => void) {
         selectionListeners.add(listener);
         return () => selectionListeners.delete(listener);
       },
       setQuickHighlight: vi.fn(),
       updateAnnotations,
-    } as unknown as PdfAnnotationInteraction;
+    } as unknown as AnnotationInteraction;
     const controller = new AnnotationInteractionController(interaction, shell, palette);
     const selection = textSelection('created-handoff');
     for (const listener of selectionListeners) listener(selection);

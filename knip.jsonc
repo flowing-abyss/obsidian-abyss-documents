@@ -1,7 +1,15 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "project": ["src/**/*.ts", "*.mjs", "*.mts", "tests/e2e/**/*.ts", "tests/e2e/**/*.mts"],
-  "entry": ["tests/e2e/**/*.e2e.ts", "tests/e2e/wdio.package.conf.mts"],
+  "project": ["src/**/*.ts", "*.mjs", "*.mts", "scripts/**/*.{ts,mts,mjs}", "tests/**/*.{ts,mts}"],
+  "entry": [
+    // Vitest loads the mock through an alias and starts the PDF checks in child processes.
+    "tests/mocks/pdf-annotation-image-data.ts",
+    "tests/fixtures/pdf-annotation-semantics-runner.mts",
+    "scripts/check-pdfjs-browser-compat.mjs",
+    "scripts/pdfjs-worker-plugin.mjs",
+    "tests/e2e/**/*.e2e.ts",
+    "tests/e2e/wdio.package.conf.mts",
+  ],
   "ignoreDependencies": [
     // Local agent MCP and prompt hooks, outside the plugin dependency graph.
     "@colbymchenry/codegraph",

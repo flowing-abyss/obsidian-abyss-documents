@@ -1,6 +1,6 @@
 import type * as ObsidianModule from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
-import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
+import type { TextSelection } from '../document-core/annotation-interaction.js';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import { asAnnotationId } from '../document-core/annotations.js';
 import type { AnnotationPaletteEntry } from '../settings.js';
@@ -71,7 +71,7 @@ function editorRequest(target: Parameters<AnnotationEditorPopover['open']>[0]['t
   };
 }
 
-function selection(): PdfTextSelection {
+function selection(): TextSelection {
   const rect = { bottom: 36, height: 16, left: 10, right: 70, top: 20, width: 60 };
   return {
     clientRect: rect,
@@ -676,7 +676,7 @@ describe('AnnotationEditorPopover', () => {
       get: () => ({ height: viewportHeight, offsetLeft: 0, offsetTop: 0, width: 260 }),
     });
     const selected = selection();
-    const edgeSelection: PdfTextSelection = {
+    const edgeSelection: TextSelection = {
       ...selected,
       clientRect: { ...selected.clientRect, bottom: 186, top: 170 },
       clientRects: [{ ...selected.clientRect, bottom: 186, top: 170 }],
@@ -1502,7 +1502,7 @@ describe('AnnotationEditorPopover', () => {
       value: { height: 200, offsetLeft: 0, offsetTop: 0, width: 260 },
     });
     const selected = selection();
-    const edgeSelection: PdfTextSelection = {
+    const edgeSelection: TextSelection = {
       ...selected,
       clientRect: { ...selected.clientRect, bottom: 186, left: 0, top: 170 },
       clientRects: [{ ...selected.clientRect, bottom: 186, left: 0, top: 170 }],

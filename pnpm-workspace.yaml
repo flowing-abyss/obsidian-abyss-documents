@@ -42,7 +42,7 @@ overrides:
   'minimatch@10': '^11.0.8'
   'css-what@6': '^8.1.0'
   # The mobile vault packager uses tar.create(), also supported by tar 8.
-  'wdio-obsidian-service>tar': '^8.0.2'
+  'wdio-obsidian-service>tar': '^8.1.12'
 
 # cheerio-select 2 and css-select 5 still read isTag from domutils.
 # Remove this re-export when Cheerio supports domutils 4 directly.

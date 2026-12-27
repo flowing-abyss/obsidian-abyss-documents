@@ -21,7 +21,7 @@ const FIXED_DATE = new Date('2026-01-01T00:00:00.000Z');
 const PAGE_SIZE: [number, number] = [612, 792];
 const INVALID_BYTES = Buffer.from('ABYSS-DOCUMENTS INVALID PDF FIXTURE v1\n', 'utf8');
 
-export interface PdfFixtureMetadata {
+interface PdfFixtureMetadata {
   readonly name: string;
   readonly pages: number | null;
   readonly annotations?: number;
@@ -431,10 +431,7 @@ function chapter(
  * indirect page reference with /Fit. Tests load the saved bytes and verify
  * those links, guarding this deliberately low-level dictionary construction.
  */
-export function installTwoLevelOutline(
-  document: PDFDocument,
-  entries: readonly OutlineEntry[],
-): void {
+function installTwoLevelOutline(document: PDFDocument, entries: readonly OutlineEntry[]): void {
   if (entries.length === 0) throw new Error('An outline requires at least one entry.');
   const { context } = document;
   const rootRef = context.nextRef();

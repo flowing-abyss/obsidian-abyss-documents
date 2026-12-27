@@ -34,6 +34,7 @@
   },
   "include": [
     "src/**/*.ts",
+    "vitest.config.ts",
     "scripts/**/*.mts",
     "scripts/**/*.ts",
     "tests/fixtures/**/*.mts",

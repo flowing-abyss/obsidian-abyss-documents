@@ -1,15 +1,15 @@
 import { Menu, type TFile } from 'obsidian';
 import { App, TFile as MockTFile, Notice } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
-import type {
-  PdfAnnotationEditor,
-  PdfAnnotationInteraction,
-  PdfAnnotationLogicalMode,
-  PdfAnnotationTool,
-  PdfSelectionAction,
-} from '../adapters/pdf/pdf-annotation-editor.js';
-import type { PdfTextSelection } from '../adapters/pdf/pdf-selection-observer.js';
 import { StaleAnnotationCacheReadError, type AnnotationCache } from '../annotation-cache.js';
+import type {
+  AnnotationEditor,
+  AnnotationInteraction,
+  AnnotationLogicalMode,
+  AnnotationTool,
+  SelectionAction,
+  TextSelection,
+} from '../document-core/annotation-interaction.js';
 import type {
   AnnotationGeometry,
   AnnotationSink,
@@ -204,16 +204,21 @@ function viewport(pageCount = 3) {
   };
 }
 
+interface NativeSaveBridge {
+  onDirty(listener: (dirty: boolean) => void): () => void;
+  save(signal: AbortSignal): Promise<Uint8Array>;
+}
+
 function editableViewport(pageCount = 3) {
   const created = viewport(pageCount);
   const deleteSelection = vi.fn(async (): Promise<void> => undefined);
   const redo = vi.fn(async (): Promise<void> => undefined);
-  const setParameter = vi.fn<PdfAnnotationEditor['setParameter']>(async () => undefined);
-  const setAnnotationProjection = vi.fn<PdfAnnotationEditor['setAnnotationProjection']>();
-  const setAnnotationResolver = vi.fn<PdfAnnotationEditor['setAnnotationResolver']>();
-  const setTool = vi.fn(async (_tool: PdfAnnotationTool): Promise<void> => undefined);
+  const setParameter = vi.fn<AnnotationEditor['setParameter']>(async () => undefined);
+  const setAnnotationProjection = vi.fn<AnnotationEditor['setAnnotationProjection']>();
+  const setAnnotationResolver = vi.fn<AnnotationEditor['setAnnotationResolver']>();
+  const setTool = vi.fn(async (_tool: AnnotationTool): Promise<void> => undefined);
   const undo = vi.fn(async (): Promise<void> => undefined);
-  const editor = {
+  const editor: AnnotationEditor & NativeSaveBridge & { deleteSelection(): Promise<void> } = {
     onDirty: vi.fn(() => () => undefined),
     redo,
     deleteSelection,
@@ -223,7 +228,7 @@ function editableViewport(pageCount = 3) {
     setParameter,
     setTool,
     undo,
-  } as unknown as PdfAnnotationEditor;
+  };
   Object.assign(created.value, { annotationEditor: editor });
   return {
     ...created,
@@ -241,17 +246,17 @@ function editableViewport(pageCount = 3) {
 function interactiveViewport(pageCount = 3) {
   const created = editableViewport(pageCount);
   const projectSelectionRects = vi.fn(() => [{ x: 10, y: 20, width: 100, height: 20 }]);
-  let mode: PdfAnnotationLogicalMode = 'neutral';
+  let mode: AnnotationLogicalMode = 'neutral';
   const annotationFocusListeners = new Set<
-    Parameters<PdfAnnotationInteraction['onAnnotationFocus']>[0]
+    Parameters<AnnotationInteraction['onAnnotationFocus']>[0]
   >();
   const colorListeners = new Set<(value: string) => void>();
-  const modeListeners = new Set<(value: PdfAnnotationLogicalMode) => void>();
-  const selectionListeners = new Set<(value: PdfTextSelection | null) => void>();
+  const modeListeners = new Set<(value: AnnotationLogicalMode) => void>();
+  const selectionListeners = new Set<(value: TextSelection | null) => void>();
   const commitSelection = vi.fn(
     async (
       _token: string,
-      _action: PdfSelectionAction,
+      _action: SelectionAction,
       _signal?: AbortSignal,
     ): Promise<DocumentAnnotation> =>
       annotationRecord('created-native', 0, { kind: 'point', point: { x: 0, y: 0 } }),
@@ -262,17 +267,15 @@ function interactiveViewport(pageCount = 3) {
       for (const listener of modeListeners) listener(mode);
     },
   );
-  const updateAnnotations = vi.fn<PdfAnnotationInteraction['updateAnnotations']>(() => true);
-  const deleteAnnotations = vi.fn<PdfAnnotationInteraction['deleteAnnotations']>(() => true);
-  const focusAnnotation = vi.fn<PdfAnnotationInteraction['focusAnnotation']>(
-    async () => 'editable',
-  );
+  const updateAnnotations = vi.fn<AnnotationInteraction['updateAnnotations']>(() => true);
+  const deleteAnnotations = vi.fn<AnnotationInteraction['deleteAnnotations']>(() => true);
+  const focusAnnotation = vi.fn<AnnotationInteraction['focusAnnotation']>(async () => 'editable');
   const selectAnnotation = vi.fn(() => true);
   const abortInteraction = vi.fn(async () => undefined);
   const resumeInteractions = vi.fn();
   const suspendInteractions = vi.fn(async () => undefined);
   const commitNativeTextEdit = vi.fn();
-  const interaction: PdfAnnotationInteraction = {
+  const interaction: AnnotationInteraction = {
     abortInteraction,
     commitNativeTextEdit,
     commitSelection,
@@ -319,7 +322,7 @@ function interactiveViewport(pageCount = 3) {
     projectSelectionRects,
     selectAnnotation,
     resumeInteractions,
-    emitMode(next: PdfAnnotationLogicalMode) {
+    emitMode(next: AnnotationLogicalMode) {
       mode = next;
       for (const listener of modeListeners) listener(next);
     },
@@ -327,11 +330,11 @@ function interactiveViewport(pageCount = 3) {
       for (const listener of colorListeners) listener(color);
     },
     emitAnnotationFocus(
-      focus: Parameters<Parameters<PdfAnnotationInteraction['onAnnotationFocus']>[0]>[0],
+      focus: Parameters<Parameters<AnnotationInteraction['onAnnotationFocus']>[0]>[0],
     ) {
       for (const listener of annotationFocusListeners) listener(focus);
     },
-    emitSelection(selection: PdfTextSelection | null) {
+    emitSelection(selection: TextSelection | null) {
       for (const listener of selectionListeners) listener(selection);
     },
     setQuickHighlight,
@@ -340,7 +343,7 @@ function interactiveViewport(pageCount = 3) {
   };
 }
 
-function pdfSelection(token = 'selection-token'): PdfTextSelection {
+function pdfSelection(token = 'selection-token'): TextSelection {
   return {
     clientRect: { bottom: 40, height: 20, left: 10, right: 110, top: 20, width: 100 },
     clientRects: [{ bottom: 40, height: 20, left: 10, right: 110, top: 20, width: 100 }],
@@ -371,10 +374,7 @@ async function waitForAnimationFrame(): Promise<void> {
 
 function retainedNativeSession(
   baseToken: BaseToken,
-  bridge: {
-    onDirty(listener: (dirty: boolean) => void): () => void;
-    save(signal: AbortSignal): Promise<Uint8Array>;
-  },
+  bridge: NativeSaveBridge,
   onRevision: (revision: number) => void,
 ): NativeEditableSaveSession & { readonly committedRevision: number } {
   let base = Object.freeze({ ...baseToken });
@@ -2451,7 +2451,7 @@ describe('ReaderController', () => {
         creation: {
           readonly color: string;
           readonly comment: string;
-          readonly selection: PdfTextSelection;
+          readonly selection: TextSelection;
         },
       ): void;
     };
@@ -3019,10 +3019,10 @@ describe('ReaderController', () => {
       annotationCapabilities: { canCopyText: true, readOnlyReason: { message: 'Read only' } },
       capabilities: new Set(['text-selection']),
     });
-    const listeners = new Set<(s: PdfTextSelection | null) => void>();
+    const listeners = new Set<(s: TextSelection | null) => void>();
     const retain = vi.fn(() => true);
     const release = vi.fn(() => true);
-    const emit = (selection: PdfTextSelection | null) => {
+    const emit = (selection: TextSelection | null) => {
       listeners.forEach((listener) => {
         listener(selection);
       });
@@ -3031,7 +3031,7 @@ describe('ReaderController', () => {
       selectionObserver: {
         retain,
         release,
-        onSelection(listener: (s: PdfTextSelection | null) => void) {
+        onSelection(listener: (s: TextSelection | null) => void) {
           listeners.add(listener);
           return () => listeners.delete(listener);
         },

@@ -18,6 +18,12 @@ module.exports = {
       to: { dependencyTypes: ['npm-no-pkg'] },
     },
     {
+      name: 'document-core-does-not-depend-on-reader',
+      severity: 'error',
+      from: { path: '^src/document-core/' },
+      to: { path: '^src/reader/' },
+    },
+    {
       name: 'core-and-reader-do-not-depend-on-adapters',
       comment:
         'Document Core owns save contracts; reader UI consumes Core rather than PDF adapters.',
@@ -28,8 +34,8 @@ module.exports = {
   ],
   options: {
     doNotFollow: { path: 'node_modules' },
-    includeOnly: '^src',
-    moduleSystems: ['es6'],
+    moduleSystems: ['es6', 'cjs'],
+    tsPreCompilationDeps: true,
     tsConfig: { fileName: 'tsconfig.json' },
     enhancedResolveOptions: { conditionNames: ['types', 'import', 'node', 'default'] },
   },
