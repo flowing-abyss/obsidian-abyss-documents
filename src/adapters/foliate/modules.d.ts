@@ -43,6 +43,10 @@ declare module 'foliate-js/epubcfi.js' {
 declare module 'foliate-js/paginator.js' {
   import type { BookTarget, EPUB } from 'foliate-js/epub.js';
   export interface BookRenderer extends HTMLElement {
+    readonly atEnd?: boolean;
+    readonly scrolled?: boolean;
+    readonly end: number;
+    readonly viewSize: number;
     open(book: EPUB): void;
     goTo(target: BookTarget): Promise<void>;
     prev(): Promise<void>;

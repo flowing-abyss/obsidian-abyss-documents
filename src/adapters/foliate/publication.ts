@@ -163,6 +163,14 @@ export function textRange(doc: Document, start: number, end: number): Range {
   throw new RangeError('Selection is outside the chapter.');
 }
 
+function internalLink(el: Element, a: Attr): void {
+  el.setAttribute('data-book-href', a.value);
+  el.removeAttributeNode(a);
+  el.setAttribute('tabindex', '0');
+  const role = el.getAttribute('role');
+  if (role !== 'doc-noteref' && role !== 'doc-backlink') el.setAttribute('role', 'link');
+}
+
 function cleanAttributes(el: Element, tag: string, navigation: boolean): void {
   for (const a of Array.from(el.attributes)) {
     const key = a.localName.toLowerCase();
@@ -185,10 +193,7 @@ function cleanAttributes(el: Element, tag: string, navigation: boolean): void {
       const link = a.value.replace(/[\s\p{Cc}]/gu, '');
       if (/^(?:[a-z][\w+.-]*:|[/\\]{2})/iu.test(link)) el.removeAttributeNode(a);
       else if (tag === 'a' && !navigation) {
-        el.setAttribute('data-book-href', a.value);
-        el.removeAttributeNode(a);
-        el.setAttribute('tabindex', '0');
-        el.setAttribute('role', 'link');
+        internalLink(el, a);
       }
     }
   }

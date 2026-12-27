@@ -8431,19 +8431,14 @@
   background: var(--background-primary);
 }
 
-.abyss-documents [data-reflow] .abyss-reader-fit-control {
+.abyss-documents .abyss-reader-toolbar .abyss-reader-value {
   width: auto;
   min-width: 3.25em;
   font-variant-numeric: tabular-nums;
 }
 
 .abyss-documents [data-reflow] .abyss-reader-toolbar-navigation {
-  grid-template-columns: auto auto auto auto;
-}
-
-.abyss-documents [data-reflow] .abyss-reader-toolbar-page-total {
-  display: block;
-  width: auto;
+  grid-template-columns: repeat(3, auto);
 }
 
 .abyss-documents.menu.abyss-reader-menu .menu-scroll {

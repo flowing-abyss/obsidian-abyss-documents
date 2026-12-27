@@ -1412,7 +1412,7 @@ describe('AbyssDocumentsPlugin', () => {
     const entries = capturedMenuItems();
     const session = documentSession('translation');
     Object.assign(session.session, {
-      capabilities: new Set(['text-selection']),
+      capabilities: new Set(['text-selection', 'selection-translation']),
       annotationCapabilities: { canCopyText: true, readOnlyReason: null },
     });
     Object.assign(session.viewport, { selectionObserver: { onSelection: () => () => undefined } });

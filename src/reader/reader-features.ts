@@ -18,6 +18,7 @@ export interface ReaderFeatures {
   readonly appearance: boolean;
   readonly annotationTools: boolean;
   readonly writable: boolean;
+  readonly customizeTools?: boolean;
   readonly ocr?: boolean;
   readonly translation?: boolean;
   readonly exportAnnotations: boolean;
@@ -56,8 +57,14 @@ export function readerFeatures(
     ...ocrFeature(session, writable),
     ...translationFeature(session, viewport),
     writable,
+    ...toolPreferences(viewport),
     exportAnnotations: listing && canExport,
   };
+}
+
+function toolPreferences(viewport: DocumentViewport): Pick<ReaderFeatures, 'customizeTools'> {
+  const tools = viewport.annotationEditor?.supportedTools;
+  return tools !== undefined && tools.length <= 1 ? { customizeTools: false } : {};
 }
 
 function ocrFeature(session: DocumentSession, writable: boolean): Pick<ReaderFeatures, 'ocr'> {
@@ -126,6 +133,7 @@ function translationFeature(
 ): Pick<ReaderFeatures, 'translation'> {
   if (
     !session.capabilities.has('text-selection') ||
+    !session.capabilities.has('selection-translation') ||
     session.annotationCapabilities?.canCopyText !== true
   )
     return {};

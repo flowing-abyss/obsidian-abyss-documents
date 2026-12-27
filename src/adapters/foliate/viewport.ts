@@ -14,9 +14,12 @@ import {
   type ReadingAppearance,
 } from '../../document-core/reading.js';
 import { type BookAnnotations, resolveMark } from './annotations.js';
+import { followReference, noteStyles } from './footnotes.js';
 import { type Navigation, typography } from './navigation.js';
 import { point } from './publication.js';
 import type { EpubSave } from './save.js';
+
+type NavigationMode = 'passive' | 'mark' | 'jump';
 
 interface Relocation {
   index: number;
@@ -29,6 +32,10 @@ interface Chapter {
   doc: Document;
 }
 
+function isPageGesture(reason: string | undefined): boolean {
+  return reason === 'scroll' || reason === 'page' || reason === 'snap';
+}
+
 export class FoliateViewport implements DocumentViewport {
   private frame: HTMLIFrameElement | null = null;
   private observer: ResizeObserver | null = null;
@@ -38,8 +45,7 @@ export class FoliateViewport implements DocumentViewport {
   private scale = 1;
   private colors = 'background:#fff;color:#161616';
   private progress = { fraction: 0, chapter: '' };
-  private passive = false;
-  private active = false;
+  private navigation: NavigationMode | null = null;
   private stopped = false;
   private pending: Promise<void> = Promise.resolve();
   private readonly fixed: boolean;
@@ -135,19 +141,27 @@ export class FoliateViewport implements DocumentViewport {
       section: index,
       address: point(this.book, index, this.fixed ? undefined : range),
     };
-    this.progress = this.nav.progress(index, fraction);
+    const progress = this.nav.progress(index, this.endVisible() ? 1 : fraction);
+    const moved = this.moved(reason, index);
+    if (moved && this.navigation !== 'mark' && progress.fraction !== this.progress.fraction)
+      this.marks.dismissEditor();
+    this.progress = progress;
     this.resumeLocation = location;
     this.publishProgress();
-    if (this.moved(reason, index)) this.readingAnchor = location;
+    if (moved) this.readingAnchor = location;
     this.emit({ type: 'reading-position', location });
   }
+  private endVisible(): boolean {
+    const r = this.renderer;
+    // The paginator reports the start of the visible range. Its page-based
+    // atEnd can turn true before the bottom of a scrolling chapter.
+    return r?.atEnd === true && (r.scrolled !== true || r.end + 1 >= r.viewSize);
+  }
   private moved(reason: string | undefined, index: number): boolean {
-    if (this.passive) return false;
+    if (this.navigation === 'passive') return false;
     return (
-      this.active ||
-      reason === 'scroll' ||
-      reason === 'page' ||
-      reason === 'snap' ||
+      this.navigation !== null ||
+      isPageGesture(reason) ||
       (reason === 'navigation' && this.readingAnchor?.section !== index)
     );
   }
@@ -156,12 +170,11 @@ export class FoliateViewport implements DocumentViewport {
   }
   private enqueue(
     action: (renderer: BookRenderer) => Promise<void>,
-    passive = false,
+    mode: NavigationMode = 'jump',
   ): Promise<void> {
     const next = this.pending.then(async () => {
       if (this.stopped || this.renderer === null) return;
-      this.passive = passive;
-      this.active = !passive;
+      this.navigation = mode;
       const owner = this.frame?.ownerDocument.defaultView ?? window;
       let timer: number | undefined;
       try {
@@ -175,8 +188,7 @@ export class FoliateViewport implements DocumentViewport {
         ]);
       } finally {
         owner.clearTimeout(timer);
-        this.active = false;
-        this.passive = false;
+        this.navigation = null;
       }
     });
     this.pending = next.catch(() => {
@@ -191,7 +203,11 @@ export class FoliateViewport implements DocumentViewport {
     return this.enqueue((renderer) => renderer.goTo(this.nav.target(fraction)));
   }
   goTo(location: DocumentLocation, options?: { passive: boolean }): Promise<void> {
-    return this.enqueue((renderer) => renderer.goTo(this.destination(location)), options?.passive);
+    let mode: NavigationMode = 'jump';
+    if (options?.passive === true) mode = 'passive';
+    else if (location.coordinateSpace === 'text' && location.address.startsWith('mark:'))
+      mode = 'mark';
+    return this.enqueue((renderer) => renderer.goTo(this.destination(location)), mode);
   }
   private destination(location: DocumentLocation): BookTarget {
     if (location.coordinateSpace !== 'text') return { index: location.pageIndex };
@@ -232,14 +248,18 @@ export class FoliateViewport implements DocumentViewport {
         (doc.activeElement as HTMLElement).click();
         return;
       }
-      const next = ['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(event.key);
-      if (!next && !['PageUp', 'ArrowLeft', 'ArrowUp'].includes(event.key)) return;
-      event.preventDefault();
-      const rtl =
-        event.key === 'ArrowRight' || event.key === 'ArrowLeft' ? this.book.dir === 'rtl' : false;
-      this.perform(this.turn(next !== rtl ? 1 : -1));
+      if (event.key === ' ' && doc.activeElement?.localName === 'button') return;
+      this.turnWithKey(event);
     });
     this.paintSearch(doc, index);
+  }
+  private turnWithKey(event: KeyboardEvent): void {
+    const next = ['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(event.key);
+    if (!next && !['PageUp', 'ArrowLeft', 'ArrowUp'].includes(event.key)) return;
+    event.preventDefault();
+    const rtl =
+      event.key === 'ArrowRight' || event.key === 'ArrowLeft' ? this.book.dir === 'rtl' : false;
+    this.perform(this.turn(next !== rtl ? 1 : -1));
   }
   private shortcut(event: KeyboardEvent): void {
     if (
@@ -262,14 +282,18 @@ export class FoliateViewport implements DocumentViewport {
   private click(event: MouseEvent, doc: Document, index: number, frame: HTMLIFrameElement): void {
     if (event.defaultPrevented || doc.getSelection()?.isCollapsed !== true) return;
     const target = event.target as Element | null;
-    const href = target?.closest('[data-book-href]')?.getAttribute('data-book-href');
-    if (href != null) {
+    const link = target?.closest('[data-book-href]');
+    const href = link?.getAttribute('data-book-href');
+    if (link != null && href != null) {
       event.preventDefault();
       this.perform(
-        this.goTo({
-          coordinateSpace: 'text',
-          section: index,
-          address: this.book.sections[index]?.resolveHref(href) ?? href,
+        this.enqueue((renderer) => {
+          const address = this.book.sections[index]?.resolveHref(href) ?? href;
+          const to = this.destination({ coordinateSpace: 'text', section: index, address });
+          const target = followReference(to, link, index, (from) => {
+            this.perform(this.enqueue((view) => view.goTo(from)));
+          });
+          return renderer.goTo(target);
         }),
       );
       return;
@@ -355,7 +379,7 @@ export class FoliateViewport implements DocumentViewport {
     renderer.setStyles?.(
       `html,body{font-size:var(--book-size)!important;--book-size:${String(font)}px!important;line-height:1.55;${
         this.colors
-      }}body{overflow-wrap:anywhere} [data-book-href]{cursor:pointer;text-decoration:underline} ::highlight(book-search){background:#efaf3780}`,
+      }}body{overflow-wrap:anywhere} [data-book-href]{cursor:pointer;text-decoration:underline} ::highlight(book-search){background:#efaf3780}${noteStyles}`,
     );
     renderer.render?.();
   }

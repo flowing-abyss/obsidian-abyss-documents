@@ -130,6 +130,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     }
     this.chapter?.destroy();
     this.chapter = new ChapterMarks(doc, section.id, outerFrame, {
+      writable: this.writable,
       selection: (selection) => {
         this.selections.emit(selection);
       },
@@ -224,6 +225,11 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
   private indicate(id: string | null): void {
     this.selectedId = id;
     this.chapter?.indicate(id);
+  }
+
+  dismissEditor(): void {
+    this.clearAnnotationSelection();
+    this.focuses.emit(null);
   }
 
   clearAnnotationSelection(): void {

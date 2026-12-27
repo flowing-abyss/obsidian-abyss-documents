@@ -1,6 +1,10 @@
 import { strToU8, zipSync } from 'fflate';
 
-export function sampleBook(text = 'hello 🌙 world', layout = 'reflowable'): Uint8Array {
+export function sampleBook(
+  text = 'hello 🌙 world',
+  layout = 'reflowable',
+  second = '<p id="night">good night</p>',
+): Uint8Array {
   const html = (body: string): Uint8Array =>
     strToU8(
       `<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Night</title></head><body>${body}</body></html>`,
@@ -17,6 +21,6 @@ export function sampleBook(text = 'hello 🌙 world', layout = 'reflowable'): Ui
       '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc"><ol><li><a href="a.xhtml">Stars</a></li><li><a href="b.xhtml#night">Night</a></li></ol></nav>',
     ),
     'a.xhtml': html(`<p>${text}</p>`),
-    'b.xhtml': html('<p id="night">good night</p>'),
+    'b.xhtml': html(second),
   });
 }

@@ -58,11 +58,20 @@ describe('Reading an offline book', () => {
     const initialSize = await size();
     expect(initialSize).toBeGreaterThan(0);
     await browser.$('[data-control=zoom-in]').click();
-    await expect(browser.$('[data-control=fit]')).toHaveText('110%');
+    await expect(browser.$('[data-control=reset-font]')).toHaveText('110%');
     await browser.waitUntil(async () => (await size()) > initialSize);
+    await browser.$('[data-control=reset-font]').click();
+    await expect(browser.$('[data-control=reset-font]')).toHaveText('100%');
+    const progress = browser.$('[data-control=progress]');
+    await progress.click();
+    await browser.$('.menu-item-title=End of book').click();
+    await expect(progress).toHaveText('100%');
+    await progress.click();
+    await browser.$('.menu-item-title=Beginning of book').click();
+    await expect(progress).toHaveText('0%');
     await browser.$('[data-control=next-page]').click();
     await browser.waitUntil(
-      async () => Number(await browser.$('[data-control=page-field]').getValue()) > 0,
+      async () => Number.parseInt(await browser.$('[data-control=progress]').getText(), 10) > 0,
     );
     await browser.executeObsidian(({ app }) => {
       const leaf = app.workspace.getMostRecentLeaf();
@@ -87,7 +96,7 @@ describe('Reading an offline book', () => {
     }, path);
     expect(saved).toBe(true);
     await browser.waitUntil(
-      async () => Number(await browser.$('[data-control=page-field]').getValue()) > 0,
+      async () => Number.parseInt(await browser.$('[data-control=progress]').getText(), 10) > 0,
     );
     await browser.executeObsidian(async ({ app }) => {
       await app.workspace.getMostRecentLeaf()?.setViewState({ type: 'empty' });

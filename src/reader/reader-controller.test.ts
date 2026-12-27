@@ -2960,7 +2960,7 @@ describe('ReaderController', () => {
       const doc = session(file.path, view);
       Object.assign(doc.value, {
         annotationCapabilities: { canCopyText, readOnlyReason: null },
-        capabilities: new Set(['annotation-write', 'text-selection']),
+        capabilities: new Set(['annotation-write', 'text-selection', 'selection-translation']),
       });
       const shell = capturingShellFactory();
       const translate = vi.fn(async () => ({ text: 'Перевод', alternatives: ['вариант'] }));
@@ -3017,7 +3017,7 @@ describe('ReaderController', () => {
     const doc = session(file.path, view);
     Object.assign(doc.value, {
       annotationCapabilities: { canCopyText: true, readOnlyReason: { message: 'Read only' } },
-      capabilities: new Set(['text-selection']),
+      capabilities: new Set(['text-selection', 'selection-translation']),
     });
     const listeners = new Set<(s: TextSelection | null) => void>();
     const retain = vi.fn(() => true);
@@ -4147,6 +4147,10 @@ describe('ReaderController', () => {
     Object.assign(created.editor, { supportedTools: ['ink', 'ellipse'] });
     controller.refreshReadingSettings();
     expect(shell.created.annotationToolbar?.hasTool('ellipse')).toBe(false);
+    Object.assign(created.editor, { supportedTools: ['highlight'] });
+    Object.assign(state.value, { annotations: { tools: ['ink'] } });
+    controller.refreshReadingSettings();
+    expect(shell.created.annotationToolbar?.hasTool('highlight')).toBe(true);
     await controller.close();
   });
 
@@ -9735,7 +9739,7 @@ describe('reader capabilities', () => {
     expect.soft(shell.created.annotationToolbar?.hasTool('highlight')).toBe(false);
     expect(shell.created.annotationToolbar?.hasTool('ink')).toBe(true);
     shell.send({ type: 'edit-preferences', section: 'tools' });
-    expect.soft(editPreferences).toHaveBeenCalledWith('tools', ['ink']);
+    expect.soft(editPreferences).not.toHaveBeenCalled();
     shell.send({ type: 'open-sidebar', tab: 'annotations' });
     vp.emit({
       type: 'annotation-change',
@@ -9962,8 +9966,7 @@ it('navigates a text book and keeps type size, spread and progress independent o
   });
   vp.emit({ type: 'annotations-updated', annotations: [] });
   vp.emit({ type: 'reading-progress', fraction: 0.55, chapter: 'Stars' });
-  const field = host.querySelector<HTMLInputElement>('[data-control=page-field]');
-  expect(field?.value).toBe('55');
+  expect(host.querySelector('[data-control=progress]')?.textContent).toBe('55%');
   capture.send({ type: 'next-page' });
   expect(turn).toHaveBeenCalledWith(1);
   capture.send({ type: 'go-to-fraction', fraction: 0.3 });

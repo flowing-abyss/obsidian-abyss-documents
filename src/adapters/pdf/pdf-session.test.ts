@@ -212,6 +212,7 @@ describe('PdfDocumentSession', () => {
         'outline',
         'text-search',
         'text-selection',
+        'selection-translation',
         'existing-annotations',
         'annotation-write',
       ]),

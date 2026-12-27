@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 import type { DocumentSession, DocumentViewport } from '../document-core/document.js';
 import { PluginDataStore } from '../plugin-data.js';
 import { readerFeatures } from './reader-features.js';
@@ -24,13 +25,23 @@ it('requires both progress operations and keeps font controls separate from page
   toolbar.setFeatures(features);
   toolbar.setProgress(0.38, 'Chapter');
   toolbar.setScale(1.2);
-  const field = host.querySelector<HTMLInputElement>('[data-control=page-field]');
-  if (field === null) throw new Error();
-  expect(field.value).toBe('38');
-  field.value = '65';
-  field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
-  expect(send).toHaveBeenCalledWith({ type: 'go-to-fraction', fraction: 0.65 });
-  const fit = host.querySelector<HTMLButtonElement>('[data-control=fit]');
+  const entries = captureMenuItems();
+  expect(host.querySelector<HTMLInputElement>('[data-control=page-field]')?.hidden).toBe(true);
+  const progress = host.querySelector<HTMLButtonElement>('button[data-control=progress]');
+  expect(progress?.textContent).toBe('38%');
+  progress?.click();
+  expect(entries.map((item) => item.title)).toEqual(['Beginning of book', 'End of book']);
+  for (const entry of entries) entry.click();
+  expect(send.mock.calls).toEqual([
+    [{ type: 'go-to-fraction', fraction: 0 }],
+    [{ type: 'go-to-fraction', fraction: 1 }],
+  ]);
+  entries.length = 0;
+  toolbar.setPreferences({ background: '#ffffff', foreground: '#000000' }, []);
+  const fit = host.querySelector<HTMLButtonElement>('[data-control=reset-font]');
+  expect(fit?.hasAttribute('aria-haspopup')).toBe(false);
+  fit?.dispatchEvent(new MouseEvent('contextmenu'));
+  expect(entries).toEqual([]);
   if (fit === null) throw new Error();
   expect(fit.textContent).toBe('120%');
   fit.click();
@@ -48,4 +59,40 @@ it('loads optional book preferences independently of PDF defaults without writin
   expect((await store.load()).reflow).toEqual(reflow);
   expect(store.snapshot.layout.pages).toBe('single');
   expect(saveData).not.toHaveBeenCalled();
+});
+
+it('shows spreads only for paged books and skips customization for a single tool', () => {
+  const features = readerFeatures(
+    {
+      capabilities: new Set(['reflow', 'page-layout', 'annotation-write']),
+    } as unknown as DocumentSession,
+    {
+      turn: vi.fn(),
+      goToFraction: vi.fn(),
+      setLayout: vi.fn(),
+      annotationEditor: { supportedTools: ['highlight'] },
+    } as unknown as DocumentViewport,
+    false,
+  );
+  const host = document.body.createDiv();
+  const toolbar = new ReaderToolbar(host, vi.fn());
+  toolbar.setFeatures(features);
+  toolbar.setPreferences({ background: '#ffffff', foreground: '#000000' }, []);
+  const entries = captureMenuItems();
+  const open = () => {
+    entries.length = 0;
+    host.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+    return entries.map((item) => item.title);
+  };
+  toolbar.setLayout({ pages: 'facing', scrolling: 'continuous' });
+  const titles = open();
+  expect(titles).toContain('Page by page');
+  for (const title of ['Layout', 'Single page', 'Automatic spread', 'Customize tools…'])
+    expect(titles).not.toContain(title);
+  host.querySelector<HTMLButtonElement>('[data-control=progress]')?.click();
+  toolbar.setLayout({ pages: 'facing', scrolling: 'page-by-page' });
+  expect(open()).toContain('Single page');
+  expect(entries.find((item) => item.title === 'Automatic spread')?.checked).toBe(true);
+  toolbar.destroy();
+  host.remove();
 });

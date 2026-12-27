@@ -2491,7 +2491,7 @@ export class ReaderController {
     const available = {
       custom: features.appearance,
       palette: features.writable,
-      tools: features.writable,
+      tools: features.writable && features.customizeTools !== false,
       annotationFormat: features.writable || features.exportAnnotations,
       translation: features.translation === true,
     };
@@ -2628,6 +2628,7 @@ export class ReaderController {
     const pinned = this.profileState.annotations?.tools ?? DEFAULT_TOOLS;
     if (editor === null) return pinned.filter((tool) => !isMarkupTool(tool));
     const available = availableTools(editor);
+    if (available.length <= 1) return available;
     const shapes = available.filter(isShape);
     const firstShape = pinned.find((tool) => isShape(tool) && available.includes(tool));
     return pinned.flatMap((tool) => {

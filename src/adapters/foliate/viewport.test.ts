@@ -6,6 +6,7 @@ import type { ViewportEvent } from '../../document-core/document.js';
 import { BookAnnotations } from './annotations.js';
 import { EpubArchive } from './epub-archive.js';
 import { sampleBook } from './fixture.test-support.js';
+import { followReference } from './footnotes.js';
 import { Navigation } from './navigation.js';
 import { openPublication } from './publication.js';
 import { EpubSave } from './save.js';
@@ -66,8 +67,8 @@ function renderer(owner: Window) {
   return el;
 }
 
-async function setup(layout = 'reflowable', text = 'hello 🌙 world') {
-  const archive = new EpubArchive(sampleBook(text, layout));
+async function setup(layout = 'reflowable', text = 'hello 🌙 world', second?: string) {
+  const archive = new EpubArchive(sampleBook(text, layout, second));
   const book = await openPublication(archive);
   const save = new EpubSave(archive, { mtime: 0, sha256: 'a', byteSize: 1 }, vi.fn(), vi.fn());
   const events = vi.fn<(event: ViewportEvent) => void>();
@@ -165,6 +166,7 @@ it('follows a link with Enter and reports a broken link without changing positio
   links[1]?.focus();
   doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
   await expect.poll(() => view.readingAnchor?.section).toBe(1);
+  expect(chapter().querySelector('[aria-label^="Back to reference"]')).toBeNull();
 });
 
 it('leaves shortcuts alone and reverses only horizontal arrows for right-to-left books', async () => {
@@ -239,7 +241,11 @@ it('retains a selection for the popover and follows the exact passage until dele
   const destination = { coordinateSpace: 'text', section: 0, address: `mark:${mark.id}` } as const;
   await view.turn(1);
   await expect(view.goTo({ ...destination, section: 1 })).rejects.toThrow();
+  expect(view.annotationEditor?.selectAnnotation(mark.id)).toBe(true);
   await view.goTo(destination);
+  expect(chapter().head.textContent).toContain(
+    `::highlight(abyss-${mark.id}){text-decoration:underline}`,
+  );
   expect(view.readingAnchor).toMatchObject({ section: 0 });
   expect(view.readingAnchor?.address).toContain(':6)');
   save.edit([]);
@@ -358,4 +364,140 @@ it('makes absolute chapter font sizes respond to reader scaling and preserves re
   expect(doc.querySelector('em')?.style.fontSize).toBe('1.2em');
   const rule = doc.body.querySelector('style')?.sheet?.cssRules[0] as CSSStyleRule;
   expect(rule.style.fontSize).toBe('0.75rem');
+});
+
+it('returns from a numbered note to the exact reference without changing book text', async () => {
+  const { view, chapter } = await setup(
+    'reflowable',
+    '<a href="b.xhtml#n">113</a> repeat <a href="b.xhtml#n"><span>113</span></a>',
+    '<ol><li value="113"><span><a id="n"></a>Note text</span></li></ol>',
+  );
+  chapter().querySelectorAll('a')[1]?.querySelector('span')?.click();
+  await expect.poll(() => view.readingAnchor?.section).toBe(1);
+  const back = chapter().querySelector<HTMLElement>('[aria-label="Back to reference 113"]');
+  expect(back).not.toBeNull();
+  expect(chapter().body.textContent).toBe('Note text');
+  back?.focus();
+  expect(
+    chapter().dispatchEvent(new KeyboardEvent('keydown', { key: ' ', cancelable: true })),
+  ).toBe(true);
+  back?.click();
+  await expect.poll(() => view.readingAnchor?.section).toBe(0);
+  expect(chapter().activeElement).toBe(chapter().querySelectorAll('a')[1]);
+});
+it('adds a return action to semantic notes, leaves ordinary chapter links alone', async () => {
+  const { chapter, view } = await setup(
+    'reflowable',
+    '<a href="b.xhtml#n">*</a>',
+    '<aside role="doc-footnote" id="n">A footnote</aside>',
+  );
+  chapter().querySelector('a')?.click();
+  await expect.poll(() => view.readingAnchor?.section).toBe(1);
+  expect(chapter().querySelector('[aria-label="Back to reference *"]')).not.toBeNull();
+});
+
+it('counts the last visible page as the end, but waits for the bottom in scrolling mode', async () => {
+  const { view, pane, events } = await setup();
+  Object.assign(pane, { atEnd: true });
+  await view.goToFraction(1);
+  expect(events).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'reading-progress', fraction: 1 }),
+  );
+  events.mockClear();
+  Object.assign(pane, { scrolled: true, end: 701, viewSize: 900 });
+  await view.goToFraction(1);
+  expect(events).not.toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'reading-progress', fraction: 1 }),
+  );
+  Object.assign(pane, { end: 899.7 });
+  await view.goToFraction(1);
+  expect(events).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'reading-progress', fraction: 1 }),
+  );
+});
+
+it('dismisses the annotation controls after turning away from a highlight', async () => {
+  const { view, pane } = await setup();
+  const focus = vi.fn();
+  view.annotationInteraction?.onAnnotationFocus(focus);
+  pane.dispatchEvent(
+    new CustomEvent('relocate', { detail: { index: 0, fraction: 0.4, reason: 'snap' } }),
+  );
+  expect(focus).toHaveBeenCalledWith(null);
+});
+
+it('recognizes namespaced EPUB note semantics on XML documents', async () => {
+  const { view, chapter } = await setup(
+    'reflowable',
+    '<a href="b.xhtml#n">*</a>',
+    '<aside xmlns:epub="http://www.idpf.org/2007/ops" epub:type="footnote" id="n">Note</aside>',
+  );
+  chapter().querySelector('a')?.click();
+  await expect.poll(() => view.readingAnchor?.section).toBe(1);
+  expect(chapter().querySelector('.abyss-note-back')).not.toBeNull();
+});
+it('returns from an inline note number without inserting characters into the passage', async () => {
+  const { view, chapter } = await setup(
+    'reflowable',
+    '<a href="b.xhtml#n">113</a>',
+    '<p id="n"><sup>113</sup> Note</p>',
+  );
+  chapter().querySelector('a')?.click();
+  await expect.poll(() => view.readingAnchor?.section).toBe(1);
+  expect(chapter().body.textContent).toBe('113 Note');
+  chapter().querySelector('sup')?.click();
+  await vi.waitFor(() => {
+    expect(view.readingAnchor?.section).toBe(0);
+  });
+});
+it('respects a publisher backlink without marking its destination as a note', async () => {
+  const { view, chapter } = await setup(
+    'reflowable',
+    '<a href="b.xhtml#night" role="doc-backlink">113</a>',
+  );
+  chapter().querySelector('a')?.click();
+  await expect.poll(() => view.readingAnchor?.section).toBe(1);
+  expect(chapter().querySelector('.abyss-note-back')).toBeNull();
+});
+
+it('flashes just the current note and detaches the previous return action within a chapter', () => {
+  const doc = new DOMParser().parseFromString(
+    '<a data-book-href="#n">1</a><p><sup>1</sup> First</p><p>1 Second</p>',
+    'text/html',
+  );
+  const source = doc.querySelector('a');
+  const [first, second] = doc.querySelectorAll('p');
+  if (source === null || first === undefined || second === undefined)
+    throw new Error('Missing reference');
+  const animate = vi.fn();
+  Object.assign(first, { animate });
+  const go = vi.fn();
+  for (const target of [first, second]) {
+    const ref = followReference({ index: 0, anchor: () => target }, source, 0, go);
+    if (typeof ref.anchor !== 'function') throw new Error('Missing target');
+    expect(ref.anchor(doc)).toBe(target);
+  }
+  expect(animate).toHaveBeenCalledWith(expect.any(Array), { duration: 2300 });
+  first.querySelector('sup')?.click();
+  expect(go).not.toHaveBeenCalled();
+  expect(first.hasAttribute('data-abyss-note')).toBe(false);
+  expect(second.querySelector('button')?.hasAttribute('data-inside')).toBe(true);
+  expect(doc.querySelectorAll('button')).toHaveLength(1);
+});
+
+it('closes editing for a continuous turn or jump even without a gesture reason', async () => {
+  const { view, pane } = await setup();
+  view.setLayout({ pages: 'single', scrolling: 'continuous' });
+  const focus = vi.fn();
+  view.annotationInteraction?.onAnnotationFocus(focus);
+  pane.next = async () => {
+    pane.dispatchEvent(
+      new CustomEvent('relocate', { detail: { index: 0, fraction: 0.3, reason: null } }),
+    );
+  };
+  await view.turn(1);
+  expect(focus).toHaveBeenCalledWith(null);
+  focus.mockClear();
+  await view.goToFraction(1);
+  expect(focus).toHaveBeenCalledWith(null);
 });

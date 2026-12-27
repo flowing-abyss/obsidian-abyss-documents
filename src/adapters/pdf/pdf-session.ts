@@ -32,6 +32,7 @@ const PDF_READ_CAPABILITIES: readonly DocumentCapability[] = [
   'outline',
   'text-search',
   'text-selection',
+  'selection-translation',
   'existing-annotations',
 ];
 

@@ -592,3 +592,112 @@ it('rejects a stale batch atomically and ignores publications after disposal', a
   expect(highlights.size).toBe(0);
   expect(events).toHaveLength(1);
 });
+
+it('publishes the adjustable Android range on native long press, not on a scroll cancellation', async () => {
+  const { annotations } = await setup();
+  const { doc, win, outer, pointer, select } = chapter();
+  const { selections } = observe(annotations);
+  annotations.attach(doc, 0, outer);
+  pointer('pointerdown', 'touch');
+  pointer('pointercancel', 'touch');
+  expect(selections).toEqual([]);
+  pointer('pointerdown', 'touch');
+  select();
+  doc.dispatchEvent(new win.MouseEvent('contextmenu', { cancelable: true }));
+  pointer('pointercancel', 'touch');
+  expect(selections).toMatchObject([{ text: 'lo 🌙 wo', input: 'touch', adjustable: true }]);
+});
+
+it('tracks pen strokes in either direction without moving the page or committing cancelled strokes', async () => {
+  const { annotations } = await setup();
+  const { doc, win, outer, change } = chapter();
+  const first = doc.querySelector('p')?.firstChild;
+  if (first == null) throw new Error('Missing text');
+  const { selections } = observe(annotations);
+  annotations.attach(doc, 0, outer);
+  Object.defineProperty(doc, 'caretPositionFromPoint', {
+    value: (x: number) => ({ offsetNode: first, offset: x / 10 }),
+  });
+  function pen(type: string, x: number) {
+    first?.parentElement?.dispatchEvent(
+      new win.PointerEvent(type, {
+        bubbles: true,
+        pointerType: 'pen',
+        pointerId: 6,
+        clientX: x,
+        button: 0,
+      }),
+    );
+  }
+  pen('pointerdown', 10);
+  pen('pointermove', 40);
+  change();
+  expect(doc.getSelection()?.toString()).toBe('ell');
+  expect(selections).toEqual([]);
+  const touch = () =>
+    doc.dispatchEvent(new win.Event('touchmove', { bubbles: true, cancelable: true }));
+  expect(touch()).toBe(false);
+  pen('pointercancel', 40);
+  change();
+  expect(doc.getSelection()?.toString()).toBe('');
+  expect(selections).toEqual([]);
+  expect(touch()).toBe(true);
+  pen('pointerdown', 50);
+  pen('pointermove', 10);
+  pen('pointerup', 0);
+  change();
+  expect(selections).toMatchObject([{ input: 'pointer', text: 'hello' }]);
+});
+
+it('keeps contacts independent and supports older WebViews without a caret position API', async () => {
+  const { annotations } = await setup();
+  const { doc, win, outer } = chapter();
+  const first = doc.querySelector('p')?.firstChild;
+  if (first == null) throw new Error('Missing text');
+  const { selections } = observe(annotations);
+  annotations.attach(doc, 0, outer);
+  Object.defineProperties(doc, {
+    caretPositionFromPoint: { value: undefined },
+    caretRangeFromPoint: {
+      value: (x: number) => {
+        if (x > 50) return null;
+        const range = doc.createRange();
+        range.setStart(first, Math.floor(x / 10));
+        return range;
+      },
+    },
+  });
+  const contact = (type: string, x: number, id = 2) =>
+    doc.dispatchEvent(
+      new win.PointerEvent(type, {
+        cancelable: true,
+        pointerType: id === 2 ? 'pen' : 'touch',
+        pointerId: id,
+        clientX: x,
+        button: 0,
+      }),
+    );
+  expect(contact('pointerdown', 60)).toBe(true);
+  contact('pointerup', 60);
+  expect(contact('pointerdown', 10)).toBe(false);
+  contact('pointermove', 12);
+  contact('pointercancel', 12);
+  expect(selections).toEqual([]);
+  contact('pointerdown', 10);
+  contact('pointerdown', 30, 3);
+  contact('pointermove', 50, 3);
+  contact('pointermove', 60);
+  contact('pointerup', 50, 3);
+  expect(selections).toEqual([]);
+  contact('pointerup', 40);
+  expect(selections).toMatchObject([{ input: 'pointer', text: 'ell' }]);
+});
+
+it('keeps the native copy menu available when the chapter cannot be annotated', async () => {
+  const { annotations } = await setup([], false);
+  const { doc, win, outer, pointer, select } = chapter();
+  annotations.attach(doc, 0, outer);
+  pointer('pointerdown', 'touch');
+  select();
+  expect(doc.dispatchEvent(new win.MouseEvent('contextmenu', { cancelable: true }))).toBe(true);
+});

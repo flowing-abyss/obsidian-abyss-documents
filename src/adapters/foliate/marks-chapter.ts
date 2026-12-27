@@ -1,5 +1,6 @@
 import type { TextSelection } from '../../document-core/annotation-interaction.js';
 import type { EpubMark } from './epub-state.js';
+import { PenStroke } from './pen.js';
 import { offsets, textRange } from './publication.js';
 
 export function resolveMark(doc: Document, mark: EpubMark): Range | null {
@@ -32,6 +33,7 @@ function highlights(win: {
 }
 
 interface Events {
+  readonly writable: boolean;
   selection(value: TextSelection | null): void;
   focus(id: string | null, position: { x: number; y: number }): void;
   error(cause: unknown): void;
@@ -105,6 +107,7 @@ export class ChapterMarks {
   private readonly registry: HighlightRegistry | undefined;
   private selected: Selected | null = null;
   private moving = false;
+  private adjustable = false;
   private suppressClick = false;
   private input: TextSelection['input'] = 'keyboard';
 
@@ -122,6 +125,7 @@ export class ChapterMarks {
     this.registry = highlights(win);
     this.abort = new win.AbortController();
     const options = { signal: this.abort.signal, capture: true };
+    this.bindPointers(doc, options);
     doc.addEventListener(
       'selectionchange',
       () => {
@@ -130,33 +134,9 @@ export class ChapterMarks {
       options,
     );
     doc.addEventListener(
-      'pointerdown',
-      (event) => {
-        this.input = event.pointerType === 'touch' ? 'touch' : 'pointer';
-        this.moving = true;
-        this.suppressClick = false;
-      },
-      options,
-    );
-    doc.addEventListener(
-      'pointerup',
-      () => {
-        this.moving = false;
-        this.suppressClick = selectionRange(doc) !== null;
-        this.capture();
-      },
-      options,
-    );
-    doc.addEventListener(
-      'pointercancel',
-      () => {
-        this.moving = false;
-      },
-      options,
-    );
-    doc.addEventListener(
       'keydown',
       () => {
+        this.adjustable = false;
         this.input = 'keyboard';
       },
       options,
@@ -170,6 +150,55 @@ export class ChapterMarks {
     );
     this.style = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style');
     doc.head.append(this.style);
+  }
+
+  private bindPointers(doc: Document, options: { signal: AbortSignal; capture: boolean }): void {
+    const pen = new PenStroke(doc, options.signal);
+    doc.addEventListener(
+      'pointerdown',
+      (event) => {
+        if (!pen.start(event)) return;
+        this.adjustable = false;
+        this.input = event.pointerType === 'touch' ? 'touch' : 'pointer';
+        this.moving = true;
+        this.suppressClick = false;
+      },
+      options,
+    );
+    doc.addEventListener(
+      'pointerup',
+      (event) => {
+        if (!pen.finish(event)) return;
+        this.moving = false;
+        this.suppressClick = selectionRange(doc) !== null;
+        this.capture();
+      },
+      options,
+    );
+    doc.addEventListener(
+      'contextmenu',
+      (event) => {
+        if (this.input === 'touch' && selectionRange(doc) !== null) {
+          this.adjustable = true;
+          this.moving = false;
+          this.capture();
+          if (this.events.writable) event.preventDefault();
+        }
+      },
+      options,
+    );
+    doc.addEventListener(
+      'pointercancel',
+      (event) => {
+        if (!pen.finish(event)) return;
+        this.moving = false;
+        if (this.input === 'touch') {
+          this.adjustable = true;
+          this.capture();
+        }
+      },
+      options,
+    );
   }
 
   private project(rect: DOMRect): DOMRect {
@@ -210,7 +239,14 @@ export class ChapterMarks {
     }
     const token = `selection:${this.win.crypto.randomUUID()}`;
     this.selected = { range: range.cloneRange(), token, text, retained: false };
-    this.events.selection({ token, text, input: this.input, clientRect, clientRects });
+    this.events.selection({
+      token,
+      text,
+      input: this.input,
+      adjustable: this.adjustable,
+      clientRect,
+      clientRects,
+    });
   }
 
   private collapsed(): void {
@@ -271,7 +307,7 @@ export class ChapterMarks {
     }
     if (
       event.target instanceof this.win.Element &&
-      event.target.closest('[data-book-href]') !== null
+      event.target.closest('[data-book-href],.abyss-note-back,[data-abyss-label]') !== null
     ) {
       return;
     }
