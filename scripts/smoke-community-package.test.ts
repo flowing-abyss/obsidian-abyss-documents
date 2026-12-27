@@ -73,6 +73,17 @@ describe('stageCommunityPackage', () => {
     },
   );
 
+  it('permits only the local OCR builtins alongside Obsidian', () => {
+    expect(() => {
+      assertLocalOnlyBundle(
+        'require("child_process");require("fs/promises");require("os");require("path");require("process");',
+      );
+    }).not.toThrow();
+    expect(() => {
+      assertLocalOnlyBundle('require("fs");');
+    }).toThrow('external module');
+  });
+
   it('rejects packaged Node transport imports that renderer interception cannot observe', () => {
     expect(() => {
       assertLocalOnlyBundle('const obsidian = require("obsidian");');
