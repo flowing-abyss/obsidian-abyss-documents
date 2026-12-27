@@ -1,0 +1,362 @@
+import type { TextSelection } from '../../document-core/annotation-interaction.js';
+import type { EpubMark } from './epub-state.js';
+import { offsets, textRange } from './publication.js';
+
+export function resolveMark(doc: Document, mark: EpubMark): Range | null {
+  const { start, end, prefix, exact, suffix } = mark;
+  const text = doc.body.textContent;
+  const context = prefix + exact + suffix;
+  const match = text.indexOf(context);
+  if (match < 0) {
+    return null;
+  }
+  const length = Array.from(exact).length;
+  if (text.indexOf(context, match + 1) < 0) {
+    const moved = Array.from(text.slice(0, match + prefix.length)).length;
+    return textRange(doc, moved, moved + length);
+  }
+  if (end - start === length) {
+    const from = start - Array.from(prefix).length;
+    const to = end + Array.from(suffix).length;
+    if (from >= 0 && Array.from(text).slice(from, to).join('') === context) {
+      return textRange(doc, start, end);
+    }
+  }
+  return null;
+}
+
+function highlights(win: {
+  CSS?: { highlights?: HighlightRegistry };
+}): HighlightRegistry | undefined {
+  return win.CSS?.highlights;
+}
+
+interface Events {
+  selection(value: TextSelection | null): void;
+  focus(id: string | null, position: { x: number; y: number }): void;
+  error(cause: unknown): void;
+}
+interface Painted {
+  mark: EpubMark;
+  range: Range;
+}
+
+function sameSelector(a: EpubMark, b: EpubMark): boolean {
+  return (
+    a.start === b.start &&
+    a.end === b.end &&
+    a.exact === b.exact &&
+    a.prefix === b.prefix &&
+    a.suffix === b.suffix
+  );
+}
+
+interface Selected {
+  token: string;
+  range: Range;
+  text: string;
+  retained: boolean;
+}
+
+function throughFrame(rect: DOMRect, frame: Element): DOMRect {
+  const bounds = frame.getBoundingClientRect();
+  const width = frame.clientWidth + 2 * frame.clientLeft;
+  const height = frame.clientHeight + 2 * frame.clientTop;
+  const sx = width === 0 ? 1 : bounds.width / width;
+  const sy = height === 0 ? 1 : bounds.height / height;
+  const owner = frame.ownerDocument.defaultView;
+  if (owner === null) {
+    throw new Error('The book frame has closed.');
+  }
+  return new owner.DOMRect(
+    bounds.left + (frame.clientLeft + rect.left) * sx,
+    bounds.top + (frame.clientTop + rect.top) * sy,
+    rect.width * sx,
+    rect.height * sy,
+  );
+}
+
+function sameRange(a: Range, b: Range): boolean {
+  return (
+    a.startContainer === b.startContainer &&
+    a.startOffset === b.startOffset &&
+    a.endContainer === b.endContainer &&
+    a.endOffset === b.endOffset
+  );
+}
+function selectionRange(doc: Document): Range | null {
+  const selection = doc.getSelection();
+  if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  return doc.body.contains(range.commonAncestorContainer) ? range : null;
+}
+
+const fallback = 'abyss-selection';
+const fallbackStyle = '::highlight(abyss-selection){background-color:#6199ff66}';
+
+export class ChapterMarks {
+  private readonly win: Window & typeof globalThis;
+  private readonly abort: AbortController;
+  private readonly ranges = new Map<string, Painted>();
+  private rules = fallbackStyle;
+  private readonly style: HTMLElement;
+  private readonly registry: HighlightRegistry | undefined;
+  private selected: Selected | null = null;
+  private moving = false;
+  private suppressClick = false;
+  private input: TextSelection['input'] = 'keyboard';
+
+  constructor(
+    private readonly doc: Document,
+    readonly source: string,
+    private readonly outer: HTMLIFrameElement,
+    private readonly events: Events,
+  ) {
+    const win = doc.defaultView;
+    if (win === null) {
+      throw new Error('Missing chapter window.');
+    }
+    this.win = win;
+    this.registry = highlights(win);
+    this.abort = new win.AbortController();
+    const options = { signal: this.abort.signal, capture: true };
+    doc.addEventListener(
+      'selectionchange',
+      () => {
+        this.capture();
+      },
+      options,
+    );
+    doc.addEventListener(
+      'pointerdown',
+      (event) => {
+        this.input = event.pointerType === 'touch' ? 'touch' : 'pointer';
+        this.moving = true;
+        this.suppressClick = false;
+      },
+      options,
+    );
+    doc.addEventListener(
+      'pointerup',
+      () => {
+        this.moving = false;
+        this.suppressClick = selectionRange(doc) !== null;
+        this.capture();
+      },
+      options,
+    );
+    doc.addEventListener(
+      'pointercancel',
+      () => {
+        this.moving = false;
+      },
+      options,
+    );
+    doc.addEventListener(
+      'keydown',
+      () => {
+        this.input = 'keyboard';
+      },
+      options,
+    );
+    doc.addEventListener(
+      'click',
+      (event) => {
+        this.click(event);
+      },
+      options,
+    );
+    this.style = doc.createElementNS('http://www.w3.org/1999/xhtml', 'style');
+    doc.head.append(this.style);
+  }
+
+  private project(rect: DOMRect): DOMRect {
+    const frame = this.win.frameElement;
+    const inner = frame === null || frame === this.outer ? rect : throughFrame(rect, frame);
+    return throughFrame(inner, this.outer);
+  }
+
+  private rects(range: Range): DOMRect[] {
+    return Array.from(range.getClientRects())
+      .filter((r) => r.width > 0 && r.height > 0)
+      .map((rect) => this.project(rect));
+  }
+
+  anchor(key: string): DOMRect | null {
+    const range = this.selected?.token === key ? this.selected.range : this.ranges.get(key)?.range;
+    return range === undefined ? null : (this.rects(range).pop() ?? null);
+  }
+
+  private capture(): void {
+    if (this.moving) {
+      return;
+    }
+    const range = selectionRange(this.doc);
+    if (range === null) {
+      this.collapsed();
+      return;
+    }
+    this.registry?.delete(fallback);
+    if (this.selected !== null && sameRange(this.selected.range, range)) {
+      return;
+    }
+    const text = range.toString();
+    const clientRects = this.rects(range);
+    const clientRect = clientRects[clientRects.length - 1];
+    if (text.trim() === '' || clientRect === undefined) {
+      return;
+    }
+    const token = `selection:${this.win.crypto.randomUUID()}`;
+    this.selected = { range: range.cloneRange(), token, text, retained: false };
+    this.events.selection({ token, text, input: this.input, clientRect, clientRects });
+  }
+
+  private collapsed(): void {
+    if (this.selected === null) {
+      return;
+    }
+    if (this.selected.retained) {
+      this.registry?.set(fallback, new this.win.Highlight(this.selected.range));
+    } else {
+      this.selected = null;
+      this.events.selection(null);
+    }
+  }
+
+  selectedText(
+    token: string,
+  ): Pick<EpubMark, 'source' | 'start' | 'end' | 'exact' | 'prefix' | 'suffix'> | null {
+    const active = this.selected;
+    if (
+      active?.token !== token ||
+      active.range.toString() !== active.text ||
+      /\p{Surrogate}/u.test(active.text)
+    ) {
+      return null;
+    }
+    const current = selectionRange(this.doc);
+    if (current === null ? !active.retained : !sameRange(current, active.range)) {
+      return null;
+    }
+    return { source: this.source, ...offsets(active.range) };
+  }
+
+  retain(token: string): boolean {
+    if (this.selected?.token !== token) {
+      return false;
+    }
+    this.selected.retained = true;
+    return true;
+  }
+  release(token: string): boolean {
+    if (this.selected?.token !== token) {
+      return false;
+    }
+    const native = selectionRange(this.doc);
+    if (native !== null && sameRange(this.selected.range, native)) {
+      this.doc.getSelection()?.removeAllRanges();
+    }
+    this.selected = null;
+    this.registry?.delete(fallback);
+    return true;
+  }
+
+  private click(event: MouseEvent): void {
+    if (this.suppressClick || selectionRange(this.doc) !== null) {
+      this.suppressClick = false;
+      event.preventDefault();
+      return;
+    }
+    if (
+      event.target instanceof this.win.Element &&
+      event.target.closest('[data-book-href]') !== null
+    ) {
+      return;
+    }
+    const { clientX: x, clientY: y } = event;
+    const point = this.project(new this.win.DOMRect(x, y));
+    let found: string | null = null;
+    for (const [id, { range }] of this.ranges) {
+      if (
+        Array.from(range.getClientRects()).some(
+          (r) => r.left <= x && x < r.right && r.top <= y && y < r.bottom,
+        )
+      ) {
+        found = id;
+        event.preventDefault();
+      }
+    }
+    this.events.focus(found, point);
+  }
+
+  private clearMarks(keep?: Set<string>): void {
+    for (const id of this.ranges.keys()) {
+      if (keep?.has(id) === true) {
+        continue;
+      }
+      this.registry?.delete(`abyss-${id}`);
+      this.ranges.delete(id);
+    }
+  }
+
+  private paintMark(mark: EpubMark): string {
+    const cached = this.ranges.get(mark.id);
+    const name = `abyss-${mark.id}`;
+    if (cached === undefined || !sameSelector(mark, cached.mark)) {
+      const range = resolveMark(this.doc, mark);
+      if (range === null) {
+        return '';
+      }
+      if (this.registry === undefined) {
+        throw new Error('Highlights are unavailable in this WebView.');
+      }
+      this.registry.set(name, new this.win.Highlight(range));
+      this.ranges.set(mark.id, { range, mark });
+    }
+    const color = /^#[\da-f]{6}$/iu.test(mark.color) ? mark.color : '#ffd400';
+    return `::highlight(${name}){background-color:${color}66}`;
+  }
+
+  indicate(id: string | null): void {
+    this.style.textContent =
+      this.rules +
+      (id !== null && this.ranges.has(id)
+        ? `::highlight(abyss-${id}){text-decoration:underline}`
+        : '');
+  }
+
+  paint(marks: readonly EpubMark[], active: string | null): void {
+    const keep = new Set<string>();
+    let rules = fallbackStyle;
+    try {
+      for (const mark of marks) {
+        if (mark.source !== this.source) {
+          continue;
+        }
+        const rule = this.paintMark(mark);
+        if (rule !== '') {
+          rules += rule;
+          keep.add(mark.id);
+        }
+      }
+    } catch (cause) {
+      this.events.error(cause);
+    }
+    this.clearMarks(keep);
+    this.rules = rules;
+    this.indicate(active);
+  }
+
+  destroy(): void {
+    this.abort.abort();
+    this.clearMarks();
+    this.style.remove();
+    this.registry?.delete(fallback);
+    if (this.selected !== null) {
+      this.selected = null;
+      this.events.selection(null);
+    }
+  }
+}
