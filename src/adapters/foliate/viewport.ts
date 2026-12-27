@@ -478,9 +478,12 @@ export class FoliateViewport implements DocumentViewport {
   private format(): void {
     const frame = this.frame,
       renderer = this.renderer;
-    if (frame === null || renderer === null || this.fixed) return;
-    const width = frame.clientWidth;
-    const base = fontBase(frame);
+    // Obsidian can detach the leaf while the last position is still being saved.
+    // Its chapter documents are already gone when the final resize arrives.
+    if (frame?.isConnected !== true || renderer === null || this.fixed) return;
+    this.applyTypography(renderer, frame.clientWidth, fontBase(frame));
+  }
+  private applyTypography(renderer: BookRenderer, width: number, base: number): void {
     const { font, columns } = typography(
       width,
       base,

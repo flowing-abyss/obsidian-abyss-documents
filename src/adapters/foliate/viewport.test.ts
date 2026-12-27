@@ -892,3 +892,28 @@ it('accepts short pen taps on mobile without turning pages or combining a pen an
     vi.useRealTimers();
   }
 });
+
+it('ignores a final resize while Obsidian saves a detached book before destroy', async () => {
+  let resize: (() => void) | undefined;
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        resize = callback;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  const { host, pane } = await setup();
+  const render = vi.fn();
+  pane.render = render;
+  resize?.();
+  expect(render).toHaveBeenCalledOnce();
+  host.remove();
+  resize?.();
+  expect(render).toHaveBeenCalledOnce();
+});
