@@ -34,7 +34,7 @@ it('opens an EPUB with text controls, persists highlights and resumes in the sec
   expect(adapter.supports(file)).toBe(true);
   const session = await adapter.open(file, signal);
   const viewport = await session.createViewport();
-  expect(readerFeatures(session, viewport, false).translation).toBeFalsy();
+  expect(readerFeatures(session, viewport, false).translation).toBe(true);
   expect(readerFeatures(session, viewport, false)).toMatchObject({
     reflow: true,
     pages: false,

@@ -277,7 +277,9 @@ function translationDraft(host: HTMLElement, value = DEFAULT_TRANSLATION): Draft
   const toggleLabel = 'Translate selections';
   new Setting(host)
     .setName(toggleLabel)
-    .setDesc('When enabled, the reader automatically sends selected text to Google Translate.')
+    .setDesc(
+      'Applies to all documents. When enabled, the reader sends selected text to Google Translate.',
+    )
     .addToggle((toggle) => {
       toggle.toggleEl.setAttribute('aria-label', toggleLabel);
       toggle.setValue(value.enabled).onChange((enabled) => {

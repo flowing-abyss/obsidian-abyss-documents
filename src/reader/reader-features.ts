@@ -55,7 +55,7 @@ export function readerFeatures(
     annotationTools:
       writable || (annotations && session.annotationCapabilities?.readOnlyReason != null),
     ...ocrFeature(session, writable),
-    ...translationFeature(session, viewport),
+    ...translationFeature(session, viewport, writable),
     writable,
     ...toolPreferences(viewport),
     exportAnnotations: listing && canExport,
@@ -130,15 +130,15 @@ function supportsZoom(session: DocumentSession, viewport: DocumentViewport): boo
 function translationFeature(
   session: DocumentSession,
   viewport: DocumentViewport,
+  writable: boolean,
 ): Pick<ReaderFeatures, 'translation'> {
   if (
     !session.capabilities.has('text-selection') ||
-    !session.capabilities.has('selection-translation') ||
     session.annotationCapabilities?.canCopyText !== true
   )
     return {};
   return viewport.selectionObserver !== undefined ||
-    (canWriteAnnotations(session) && viewport.annotationInteraction != null)
+    (writable && viewport.annotationInteraction != null)
     ? { translation: true }
     : {};
 }

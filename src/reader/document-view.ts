@@ -119,12 +119,23 @@ export class AbyssDocumentView extends FileView {
         const wasActive = active;
         active = leaf === this.leaf;
         this.controller.setTranslationActive?.(active);
+        if (active && !wasActive) this.focusDocument();
         if (wasActive && !active) {
           this.controller.setReadingMode?.(false);
           this.controller.checkpointReadingPosition?.();
         }
       }),
     );
+  }
+
+  private focusDocument(): void {
+    const doc = this.contentEl.doc;
+    if (this.app.workspace.getMostRecentLeaf() !== this.leaf || doc.hidden) return;
+    const active = doc.activeElement;
+    if (active !== null && active !== doc.body && active !== this.contentEl) return;
+    this.contentEl
+      .querySelector<HTMLElement>('[data-document-viewport]')
+      ?.focus({ preventScroll: true });
   }
 
   private watchFileChanges(): void {
@@ -315,6 +326,7 @@ export class AbyssDocumentView extends FileView {
     }
     if (generation !== this.loadGeneration) return;
     this.openedGeneration = generation;
+    this.focusDocument();
     await this.resolvePendingAnnotation();
   }
 

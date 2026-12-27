@@ -140,13 +140,14 @@ function readData(value: unknown): PluginData {
   const palette = data['palette'];
 
   const toolOrder = readTools(data['toolOrder']);
-  const { enabled, targetLanguage } = record(data['translation']);
+  const { enabled, optIn, targetLanguage } = record(data['translation']);
   const { background, foreground } = record(data['custom']);
   return {
     schemaVersion: DEFAULT_DATA.schemaVersion,
     annotationFormat: readAnnotationFormat(data),
     translation: {
-      enabled: enabled !== false,
+      // Earlier builds wrote enabled:true even if the user never opened the translation dialog.
+      enabled: optIn === true && enabled === true,
       targetLanguage:
         typeof targetLanguage === 'string' && TRANSLATION_LANGUAGES.includes(targetLanguage)
           ? targetLanguage
@@ -166,7 +167,12 @@ function readData(value: unknown): PluginData {
 
 interface PluginDataPersistence {
   loadData(): Promise<unknown>;
-  saveData(data: PluginData & { useDefaultAnnotationFormat: boolean }): Promise<void>;
+  saveData(
+    data: PluginData & {
+      translation?: TranslationSettings & { optIn?: boolean };
+      useDefaultAnnotationFormat: boolean;
+    },
+  ): Promise<void>;
 }
 
 export class PluginDataStore {
@@ -194,6 +200,9 @@ export class PluginDataStore {
       const next = mutator(this.snapshot);
       await this.persistence.saveData({
         ...next,
+        ...(next.translation?.enabled === true
+          ? { translation: { ...next.translation, optIn: true } }
+          : {}),
         useDefaultAnnotationFormat: next.annotationFormat === DEFAULT_ANNOTATION_MARKDOWN_TEMPLATE,
       });
       this.currentSnapshot = next;

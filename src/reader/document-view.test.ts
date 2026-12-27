@@ -599,3 +599,36 @@ it('contains a failed link lookup and does not acknowledge the broken link', asy
   );
   expect(dispatch).not.toHaveBeenCalled();
 });
+
+it('focuses an active document on load and tab return without stealing an input or a background leaf', async () => {
+  const reader = controller();
+  const { view, file, leaf } = viewFixture(reader.reader);
+  const workspace = view.app.workspace;
+  const other = workspace.getLeaf('tab');
+  const active = vi.spyOn(workspace, 'getMostRecentLeaf').mockReturnValue(leaf);
+  document.body.append(view.contentEl);
+  const input = document.body.createEl('input');
+  const viewport = view.contentEl.createDiv({
+    attr: { 'data-document-viewport': '', tabindex: '-1' },
+  });
+  view.load();
+  try {
+    await view.onLoadFile(file);
+    expect(document.activeElement).toBe(viewport);
+    input.focus();
+    await view.onLoadFile(file);
+    expect(document.activeElement).toBe(input);
+    input.blur();
+    active.mockReturnValue(other);
+    await view.onLoadFile(file);
+    expect(document.activeElement).toBe(document.body);
+    workspace.trigger('active-leaf-change', other);
+    active.mockReturnValue(leaf);
+    workspace.trigger('active-leaf-change', leaf);
+    expect(document.activeElement).toBe(viewport);
+  } finally {
+    view.unload();
+    view.contentEl.remove();
+    input.remove();
+  }
+});

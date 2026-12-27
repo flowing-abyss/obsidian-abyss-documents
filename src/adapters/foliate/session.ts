@@ -73,7 +73,7 @@ async function createSession(
   if (state.positionWritable && !stale) capabilities.add('position-write');
   let viewport: FoliateViewport | undefined;
   const save = new EpubSave(archive, token, read, () => {
-    if (viewport !== undefined) viewport.readingAnchor = null;
+    viewport?.clearReadingAnchor();
     marks.refresh();
   });
   save.motion = () => viewport?.readingAnchor ?? null;

@@ -15,6 +15,7 @@ import {
 } from '../../document-core/reading.js';
 import { type BookAnnotations, resolveMark } from './annotations.js';
 import { followReference, noteStyles } from './footnotes.js';
+import { Illustrations, illustrationStyles } from './illustration.js';
 import { type Navigation, typography } from './navigation.js';
 import { point } from './publication.js';
 import type { EpubSave } from './save.js';
@@ -37,6 +38,9 @@ function isPageGesture(reason: string | undefined): boolean {
 }
 
 export class FoliateViewport implements DocumentViewport {
+  private readonly illustrations = new Illustrations((cause) => {
+    this.emit({ type: 'reader-error', message: 'Could not enlarge this illustration.', cause });
+  });
   private frame: HTMLIFrameElement | null = null;
   private observer: ResizeObserver | null = null;
   private renderer: BookRenderer | null = null;
@@ -54,7 +58,26 @@ export class FoliateViewport implements DocumentViewport {
   readonly annotationInteraction: BookAnnotations | null;
   readonly selectionObserver: NonNullable<DocumentViewport['selectionObserver']>;
   resumeLocation: TextLocation | null = null;
-  readingAnchor: TextLocation | null = null;
+  private anchor: TextLocation | null = null;
+  private sampledScroll = false;
+  get readingAnchor(): TextLocation | null {
+    this.captureScroll();
+    return this.anchor;
+  }
+  private captureScroll(): void {
+    if (this.navigation !== null || this.stopped) return;
+    const pending = this.renderer?.pendingScroll?.();
+    if (pending != null) {
+      const address = point(this.book, pending.index, pending.range);
+      if (this.anchor?.address !== address)
+        this.anchor = { coordinateSpace: 'text', section: pending.index, address };
+      this.resumeLocation = this.anchor;
+      this.sampledScroll = true;
+    }
+  }
+  clearReadingAnchor(): void {
+    this.anchor = null;
+  }
   private readonly start: TextLocation | null;
   private readonly save: EpubSave;
   constructor(
@@ -102,6 +125,7 @@ export class FoliateViewport implements DocumentViewport {
     if (win === null) throw new Error('Reader frame unavailable.');
     const doc = win.document;
     frameStyles(doc);
+    this.bindKeys(doc);
     const module = this.fixed
       ? await import('foliate-js/fixed-layout.js')
       : await import('foliate-js/paginator.js');
@@ -110,6 +134,15 @@ export class FoliateViewport implements DocumentViewport {
     doc.body.append(renderer);
     renderer.addEventListener('load', (event) => {
       this.chapter((event as CustomEvent<Chapter>).detail, frame);
+    });
+    // A hidden leaf has no measurable scroll position by the time onUnloadFile runs.
+    renderer.addEventListener('scroll', () => {
+      const before = this.anchor;
+      this.captureScroll();
+      if (this.anchor !== null && this.anchor !== before) {
+        this.illustrations.close();
+        this.emit({ type: 'reading-position', location: this.anchor });
+      }
     });
     renderer.addEventListener('relocate', (event) => {
       this.relocate((event as CustomEvent<Relocation>).detail);
@@ -143,13 +176,21 @@ export class FoliateViewport implements DocumentViewport {
     };
     const progress = this.nav.progress(index, this.endVisible() ? 1 : fraction);
     const moved = this.moved(reason, index);
+    if (moved) this.recordMotion(reason, location);
     if (moved && this.navigation !== 'mark' && progress.fraction !== this.progress.fraction)
       this.marks.dismissEditor();
     this.progress = progress;
     this.resumeLocation = location;
     this.publishProgress();
-    if (moved) this.readingAnchor = location;
+    this.sampledScroll = false;
     this.emit({ type: 'reading-position', location });
+  }
+  private recordMotion(reason: string | undefined, location: TextLocation): void {
+    // A trailing relocation refines the visible range, but isn't another user
+    // motion. Keep identity so a newer scroll in a second tab stays the owner.
+    if (reason === 'scroll' && this.sampledScroll) return;
+    if (reason !== 'scroll') this.illustrations.close();
+    this.anchor = location;
   }
   private endVisible(): boolean {
     const r = this.renderer;
@@ -162,7 +203,7 @@ export class FoliateViewport implements DocumentViewport {
     return (
       this.navigation !== null ||
       isPageGesture(reason) ||
-      (reason === 'navigation' && this.readingAnchor?.section !== index)
+      (reason === 'navigation' && this.anchor?.section !== index)
     );
   }
   restoreReadingAnchor(location: DocumentLocation): void {
@@ -236,22 +277,36 @@ export class FoliateViewport implements DocumentViewport {
       scalePublicationText(doc);
       this.marks.attach(doc, index, frame);
     }
+    this.illustrations.attach(doc);
     doc.addEventListener('click', (event) => {
       this.click(event, doc, index, frame);
     });
+    this.bindKeys(doc);
+    this.paintSearch(doc, index);
+  }
+  private bindKeys(doc: Document): void {
     doc.addEventListener('keydown', (event) => {
       if (modified(event)) {
         this.shortcut(event);
         return;
       }
+      if (this.imageKey(event, doc)) return;
       if (event.key === 'Enter' && doc.activeElement?.hasAttribute('data-book-href') === true) {
         (doc.activeElement as HTMLElement).click();
         return;
       }
       if (event.key === ' ' && doc.activeElement?.localName === 'button') return;
-      this.turnWithKey(event);
+      if (/^(?:Escape|[1-9=-])$/u.test(event.key)) this.forwardShortcut(event);
+      else this.turnWithKey(event);
     });
-    this.paintSearch(doc, index);
+  }
+  private imageKey(event: KeyboardEvent, doc: Document): boolean {
+    if (this.illustrations.isOpen) return true;
+    if (event.key !== 'Enter' && event.key !== ' ') return false;
+    const outer = this.frame?.contentDocument;
+    if (outer == null || !this.illustrations.open(doc.activeElement, outer)) return false;
+    event.preventDefault();
+    return true;
   }
   private turnWithKey(event: KeyboardEvent): void {
     const next = ['ArrowRight', 'ArrowDown', 'PageDown', ' '].includes(event.key);
@@ -262,22 +317,44 @@ export class FoliateViewport implements DocumentViewport {
     this.perform(this.turn(next !== rtl ? 1 : -1));
   }
   private shortcut(event: KeyboardEvent): void {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      event.altKey ||
-      !(event.ctrlKey || event.metaKey)
-    )
+    if (event.defaultPrevented || event.isComposing) return;
+    if (!event.ctrlKey && !event.metaKey && !event.altKey) return;
+    if (useHostKeymap(event)) {
+      this.forwardShortcut(event);
       return;
+    }
     const actions = new Map<string, Extract<ViewportEvent, { type: 'reader-shortcut' }>['action']>([
       ['f', 'search'],
       ['s', 'save'],
       ['z', event.shiftKey ? 'redo-annotation' : 'undo-annotation'],
     ]);
     const action = actions.get(event.key.toLowerCase());
-    if (action === undefined) return;
+    if (action === undefined) {
+      this.forwardShortcut(event);
+      return;
+    }
     event.preventDefault();
     this.emit({ type: 'reader-shortcut', action });
+  }
+  private forwardShortcut(event: KeyboardEvent): void {
+    // Key events do not bubble out of an iframe. Let the owning window's keymap
+    // resolve the command, including an unbound or reassigned shortcut.
+    const frame = this.frame;
+    const owner = frame?.ownerDocument.defaultView;
+    if (frame === null || owner == null) return;
+    const { key, code, metaKey, ctrlKey, shiftKey, altKey, repeat } = event;
+    const shortcut = new owner.KeyboardEvent('keydown', {
+      key,
+      code,
+      ctrlKey,
+      metaKey,
+      shiftKey,
+      altKey,
+      repeat,
+      bubbles: true,
+      cancelable: true,
+    });
+    if (!frame.dispatchEvent(shortcut)) event.preventDefault();
   }
   private click(event: MouseEvent, doc: Document, index: number, frame: HTMLIFrameElement): void {
     if (event.defaultPrevented || doc.getSelection()?.isCollapsed !== true) return;
@@ -296,6 +373,10 @@ export class FoliateViewport implements DocumentViewport {
           return renderer.goTo(target);
         }),
       );
+      return;
+    }
+    if (frame.contentDocument !== null && this.illustrations.open(target, frame.contentDocument)) {
+      event.preventDefault();
       return;
     }
     this.edgeTap(event, doc, frame, target);
@@ -317,9 +398,11 @@ export class FoliateViewport implements DocumentViewport {
     else this.turnAtEdge(event, doc, frame);
   }
   private turnAtEdge(event: MouseEvent, doc: Document, frame: HTMLIFrameElement): void {
-    const x =
-      (event.clientX + (doc.defaultView?.frameElement?.getBoundingClientRect().left ?? 0)) /
-      frame.clientWidth;
+    const chapter = doc.defaultView?.frameElement;
+    if (chapter == null) return;
+    const rect = chapter.getBoundingClientRect();
+    const scale = chapter.clientWidth > 0 ? rect.width / chapter.clientWidth : 1;
+    const x = (event.clientX * scale + rect.left) / frame.clientWidth;
     if (x < 0.18 || x > 0.82)
       this.perform(this.turn(x > 0.82 !== (this.book.dir === 'rtl') ? 1 : -1));
     else this.emit({ type: 'reading-tap', count: 1 });
@@ -414,6 +497,7 @@ export class FoliateViewport implements DocumentViewport {
     this.listeners.clear();
     this.nav.cancel();
     this.observer?.disconnect();
+    this.illustrations.close();
     this.marks.destroy();
     this.renderer?.destroy();
     this.frame?.remove();
@@ -422,6 +506,9 @@ export class FoliateViewport implements DocumentViewport {
   }
 }
 
+function useHostKeymap(event: KeyboardEvent): boolean {
+  return event.altKey || (event.shiftKey && event.key.toLowerCase() !== 'z');
+}
 function modified(event: KeyboardEvent): boolean {
   return (
     event.defaultPrevented ||
@@ -449,7 +536,7 @@ function frameStyles(doc: Document): void {
     "default-src 'none'; script-src 'none'; frame-src blob:; style-src 'unsafe-inline' blob:; img-src blob: data:; font-src blob: data:; base-uri 'none'; form-action 'none'";
   doc.head.append(csp);
   const style = doc.createElement('style');
-  style.textContent = 'html,body{height:100%;margin:0;overflow:hidden}';
+  style.textContent = `html,body{height:100%;margin:0;overflow:hidden}${illustrationStyles}`;
   doc.head.append(style);
 }
 

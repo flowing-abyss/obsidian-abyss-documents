@@ -83,7 +83,7 @@ describe('reader preferences', () => {
     expect(target.disabled).toBe(true);
     await expect(modal.waitForChoice()).resolves.toBe(true);
     expect(save).toHaveBeenCalledExactlyOnceWith({
-      translation: { enabled: false, targetLanguage: 'ru' },
+      translation: { enabled: true, targetLanguage: 'ru' },
     });
   });
 
@@ -103,7 +103,7 @@ describe('reader preferences', () => {
     reset.click('reset');
     reset.click('save');
     expect(reset.save).toHaveBeenCalledExactlyOnceWith({
-      translation: { enabled: true, targetLanguage: 'auto' },
+      translation: { enabled: false, targetLanguage: 'auto' },
     });
   });
 

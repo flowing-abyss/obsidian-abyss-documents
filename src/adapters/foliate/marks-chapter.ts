@@ -307,7 +307,7 @@ export class ChapterMarks {
     }
     if (
       event.target instanceof this.win.Element &&
-      event.target.closest('[data-book-href],.abyss-note-back,[data-abyss-label]') !== null
+      event.target.closest('[data-book-href],.abyss-note-back,[data-abyss-label],img,svg') !== null
     ) {
       return;
     }

@@ -12,9 +12,35 @@ describe('reader preferences', () => {
   it('follows the Obsidian language by default without rewriting older data', async () => {
     for (const data of [null, { schemaVersion: 3 }]) {
       const { store, saveData } = setup(data);
-      expect((await store.load()).translation).toEqual({ enabled: true, targetLanguage: 'auto' });
+      expect((await store.load()).translation).toEqual({ enabled: false, targetLanguage: 'auto' });
       expect(saveData).not.toHaveBeenCalled();
     }
+  });
+
+  it('requires an opt-in even when old builds serialized their enabled default', async () => {
+    const { store, saveData } = setup({
+      schemaVersion: 3,
+      translation: { enabled: true, targetLanguage: 'ru' },
+    });
+    expect((await store.load()).translation).toEqual({ enabled: false, targetLanguage: 'ru' });
+    expect(saveData).not.toHaveBeenCalled();
+    await store.update((data) => ({
+      ...data,
+      translation: { enabled: true, targetLanguage: 'ru' },
+    }));
+    const saved = saveData.mock.calls[0]?.[0];
+    const reopened = setup(saved);
+    expect((await reopened.store.load()).translation).toEqual({
+      enabled: true,
+      targetLanguage: 'ru',
+    });
+    await reopened.store.update((data) => ({
+      ...data,
+      translation: { enabled: false, targetLanguage: 'ru' },
+    }));
+    expect(
+      (await setup(reopened.saveData.mock.calls[0]?.[0]).store.load()).translation?.enabled,
+    ).toBe(false);
   });
 
   it('keeps translation off across unrelated changes and discards unknown fields', async () => {

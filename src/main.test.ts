@@ -1408,11 +1408,11 @@ describe('AbyssDocumentsPlugin', () => {
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);
   });
 
-  it('waits for a delayed disable before reopening translation settings', async () => {
+  it('waits for a delayed opt-in before reopening translation settings', async () => {
     const entries = capturedMenuItems();
     const session = documentSession('translation');
     Object.assign(session.session, {
-      capabilities: new Set(['text-selection', 'selection-translation']),
+      capabilities: new Set(['text-selection']),
       annotationCapabilities: { canCopyText: true, readOnlyReason: null },
     });
     Object.assign(session.viewport, { selectionObserver: { onSelection: () => () => undefined } });
@@ -1458,7 +1458,7 @@ describe('AbyssDocumentsPlugin', () => {
     });
     const reopened = toggles.mock.contexts[1];
     if (!(reopened instanceof ToggleComponent)) throw new Error('Missing switch');
-    expect(reopened.getValue()).toBe(false);
+    expect(reopened.getValue()).toBe(true);
     expect(refresh).toHaveBeenCalledWith('translation');
     dialogs[1]?.onClose();
     if (reader.view.file !== null) await reader.view.onUnloadFile(reader.view.file);

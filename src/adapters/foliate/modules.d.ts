@@ -47,6 +47,7 @@ declare module 'foliate-js/paginator.js' {
     readonly scrolled?: boolean;
     readonly end: number;
     readonly viewSize: number;
+    pendingScroll?(): { index: number; range: Range } | null;
     open(book: EPUB): void;
     goTo(target: BookTarget): Promise<void>;
     prev(): Promise<void>;

@@ -18,7 +18,6 @@ export type DocumentCapability =
   | 'outline'
   | 'text-search'
   | 'text-selection'
-  | 'selection-translation'
   | 'annotation-snapshots'
   | 'existing-annotations'
   | 'annotation-write'

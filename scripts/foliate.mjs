@@ -19,6 +19,44 @@ export function isolateRenderer(source) {
       'this.#side = side\n            this.#render(side)\n            this.#reportLocation(reason)\n            return',
     );
   } else {
+    // A close/background checkpoint can precede the debounced scroll event.
+    // Compare the actual offset so a manual scroll right after goTo isn't discarded.
+    bound = replaceOnce(
+      bound,
+      '    #justAnchored = false\n',
+      '    #reportedStart = 0\n    #sampledStart = null\n',
+    );
+    bound = replaceOnce(
+      bound,
+      "if (this.#justAnchored) this.#justAnchored = false\n                else this.#afterScroll('scroll')",
+      "if (this.#view && this.size && this.start !== this.#reportedStart) this.#afterScroll('scroll')",
+    );
+    bound = replaceOnce(
+      bound,
+      'else this.#justAnchored = true',
+      'this.#reportedStart = this.start; this.#sampledStart = null',
+    );
+    bound = replaceOnce(
+      bound,
+      '    #getVisibleRange() {',
+      `    pendingScroll() {
+        if (!this.scrolled || !this.#view?.document || !this.size || this.start === this.#reportedStart) return null
+        // Hit-test a line on scroll. Walking the entire chapter is only necessary
+        // when settling, or if the WebView cannot return a caret.
+        if (this.start === this.#sampledStart) return null
+        this.#sampledStart = this.start
+        this.#reportedStart = null
+        const doc = this.#view.document
+        const caret = !this.#vertical
+            ? doc.caretRangeFromPoint?.(this.#rtl ? doc.documentElement.clientWidth - 1 : 1, this.start + 1)
+            : null
+        const range = caret ?? this.#getVisibleRange()
+        // Keep a resize before the debounce anchored to the new passage too.
+        this.#anchor = range
+        return { index: this.#index, range }
+    }
+    #getVisibleRange() {`,
+    );
     bound = replaceOnce(bound, 'const w = innerWidth', 'const w = win.innerWidth');
     bound = replaceOnce(bound, 'const h = innerHeight', 'const h = win.innerHeight');
     bound = bound.replaceAll('globalThis.visualViewport', 'win.visualViewport');

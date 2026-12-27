@@ -513,97 +513,115 @@ function capturingShellFactory() {
   };
 }
 
-function positionFixture(shared?: DocumentSaveCoordinator) {
-  const [pdf] = files('Books/Progress.pdf');
-  if (pdf === undefined) throw new Error('Expected PDF fixture');
-  const view = viewport();
-  const restore = vi.fn();
-  const location = { pageIndex: 1, coordinateSpace: 'page-points-top-left', y: 120 } as const;
-  Object.assign(view.value, { restoreReadingAnchor: restore });
-  const doc = session(pdf.path, view);
-  const baseToken = { sha256: 'a'.repeat(64), byteSize: 4, mtime: 10 };
-  const write = vi.fn(async () => ({ token: { ...baseToken, mtime: 11 } }));
-  const coordinator = shared ?? new DocumentSaveCoordinator({ write }, vi.fn());
-  const resolveSaveConflict = vi.fn(async () => 'overwrite' as const);
-  const discard = vi.fn();
-  let changed = false;
-  const queue = vi.fn();
-  Object.assign(doc.value, {
-    initialReadingPosition: location,
-    createNativeEditableSession(onRevision: (revision: number) => void) {
-      let revision = 0;
-      const source = {
-        baseToken,
-        get pendingRevision() {
-          return revision;
-        },
-        isDirty: false,
-        queueReadingPosition(anchor?: DocumentLocation) {
-          queue(anchor);
-          if (!changed) return;
-          changed = false;
-          onRevision(++revision);
-        },
-        discardReadingPosition: discard,
-        isReadingPositionOnly: () => true,
-        prepare: async (id: number) => ({ revision: id, bytes: new Uint8Array([id]), baseToken }),
-        acceptVerifiedReload: vi.fn(),
-        commit: vi.fn(),
-        destroy: vi.fn(),
-      };
-      return source;
-    },
-  });
-  const reader = new ReaderController(
-    new DocumentAdapterRegistry([adapterFor(pdf.path, doc).value]),
-    undefined,
-    undefined,
-    { saveCoordinator: coordinator, resolveSaveConflict },
-  );
-  return {
-    reader,
-    pdf,
-    view,
-    location,
-    restore,
-    queue,
-    write,
-    coordinator,
-    resolveSaveConflict,
-    discard,
-    baseToken,
-    move(pageIndex = 2) {
-      changed = true;
-      const location = { pageIndex };
-      Object.assign(view.value, { readingAnchor: location });
-      view.emit({ type: 'reading-position', location });
-    },
-  };
-}
+describe.each(['pdf', 'epub'])('%s reading position', (format) => {
+  function address(pageIndex: number): DocumentLocation {
+    if (format === 'pdf') return { pageIndex };
+    return {
+      coordinateSpace: 'text',
+      section: pageIndex,
+      address: `epubcfi(/6/${String((pageIndex + 1) * 2)}!/4/2:5)`,
+    };
+  }
+  function positionFixture(shared?: DocumentSaveCoordinator) {
+    const [file] = files(`Books/Progress.${format}`);
+    if (file === undefined) throw new Error('Expected position fixture');
+    const view = viewport();
+    const restore = vi.fn();
+    const location: DocumentLocation =
+      format === 'epub'
+        ? address(1)
+        : ({ pageIndex: 1, coordinateSpace: 'page-points-top-left', y: 120 } as const);
+    Object.assign(view.value, { restoreReadingAnchor: restore });
+    const doc = session(file.path, view);
+    if (format === 'epub') {
+      Object.assign(doc.value, {
+        capabilities: new Set(['reflow', 'position-write', 'annotation-write']),
+        descriptor: { ...doc.value.descriptor, pageCount: 0 },
+      });
+      Object.assign(view.value, { turn: vi.fn(), goToFraction: vi.fn() });
+    }
+    const baseToken = { sha256: 'a'.repeat(64), byteSize: 4, mtime: 10 };
+    const write = vi.fn(async () => ({ token: { ...baseToken, mtime: 11 } }));
+    const coordinator = shared ?? new DocumentSaveCoordinator({ write }, vi.fn());
+    const resolveSaveConflict = vi.fn(async () => 'overwrite' as const);
+    const discard = vi.fn();
+    let changed = false;
+    const queue = vi.fn();
+    Object.assign(doc.value, {
+      initialReadingPosition: location,
+      createNativeEditableSession(onRevision: (revision: number) => void) {
+        let revision = 0;
+        const source = {
+          baseToken,
+          get pendingRevision() {
+            return revision;
+          },
+          isDirty: false,
+          queueReadingPosition(anchor?: DocumentLocation) {
+            queue(anchor);
+            if (!changed) return;
+            changed = false;
+            onRevision(++revision);
+          },
+          discardReadingPosition: discard,
+          isReadingPositionOnly: () => true,
+          prepare: async (id: number) => ({ revision: id, bytes: new Uint8Array([id]), baseToken }),
+          acceptVerifiedReload: vi.fn(),
+          commit: vi.fn(),
+          destroy: vi.fn(),
+        };
+        return source;
+      },
+    });
+    const reader = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, doc).value]),
+      undefined,
+      undefined,
+      { saveCoordinator: coordinator, resolveSaveConflict },
+    );
+    return {
+      reader,
+      file,
+      view,
+      location,
+      restore,
+      queue,
+      write,
+      coordinator,
+      resolveSaveConflict,
+      discard,
+      baseToken,
+      move(pageIndex = 2) {
+        changed = true;
+        const location = address(pageIndex);
+        Object.assign(view.value, { readingAnchor: location });
+        view.emit({ type: 'reading-position', location });
+      },
+    };
+  }
 
-async function scrollDuringPeerWrite() {
-  const first = positionFixture();
-  const last = positionFixture(first.coordinator);
-  await first.reader.open(first.pdf, createDiv());
-  await last.reader.open(first.pdf, createDiv());
-  const entered = deferred<void>();
-  const gate = deferred<void>();
-  first.write.mockImplementationOnce(async () => {
-    entered.resolve();
-    await gate.promise;
-    return { token: { ...first.baseToken, mtime: 11 } };
-  });
-  first.move(1);
-  first.reader.checkpointReadingPosition();
-  await entered.promise;
-  last.move(2);
-  return { first, last, gate };
-}
+  async function scrollDuringPeerWrite() {
+    const first = positionFixture();
+    const last = positionFixture(first.coordinator);
+    await first.reader.open(first.file, createDiv());
+    await last.reader.open(first.file, createDiv());
+    const entered = deferred<void>();
+    const gate = deferred<void>();
+    first.write.mockImplementationOnce(async () => {
+      entered.resolve();
+      await gate.promise;
+      return { token: { ...first.baseToken, mtime: 11 } };
+    });
+    first.move(1);
+    first.reader.checkpointReadingPosition();
+    await entered.promise;
+    last.move(2);
+    return { first, last, gate };
+  }
 
-describe('PDF reading position', () => {
   it('restores the reading anchor on first open without writing an unchanged document', async () => {
     const f = positionFixture();
-    await f.reader.open(f.pdf, createDiv());
+    await f.reader.open(f.file, createDiv());
     expect(f.restore).toHaveBeenCalledExactlyOnceWith(f.location);
     await f.reader.close();
     expect(f.write).not.toHaveBeenCalled();
@@ -613,7 +631,7 @@ describe('PDF reading position', () => {
     vi.useFakeTimers();
     try {
       const f = positionFixture();
-      await f.reader.open(f.pdf, createDiv());
+      await f.reader.open(f.file, createDiv());
       f.move();
       await vi.advanceTimersByTimeAsync(29_000);
       f.move();
@@ -636,7 +654,7 @@ describe('PDF reading position', () => {
 
   it('requests the latest anchor on backgrounding without waiting for idle', async () => {
     const f = positionFixture();
-    await f.reader.open(f.pdf, createDiv());
+    await f.reader.open(f.file, createDiv());
     f.move();
     f.reader.checkpointReadingPosition();
     await vi.waitFor(() => {
@@ -648,9 +666,9 @@ describe('PDF reading position', () => {
 
   it('defers a reading position write while a second native editor holds this file', async () => {
     const f = positionFixture();
-    await f.reader.open(f.pdf, createDiv());
+    await f.reader.open(f.file, createDiv());
     const sibling = vi.fn();
-    const unregister = f.coordinator.register(f.pdf.path, sibling);
+    const unregister = f.coordinator.register(f.file.path, sibling);
     f.move();
     await f.reader.saveDocument();
     expect(f.queue).not.toHaveBeenCalled();
@@ -664,7 +682,7 @@ describe('PDF reading position', () => {
     const f = positionFixture();
     const host = createDiv();
     document.body.append(host);
-    await f.reader.open(f.pdf, host);
+    await f.reader.open(f.file, host);
     const measured = vi.fn(() => (host.isConnected ? f.location : null));
     Object.defineProperty(f.view.value, 'readingAnchor', { get: measured });
     const closing = f.reader.close();
@@ -676,9 +694,9 @@ describe('PDF reading position', () => {
 
   it('saves before an idle sibling closes and refreshes that sibling', async () => {
     const f = positionFixture();
-    await f.reader.open(f.pdf, createDiv());
+    await f.reader.open(f.file, createDiv());
     const sibling = vi.fn();
-    const unregister = f.coordinator.register(f.pdf.path, sibling, () => true);
+    const unregister = f.coordinator.register(f.file.path, sibling, () => true);
     f.move();
     await f.reader.close();
     expect(f.write).toHaveBeenCalledOnce();
@@ -689,8 +707,8 @@ describe('PDF reading position', () => {
   it('keeps the only changed reading position when all views close together', async () => {
     const active = positionFixture();
     const idle = positionFixture(active.coordinator);
-    await active.reader.open(active.pdf, createDiv());
-    await idle.reader.open(active.pdf, createDiv());
+    await active.reader.open(active.file, createDiv());
+    await idle.reader.open(active.file, createDiv());
     active.move();
     await Promise.all([active.reader.close(), idle.reader.close()]);
     expect(active.write).toHaveBeenCalledOnce();
@@ -703,8 +721,8 @@ describe('PDF reading position', () => {
     try {
       const first = positionFixture();
       const last = positionFixture(first.coordinator);
-      await first.reader.open(first.pdf, createDiv());
-      await last.reader.open(first.pdf, createDiv());
+      await first.reader.open(first.file, createDiv());
+      await last.reader.open(first.file, createDiv());
       first.move();
       await vi.advanceTimersByTimeAsync(20_000);
       last.move();
@@ -731,13 +749,13 @@ describe('PDF reading position', () => {
       });
       if (when === 'before') last.reader.checkpointReadingPosition();
       gate.resolve();
-      await first.coordinator.whenIdle(first.pdf.path);
+      await first.coordinator.whenIdle(first.file.path);
       expect(last.view.destroy).toHaveBeenCalledOnce();
       if (when === 'after') last.reader.checkpointReadingPosition();
       await vi.waitFor(() => {
         expect(first.write).toHaveBeenCalledTimes(2);
       });
-      expect(last.queue).toHaveBeenCalledWith({ pageIndex: 2 });
+      expect(last.queue).toHaveBeenCalledWith(address(2));
       await last.reader.close();
       await first.reader.close();
       expect(first.write).toHaveBeenCalledTimes(2);
@@ -759,7 +777,7 @@ describe('PDF reading position', () => {
     const closing = last.reader.close();
     resume.resolve();
     await closing;
-    expect(last.queue).toHaveBeenCalledWith({ pageIndex: 2 });
+    expect(last.queue).toHaveBeenCalledWith(address(2));
     expect(first.write).toHaveBeenCalledTimes(2);
     await first.reader.close();
   });
@@ -773,7 +791,7 @@ describe('PDF reading position', () => {
         return undefined;
       });
       gate.resolve();
-      await first.coordinator.whenIdle(first.pdf.path);
+      await first.coordinator.whenIdle(first.file.path);
       await vi.advanceTimersByTimeAsync(29_000);
       expect(first.write).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(1_000);
@@ -792,7 +810,7 @@ describe('PDF reading position', () => {
       const third = deferred<void>();
       const reloading = deferred<void>();
       const unregister = first.coordinator.register(
-        first.pdf.path,
+        first.file.path,
         async () => {
           reloading.resolve();
           await third.promise;
@@ -807,13 +825,13 @@ describe('PDF reading position', () => {
       await waitForAnimationFrame();
       expect(first.write).toHaveBeenCalledOnce();
       third.resolve();
-      await first.coordinator.whenIdle(first.pdf.path);
+      await first.coordinator.whenIdle(first.file.path);
       unregister();
       await closing;
       await vi.waitFor(() => {
         expect(first.write).toHaveBeenCalledTimes(2);
       });
-      expect(last.queue).toHaveBeenCalledWith({ pageIndex: 2 });
+      expect(last.queue).toHaveBeenCalledWith(address(2));
       if (closing === null) await last.reader.close();
       await first.reader.close();
       expect(first.write).toHaveBeenCalledTimes(2);
@@ -822,11 +840,11 @@ describe('PDF reading position', () => {
 
   it('rechecks peer state after the reading position has been queued', async () => {
     const f = positionFixture();
-    await f.reader.open(f.pdf, createDiv());
+    await f.reader.open(f.file, createDiv());
     f.move();
     f.reader.checkpointReadingPosition();
     const sibling = vi.fn();
-    const unregister = f.coordinator.register(f.pdf.path, sibling, () => false);
+    const unregister = f.coordinator.register(f.file.path, sibling, () => false);
     await f.reader.close();
     expect(f.write).not.toHaveBeenCalled();
     expect(sibling).not.toHaveBeenCalled();
@@ -840,14 +858,14 @@ describe('PDF reading position', () => {
       const f = positionFixture();
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const cause = Object.assign(new Error('Verification failed'), {
-        path: f.pdf.path,
+        path: f.file.path,
         stage,
         preparedBytes: new Uint8Array([255]),
         restored: stage === 'write',
         preimage: stage === 'pre-read' ? null : new Uint8Array([1]),
       });
       f.write.mockRejectedValueOnce(cause);
-      await f.reader.open(f.pdf, createDiv());
+      await f.reader.open(f.file, createDiv());
       f.move();
       await f.reader.close();
       expect(f.discard).toHaveBeenCalledWith(1);
@@ -859,34 +877,34 @@ describe('PDF reading position', () => {
     const f = positionFixture();
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const cause = Object.assign(new Error('Verification failed'), {
-      path: f.pdf.path,
+      path: f.file.path,
       stage: 'readback',
       restored: false,
       preparedBytes: new Uint8Array([1]),
       preimage: new Uint8Array([2]),
     });
     f.write.mockRejectedValueOnce(cause);
-    await f.reader.open(f.pdf, createDiv());
+    await f.reader.open(f.file, createDiv());
     f.move();
     await expect(f.reader.close()).rejects.toBe(cause);
     expect(f.discard).not.toHaveBeenCalled();
     expect(f.view.destroy).not.toHaveBeenCalled();
   });
 
-  it('never offers an overwrite or blocks closing a PDF for a stale reading position', async () => {
+  it('never offers an overwrite or blocks closing a document for a stale reading position', async () => {
     const f = positionFixture();
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const notice = vi.spyOn(Notice.prototype, 'constructor__');
-    const cause = new SaveConflictError(f.pdf.path, f.baseToken, { ...f.baseToken, mtime: 15 });
+    const cause = new SaveConflictError(f.file.path, f.baseToken, { ...f.baseToken, mtime: 15 });
     f.write.mockRejectedValueOnce(cause);
-    await f.reader.open(f.pdf, createDiv());
+    await f.reader.open(f.file, createDiv());
     f.move();
     await f.reader.close();
     expect(f.write).toHaveBeenCalledOnce();
     expect(f.discard).toHaveBeenCalledWith(1);
     expect(f.resolveSaveConflict).not.toHaveBeenCalled();
     expect(log).toHaveBeenCalledWith(expect.stringContaining('reading position'), {
-      path: f.pdf.path,
+      path: f.file.path,
       cause,
     });
     expect(notice.mock.calls[0]?.[0]).toContain('reading position');
@@ -2960,7 +2978,7 @@ describe('ReaderController', () => {
       const doc = session(file.path, view);
       Object.assign(doc.value, {
         annotationCapabilities: { canCopyText, readOnlyReason: null },
-        capabilities: new Set(['annotation-write', 'text-selection', 'selection-translation']),
+        capabilities: new Set(['annotation-write', 'text-selection']),
       });
       const shell = capturingShellFactory();
       const translate = vi.fn(async () => ({ text: 'Перевод', alternatives: ['вариант'] }));
@@ -3017,7 +3035,7 @@ describe('ReaderController', () => {
     const doc = session(file.path, view);
     Object.assign(doc.value, {
       annotationCapabilities: { canCopyText: true, readOnlyReason: { message: 'Read only' } },
-      capabilities: new Set(['text-selection', 'selection-translation']),
+      capabilities: new Set(['text-selection']),
     });
     const listeners = new Set<(s: TextSelection | null) => void>();
     const retain = vi.fn(() => true);

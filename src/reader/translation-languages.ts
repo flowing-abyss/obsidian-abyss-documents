@@ -5,7 +5,7 @@ export interface TranslationSettings {
   readonly targetLanguage: string;
 }
 
-export const DEFAULT_TRANSLATION: TranslationSettings = { enabled: true, targetLanguage: 'auto' };
+export const DEFAULT_TRANSLATION: TranslationSettings = { enabled: false, targetLanguage: 'auto' };
 
 export function translationTarget(targetLanguage: string): string {
   if (targetLanguage !== 'auto') return targetLanguage;

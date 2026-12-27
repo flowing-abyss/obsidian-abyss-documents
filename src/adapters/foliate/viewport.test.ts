@@ -35,6 +35,10 @@ function renderer(owner: Window) {
     if (win == null) throw new Error('No chapter window');
     doc = win.document;
     doc.body.replaceWith(doc.importNode(source.body, true));
+    for (const img of doc.querySelectorAll('img[src="map.png"]'))
+      img.setAttribute('src', 'blob:book-map');
+    for (const cover of doc.querySelectorAll('image[href="map.png"]'))
+      cover.setAttribute('href', 'blob:book-cover');
     doc.head.append(style);
     Object.defineProperties(win, {
       CSS: { value: { highlights: new Map() } },
@@ -500,4 +504,165 @@ it('closes editing for a continuous turn or jump even without a gesture reason',
   focus.mockClear();
   await view.goToFraction(1);
   expect(focus).toHaveBeenCalledWith(null);
+});
+
+it('handles arrows in the outer book frame and passes the close shortcut from either frame to the host', async () => {
+  const { view, chapter, frame } = await setup();
+  const events = vi.fn((e: KeyboardEvent) => {
+    e.preventDefault();
+  });
+  frame.addEventListener('keydown', events);
+  const outer = frame.contentDocument;
+  if (outer == null) throw new Error('Missing reader');
+  outer.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
+  await vi.waitFor(() => {
+    expect(view.readingAnchor?.section).toBe(1);
+  });
+  for (const doc of [outer, chapter()]) {
+    const close = new KeyboardEvent('keydown', {
+      key: 'w',
+      code: 'KeyW',
+      metaKey: true,
+      cancelable: true,
+    });
+    doc.dispatchEvent(close);
+    expect(close.defaultPrevented).toBe(true);
+    doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'p', metaKey: true, shiftKey: true }));
+    expect(events).toHaveBeenLastCalledWith(
+      expect.objectContaining({ key: 'p', metaKey: true, shiftKey: true }),
+    );
+    doc.dispatchEvent(new KeyboardEvent('keydown', { key: '=' }));
+    doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    doc.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', ctrlKey: true, isComposing: true }));
+  }
+  expect(events).toHaveBeenCalledTimes(8);
+  expect(events.mock.calls[0]?.[0]).toMatchObject({
+    key: 'w',
+    code: 'KeyW',
+    metaKey: true,
+    bubbles: true,
+  });
+});
+
+it('enlarges a local illustration outside the chapter without a page turn or progress edit', async () => {
+  const { view, chapter, frame, events, pane } = await setup(
+    'reflowable',
+    '<img alt="Map" src="map.png"/><svg xmlns="http://www.w3.org/2000/svg"><title>Star</title><svg><path d="M1 0"/></svg></svg><svg xmlns="http://www.w3.org/2000/svg"><image href="map.png"/></svg>',
+  );
+  const doc = chapter(),
+    outer = frame.contentDocument;
+  const image = doc.querySelector('img');
+  if (outer === null || image === null) throw new Error('Missing image');
+  const dialogProto = Object.getPrototypeOf(outer.createElement('dialog')) as HTMLDialogElement;
+  Object.assign(dialogProto, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true;
+    },
+    close(this: HTMLDialogElement) {
+      this.open = false;
+      this.dispatchEvent(new Event('close'));
+    },
+  });
+  expect(image.tabIndex).toBe(0);
+  image.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1, cancelable: true }));
+  pane.dispatchEvent(
+    new CustomEvent('relocate', { detail: { index: 0, reason: 'scroll', fraction: 0.1 } }),
+  );
+  const modal = outer.querySelector('dialog');
+  expect(modal?.open).toBe(true);
+  expect(modal?.querySelector('img')?.alt).toBe('Map');
+  const map = modal?.querySelector('img');
+  if (map == null) throw new Error('Missing preview');
+  Object.defineProperties(map, { naturalWidth: { value: 300 }, naturalHeight: { value: 200 } });
+  map.dispatchEvent(new Event('load'));
+  expect(map.style.getPropertyValue('--ratio')).toBe('1.5');
+  expect(modal?.querySelector('button')).toBeNull();
+  expect(doc.querySelectorAll('img')).toHaveLength(1);
+  modal?.querySelector('img')?.click();
+  expect(outer.querySelector('dialog')).toBeNull();
+  image.focus();
+  image.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+  );
+  expect(outer.querySelector('dialog')?.open).toBe(true);
+  outer.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight' }));
+  outer.querySelector('dialog')?.click();
+  doc.querySelector('path')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const preview = outer.querySelector('dialog img');
+  expect(preview?.getAttribute('alt')).toBe('Star');
+  expect(preview?.getAttribute('src')).toContain('data:image/svg+xml');
+  preview?.dispatchEvent(new Event('error'));
+  expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'reader-error' }));
+  expect(outer.querySelector('dialog')).toBeNull();
+  const cover = doc.querySelector('image');
+  cover?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  expect(outer.querySelector('dialog img')?.getAttribute('src')).toBe('blob:book-cover');
+  outer.querySelector('dialog')?.click();
+  expect(view.readingAnchor?.section).toBe(0);
+});
+
+it('preserves image links and never enlarges network resources', async () => {
+  const { chapter, frame, view } = await setup(
+    'reflowable',
+    '<img src="https://invalid.example/hidden"/><a href="b.xhtml#night"><img alt="Next" src="map.png"/></a>',
+  );
+  const [blocked, linked] = chapter().querySelectorAll('img');
+  blocked?.click();
+  expect(frame.contentDocument?.querySelector('dialog')).toBeNull();
+  linked?.click();
+  await expect.poll(() => view.readingAnchor?.section).toBe(1);
+});
+
+it('samples a scroll on close before the renderer debounce without claiming passive reflow', async () => {
+  const { view, chapter, pane, events } = await setup();
+  const range = chapter().createRange();
+  const text = chapter().querySelector('p')?.firstChild;
+  if (text == null) throw new Error('Empty paragraph');
+  range.setStart(text, 4);
+  range.collapse(true);
+  const current = { index: 0, range };
+  Object.assign(pane, { pendingScroll: () => current });
+  pane.dispatchEvent(new Event('scroll'));
+  // Obsidian hides the leaf before notifying the view of its close.
+  Object.assign(pane, { pendingScroll: () => null });
+  const anchor = view.readingAnchor;
+  expect(anchor?.address).toContain(':4)');
+  expect(view.resumeLocation).toBe(anchor);
+  expect(events).toHaveBeenLastCalledWith({ type: 'reading-position', location: anchor });
+  pane.dispatchEvent(
+    new CustomEvent('relocate', { detail: { index: 0, range, reason: 'scroll', fraction: 0.1 } }),
+  );
+  expect(view.readingAnchor).toBe(anchor);
+  range.setStart(text, 6);
+  Object.assign(pane, { pendingScroll: () => current });
+  expect(view.readingAnchor?.address).toContain(':6)');
+});
+
+it('leaves page-sized images available for toolbar, exit and edge gestures in mobile reading mode', async () => {
+  const { frame, chapter, events, view } = await setup('pre-paginated', '<img src="map.png"/>');
+  Object.defineProperties(frame, { clientWidth: { value: 400 }, clientHeight: { value: 620 } });
+  const img = chapter().querySelector('img');
+  if (img === null) throw new Error('Missing cover');
+  vi.spyOn(img, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 620));
+  const sheet = chapter().defaultView?.frameElement;
+  if (sheet == null) throw new Error('Missing sheet');
+  Object.defineProperties(sheet, { clientWidth: { value: 1200 }, clientHeight: { value: 1860 } });
+  vi.spyOn(sheet, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 400, 620));
+  const tap = (clientX: number, detail: number) =>
+    img.dispatchEvent(new MouseEvent('click', { bubbles: true, detail, clientX }));
+  tap(636, 1);
+  tap(636, 2);
+  expect(events).toHaveBeenCalledWith({ type: 'reading-tap', count: 1 });
+  expect(events).toHaveBeenCalledWith({ type: 'reading-tap', count: 2 });
+  expect(frame.contentDocument?.querySelector('dialog')).toBeNull();
+  tap(1155, 1);
+  await expect.poll(() => view.readingAnchor?.section).toBe(1);
+});
+
+it('does not present a broken or partial SVG as an enlargeable illustration', async () => {
+  const { chapter } = await setup(
+    'reflowable',
+    '<svg xmlns="http://www.w3.org/2000/svg"><image href="map.png"/><image href="map.png"/></svg><svg xmlns="http://www.w3.org/2000/svg"><image href="https://invalid.example/hidden"/></svg>',
+  );
+  expect(chapter().querySelector('[aria-haspopup="dialog"]')).toBeNull();
 });
