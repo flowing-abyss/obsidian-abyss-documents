@@ -129,7 +129,7 @@ function visibleArea(box: PageBox, view: ComicView): ComicView {
   };
 }
 
-export function pointAt(
+function pointAt(
   box: PageBox,
   view: ComicView,
   scale: ReaderScale,
@@ -143,6 +143,35 @@ export function pointAt(
     viewX: (x - view.left) / view.width,
     viewY: (y - view.top) / view.height,
   };
+}
+
+interface PinchPoint {
+  ratio: number;
+  point: ComicPosition;
+  dx: number;
+  dy: number;
+}
+
+export function pinchPoint(
+  layout: ComicLayout,
+  view: ComicView,
+  at: { x: number; y: number },
+): PinchPoint {
+  let nearest: PinchPoint | undefined;
+  let distance = Infinity;
+  for (const box of layout.boxes) {
+    const x = Math.min(box.left + box.width, Math.max(box.left, at.x));
+    const y = Math.min(box.top + box.height, Math.max(box.top, at.y));
+    const dx = x - at.x;
+    const dy = y - at.y;
+    const squared = dx * dx + dy * dy;
+    if (squared >= distance) continue;
+    distance = squared;
+    nearest = { ratio: box.ratio, point: pointAt(box, view, layout.scale, { x, y }), dx, dy };
+    if (squared === 0) break;
+  }
+  if (nearest === undefined) throw new RangeError('Missing comic page.');
+  return nearest;
 }
 
 export function visiblePoint(

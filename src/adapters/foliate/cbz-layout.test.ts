@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { DEFAULT_READER_LAYOUT as single } from '../../document-core/reading.js';
-import { ComicAnchors, comicLayout, offsetFor, visiblePoint } from './cbz-layout.js';
+import { ComicAnchors, comicLayout, offsetFor, pinchPoint, visiblePoint } from './cbz-layout.js';
 
 const pages = [
   { width: 400, height: 800 },
@@ -78,4 +78,19 @@ it('restores a cropped image on both axes after mixed-size pages arrive, and ign
   expect(anchors.resolve(location)).toEqual(point);
   expect(anchors.resolve({ ...location })).toBeNull();
   expect(Object.isFrozen(anchors.resolve(location))).toBe(true);
+});
+
+it('anchors off-center touches to the nearest edge, retaining their gap offset in both directions', () => {
+  for (const rtl of [false, true]) {
+    const spread = comicLayout(
+      [pages[0], pages[0]],
+      facing,
+      { scale: 'page-fit', target: 0, rtl },
+      size,
+    );
+    const start = pinchPoint(spread, view, { x: 302, y: 100 });
+    expect(start.point).toMatchObject({ pageIndex: rtl ? 0 : 1, x: 0, y: 0.25 });
+    expect(start.dx).toBe(2);
+    expect(start.dy).toBe(0);
+  }
 });

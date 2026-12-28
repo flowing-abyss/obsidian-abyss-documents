@@ -123,9 +123,8 @@ it('isolates bad pages and cancels work when switching spreads or unmounting', a
   await viewport.destroy();
 });
 
-it('pinches around the midpoint and stops zooming on cancel', async () => {
-  const { viewport, root, events } = await fixture();
-  const touch = (type: string, pointerId: number, x: number, y: number) => {
+function touchOn(root: HTMLElement) {
+  return (type: string, pointerId: number, x: number, y = 100): void => {
     root.dispatchEvent(
       Object.assign(new Event(type, { bubbles: true, cancelable: true }), {
         pointerId,
@@ -135,6 +134,10 @@ it('pinches around the midpoint and stops zooming on cancel', async () => {
       }),
     );
   };
+}
+it('pinches around the midpoint and stops zooming on cancel', async () => {
+  const { viewport, root, events } = await fixture();
+  const touch = touchOn(root);
   touch('pointerdown', 1, 50, 100);
   touch('pointerdown', 2, 150, 100);
   touch('pointermove', 2, 250, 100);
@@ -268,3 +271,88 @@ it('does not replace a saved point with a placeholder intersection while dimensi
   expect(viewport.readingAnchor).toBeNull();
   await viewport.destroy();
 });
+
+it.each(['page-by-page', 'continuous'] as const)(
+  'reports the configured %s opening page after a short cover',
+  async (scrolling) => {
+    size.height = 600;
+    const archive = new CbzArchive(
+      comicZip([
+        { name: '1.png', data: picture(400, 200) },
+        { name: '2.png', data: picture(400, 800) },
+      ]),
+    );
+    const viewport = new ComicViewport(archive, new ComicAnchors());
+    await viewport.mount(host);
+    viewport.setLayout({ pages: 'single', scrolling });
+    const events: ViewportEvent[] = [];
+    viewport.onEvent((event) => events.push(event));
+    const unsubscribed = vi.fn();
+    viewport.onEvent(unsubscribed)();
+    expect(events).toEqual([]);
+    await Promise.resolve();
+    const pageIndex = scrolling === 'page-by-page' ? 0 : 1;
+    expect(viewport.resumeLocation?.pageIndex).toBe(pageIndex);
+    expect(events).toEqual([{ type: 'page-change', pageIndex }]);
+    expect(host.querySelector('[data-page-index="0"]')).not.toBeNull();
+    expect(viewport.readingAnchor).toBeNull();
+    expect(unsubscribed).not.toHaveBeenCalled();
+    await viewport.destroy();
+  },
+);
+
+it('keeps the gutter centered throughout a symmetric spread pinch', async () => {
+  const { viewport, root, events } = await fixture();
+  viewport.setLayout({ pages: 'facing', scrolling: 'page-by-page' });
+  await viewport.goTo({ pageIndex: 2 });
+  const touch = touchOn(root);
+  touch('pointerdown', 1, 150);
+  touch('pointerdown', 2, 250);
+  touch('pointermove', 1, 144);
+  touch('pointermove', 2, 256);
+  expect(events).toContainEqual({ type: 'scale-change', scale: 0.549 });
+  expect(root.scrollLeft).toBeCloseTo(23.6);
+  await viewport.destroy();
+});
+
+it.each([
+  [2400, -1],
+  [4, 1],
+] as const)(
+  'does not reverse zoom when fitted scans of width %i exceed the manual range',
+  async (width, direction) => {
+    size.width = 394;
+    const data = picture(width, width);
+    const archive = new CbzArchive(
+      comicZip([
+        { name: '1.png', data },
+        { name: '2.png', data },
+      ]),
+    );
+    const viewport = new ComicViewport(archive, new ComicAnchors());
+    await viewport.mount(host);
+    viewport.setLayout({ pages: 'facing', scrolling: 'page-by-page' });
+    const events: ViewportEvent[] = [];
+    viewport.onEvent((event) => events.push(event));
+    const page = host.querySelector<HTMLElement>('[data-page-index="0"]');
+    const initial = page?.style.width;
+    expect(initial).toBe('193px');
+    viewport.stepScale(direction);
+    expect(page?.style.width).toBe(initial);
+    expect(events).toEqual([]);
+    expect(viewport.readingAnchor).toBeNull();
+    const root = host.querySelector<HTMLElement>('[data-document-viewport]');
+    if (root === null) throw new Error('Missing viewport');
+    const touch = touchOn(root);
+    touch('pointerdown', 1, 147);
+    touch('pointerdown', 2, 247);
+    touch('pointermove', 2, 247 + direction * 10);
+    expect(page?.style.width).toBe(initial);
+    expect(events).toEqual([]);
+    expect(viewport.readingAnchor).toBeNull();
+    touch('pointerup', 2, 247 + direction * 10);
+    viewport.stepScale(direction === 1 ? -1 : 1);
+    expect(events).toContainEqual({ type: 'scale-change', scale: direction === 1 ? 25 : 0.1 });
+    await viewport.destroy();
+  },
+);

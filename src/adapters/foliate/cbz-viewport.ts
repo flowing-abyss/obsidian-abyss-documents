@@ -18,7 +18,7 @@ import {
   type PageBox,
   comicLayout,
   offsetFor,
-  pointAt,
+  pinchPoint,
   visiblePoint,
 } from './cbz-layout.js';
 import type { ComicPosition } from './cbz-position.js';
@@ -148,6 +148,18 @@ function windowBoxes(layout: ComicLayout, view: ComicView, target: number): Page
   const visible = nearby.filter((box) => distance(box, view) === 0).length;
   return nearby.slice(0, Math.max(visible, Platform.isMobile ? 6 : 8));
 }
+
+function manualScale(scale: number): number {
+  return Math.round(Math.min(25, Math.max(0.1, scale)) * 1000) / 1000;
+}
+
+function relativeScale(ratio: number, factor: number): number | null {
+  const next = manualScale(ratio * factor);
+  // A fitted spread can be outside the manual range. Never reverse the gesture.
+  if (next !== ratio && (next - ratio) * (factor - 1) <= 0) return null;
+  return next;
+}
+
 const defaultPoint: ComicPosition = {
   pageIndex: 0,
   x: 0.5,
@@ -162,7 +174,7 @@ export class ComicViewport implements DocumentViewport {
   private readonly life = new Component();
   private readonly listeners = new Set<(e: ViewportEvent) => void>();
   private readonly tiles = new Map<number, Tile>();
-  private layout: ReaderLayout = DEFAULT_READER_LAYOUT;
+  private layout: ReaderLayout | null = null;
   private geometry: ComicLayout | null = null;
   private point = defaultPoint;
   private current: PageLocation | null = null;
@@ -173,7 +185,7 @@ export class ComicViewport implements DocumentViewport {
   private page = 0;
   private frame: number | null = null;
   private readonly pointers = new Map<number, { x: number; y: number }>();
-  private pinch: { start: number; ratio: number; point: ComicPosition } | null = null;
+  private pinch: ({ start: number } & ReturnType<typeof pinchPoint>) | null = null;
   constructor(
     private readonly archive: CbzArchive,
     private readonly anchors: ComicAnchors,
@@ -192,6 +204,12 @@ export class ComicViewport implements DocumentViewport {
   }
   onEvent(listener: (event: ViewportEvent) => void): () => void {
     this.listeners.add(listener);
+    // The reader activates the viewport just after subscribing.
+    const pageIndex = this.page;
+    queueMicrotask(() => {
+      if (this.listeners.has(listener) && this.page === pageIndex)
+        listener({ type: 'page-change', pageIndex });
+    });
     return () => {
       this.listeners.delete(listener);
     };
@@ -291,8 +309,9 @@ export class ComicViewport implements DocumentViewport {
     geometry: ComicLayout,
     view: ComicView,
   ): ComicPosition {
-    // A provisional box can clamp either axis before the image header becomes available.
-    if (this.archive.pages[point.pageIndex]?.width === undefined) return point;
+    // Preserve the destination until both layout and image dimensions are known.
+    if (this.layout === null || this.archive.pages[point.pageIndex]?.width === undefined)
+      return point;
     return visiblePoint(geometry, view, point.pageIndex) ?? point;
   }
   private moved(point: ComicPosition, after: ComicView): boolean {
@@ -311,7 +330,12 @@ export class ComicViewport implements DocumentViewport {
     let size = initial;
     const settings = { target: point.pageIndex, scale: point.scale, rtl: this.archive.rtl };
     for (let i = 0; ; i++) {
-      const geometry = comicLayout(this.archive.pages, this.layout, settings, size);
+      const geometry = comicLayout(
+        this.archive.pages,
+        this.layout ?? DEFAULT_READER_LAYOUT,
+        settings,
+        size,
+      );
       this.stage?.setCssStyles({ width: `${geometry.width}px`, height: `${geometry.height}px` });
       const actual = this.view();
       if (
@@ -347,21 +371,21 @@ export class ComicViewport implements DocumentViewport {
   }
   setScale(scale: ReaderScale): void {
     this.capture();
-    this.zoom(scale, this.point);
+    this.zoom(typeof scale === 'number' ? manualScale(scale) : scale, this.point);
   }
   private zoom(scale: ReaderScale, pin: ComicPosition): void {
-    const value =
-      typeof scale === 'number'
-        ? Math.round(Math.min(25, Math.max(0.1, scale)) * 1000) / 1000
-        : scale;
-    this.refit({ ...pin, scale: value }, true);
-    this.emit({ type: 'scale-change', scale: value });
+    this.refit({ ...pin, scale }, true);
+    this.emit({ type: 'scale-change', scale });
   }
   private ratio(): number {
     return this.geometry?.boxes.find((box) => box.pageIndex === this.page)?.ratio ?? 1;
   }
   stepScale(direction: -1 | 1): void {
-    this.setScale(this.ratio() * 1.2 ** direction);
+    this.capture();
+    const ratio = this.ratio();
+    const next = relativeScale(ratio, 1.2 ** direction);
+    if (next === null || next === ratio) return;
+    this.zoom(next, this.point);
   }
   private schedule(): void {
     if (this.root === null || this.frame !== null) return;
@@ -469,22 +493,16 @@ export class ComicViewport implements DocumentViewport {
     const y = (a.y + b.y) / 2 - rect.top;
     if (this.pinch === null) {
       const at = { x: view.left + x, y: view.top + y };
-      const box = this.geometry.boxes.find(
-        (item) => distance(item, { left: at.x, top: at.y, width: 0, height: 0 }) === 0,
-      );
-      if (box === undefined) return;
-      this.pinch = {
-        start: length,
-        ratio: box.ratio,
-        point: pointAt(box, view, this.point.scale, at),
-      };
+      this.pinch = { start: length, ...pinchPoint(this.geometry, view, at) };
       return;
     }
-    const { start, ratio, point } = this.pinch;
-    this.zoom((ratio * length) / start, {
+    const { start, ratio, point, dx, dy } = this.pinch;
+    const next = relativeScale(ratio, length / start);
+    if (next === null) return;
+    this.zoom(next, {
       ...point,
-      viewX: x / view.width,
-      viewY: y / view.height,
+      viewX: (x + dx) / view.width,
+      viewY: (y + dy) / view.height,
     });
   }
   async destroy(): Promise<void> {
