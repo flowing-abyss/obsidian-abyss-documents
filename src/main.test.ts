@@ -15,6 +15,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CbzArchive } from './adapters/foliate/cbz-archive.js';
 import { comicImage, comicZip } from './adapters/foliate/cbz-fixture.test-support.js';
+import { ComicViewport } from './adapters/foliate/cbz-viewport.js';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
 import { AnnotationCache } from './annotation-cache.js';
@@ -1984,10 +1985,11 @@ describe('portable comic progress', () => {
     plugin.unload();
   });
 
-  async function finishReplacement(view: AbyssDocumentView) {
+  async function finishReplacement(...views: AbyssDocumentView[]) {
     await vi.waitFor(
       () => {
-        expect(view.contentEl.querySelectorAll('[data-document-viewport]')).toHaveLength(2);
+        for (const view of views)
+          expect(view.contentEl.querySelectorAll('[data-document-viewport]')).toHaveLength(2);
       },
       { interval: 5 },
     );
@@ -2100,6 +2102,79 @@ describe('portable comic progress', () => {
     await idle.close();
     expect(write).toHaveBeenCalledOnce();
     expect(read).not.toHaveBeenCalled();
+    plugin.unload();
+  });
+
+  it.each(['changed mtime', 'same stat'])(
+    'consumes a newer external marker arriving inside a peer remount with %s',
+    async (metadata) => {
+      const { write, open, plugin, state, file, original } = await comicReader([800, 800, 800]);
+      const incoming = await markedComic(original, 2);
+      const idle = await open();
+      const active = await open();
+      const { workspace, vault } = plugin.app;
+      workspace.trigger('active-leaf-change', active.view.leaf);
+      state.afterWrite = () => {
+        vault.trigger('modify', file);
+      };
+      const mount = vi.spyOn(ComicViewport.prototype, 'mount');
+      mount.mockImplementationOnce(async function (this: ComicViewport, host) {
+        mount.mockRestore();
+        await this.mount(host);
+        state.bytes = incoming;
+        if (metadata === 'changed mtime') file.stat.mtime += 1000;
+        vault.trigger('modify', file);
+      });
+      vi.useFakeTimers();
+      scroll(active.root(), 978);
+      await active.controller.saveDocument();
+      expect(idle.root().scrollTop).toBeCloseTo(978, 1);
+      await vi.advanceTimersByTimeAsync(300);
+      await finishReplacement(idle.view, active.view);
+      expect(idle.root().scrollTop).toBeCloseTo(1616, 1);
+      expect(active.root().scrollTop).toBeCloseTo(978, 1);
+      await active.close();
+      await idle.close();
+      expect(write).toHaveBeenCalledOnce();
+      expect(state.bytes).toEqual(incoming);
+      plugin.unload();
+    },
+  );
+
+  it('retains newer local motion through a failed hidden flush and queued external refresh', async () => {
+    const comic = await comicReader([800, 800, 800]);
+    const { read, write, open, plugin, state, file, original } = comic;
+    const incoming = await markedComic(original, 2);
+    const reader = await open();
+    const root = reader.root();
+    const gate = blockWrite(comic);
+    const refresh = vi.spyOn(reader.controller, 'refreshChangedFile');
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    plugin.app.workspace.trigger('active-leaf-change', reader.view.leaf);
+    scroll(root, 100);
+    const saving = reader.controller.saveDocument();
+    await gate.entered;
+    scroll(root, 978);
+    vi.spyOn(root.doc, 'hidden', 'get').mockReturnValue(true);
+    root.doc.dispatchEvent(new Event('visibilitychange'));
+    state.bytes = incoming;
+    plugin.app.vault.trigger('modify', file);
+    gate.fail(new Error('The file changed'));
+    await saving;
+    read.mockClear();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
+    await refresh.mock.results[0]?.value;
+    expect(reader.root().scrollTop).toBeCloseTo(978, 1);
+    await reader.close();
+    expect(state.bytes).toEqual(incoming);
+    expect(write).toHaveBeenCalledOnce();
+    expect(
+      notice.mock.calls.filter(([message]) => message instanceof DocumentFragment),
+    ).toHaveLength(1);
     plugin.unload();
   });
 

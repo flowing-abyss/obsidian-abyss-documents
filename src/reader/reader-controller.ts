@@ -325,7 +325,8 @@ interface FileChange {
   readonly path: string;
   readonly token: BaseToken | undefined;
   readonly inactive: boolean;
-  readonly anchor: DocumentLocation | null;
+  readonly movement: number;
+  verified?: BaseToken;
 }
 
 function metadataMatches(file: TFile, token: BaseToken | undefined): token is BaseToken {
@@ -455,6 +456,7 @@ export class ReaderController {
   private readonly saveFailureBoundary: SaveFailureNoticeBoundary;
   private readonly readingView = Symbol('reading-view');
   private observedAnchor: DocumentLocation | null = null;
+  private movement = 0;
   private reloadingPositionFor: TFile | null = null;
   private positionCheckpointPending = false;
   private cancelPositionTimer: (() => void) | null = null;
@@ -516,6 +518,7 @@ export class ReaderController {
   }
 
   private requestOpen(file: TFile, host: HTMLElement, discardCurrent: boolean): Promise<void> {
+    this.fileChange = null;
     this.cancelOcr();
     this.clearTranslation();
     this.lifecycleRequestGeneration += 1;
@@ -526,6 +529,7 @@ export class ReaderController {
   }
 
   async close(): Promise<void> {
+    this.fileChange = null;
     this.cancelOcr();
     this.clearTranslation();
     // Capture a pending scroll while the host can still be measured.
@@ -1037,6 +1041,7 @@ export class ReaderController {
     if (file === null || anchor == null) return false;
     if (this.observedAnchor !== anchor) {
       this.observedAnchor = anchor;
+      this.movement += 1;
       this.positionTimer?.moved();
       lastReadingView.set(file, this.readingView);
     }
@@ -1560,6 +1565,10 @@ export class ReaderController {
         this.autosave !== scheduler
       )
         return;
+      // Only a notification preceding this commit can be an echo. A peer can
+      // receive another modification while it is mounting the verified bytes.
+      const change = this.fileChange;
+      if (change !== null && change.token !== token) change.verified = token;
       if (this.isOwnVerifiedReloadSource(source, native)) {
         this.acceptOwnVerifiedReload({ native, revision, session, source, token });
         return;
@@ -1862,7 +1871,7 @@ export class ReaderController {
   }
 
   private inactiveReader(): boolean {
-    return !this.readingActive || this.currentHost?.doc.hidden === true;
+    return !this.readingActive || (this.currentHost ?? this.shell?.root)?.doc.hidden === true;
   }
 
   private noteFileChange(file: TFile): FileChange {
@@ -1870,7 +1879,7 @@ export class ReaderController {
       path: file.path,
       token: this.nativeSaveSession?.baseToken,
       inactive: this.inactiveReader(),
-      anchor: this.observedAnchor,
+      movement: this.movement,
     };
     return this.fileChange;
   }
@@ -1895,7 +1904,7 @@ export class ReaderController {
       try {
         await this.replaceChangedFile(file, host, abort.signal, change);
       } catch (cause) {
-        if (!abort.signal.aborted && (this.fileChange === change || this.fileChange === null))
+        if (!abort.signal.aborted && this.fileChange === change)
           this.reportExternalReloadFailure(file, host, cause);
       } finally {
         if (this.activeOpen === abort) this.activeOpen = null;
@@ -1908,9 +1917,13 @@ export class ReaderController {
     if (this.fileChange !== change || change.path !== file.path) return false;
     const token = this.nativeSaveSession?.baseToken;
     if (this.positionTimer === null) return !metadataMatches(file, token);
-    // An own write or peer broadcast can finish while this event is debouncing.
-    if (token !== change.token || change.anchor !== this.observedAnchor) return false;
-    return !this.positionTimer.pending || !this.ownsReadingPosition();
+    if (change.movement !== this.movement) return false;
+    if (this.positionTimer.hasLocalMotion && this.ownsReadingPosition()) return false;
+    return (
+      change.verified === undefined ||
+      !metadataMatches(file, token) ||
+      !tokensEqual(token, change.verified)
+    );
   }
 
   private canRefreshFile(file: TFile, change: FileChange): boolean {
@@ -1972,10 +1985,8 @@ export class ReaderController {
       !this.needsRefresh(file, change)
     )
       return false;
-    return (
-      !metadataMatches(file, change.token) ||
-      candidate.descriptor.fingerprint !== change.token.sha256
-    );
+    const mounted = this.nativeSaveSession?.baseToken;
+    return !metadataMatches(file, mounted) || candidate.descriptor.fingerprint !== mounted.sha256;
   }
 
   private async replaceChangedFile(
@@ -2078,7 +2089,7 @@ export class ReaderController {
     const pending =
       this.positionCheckpointPending ||
       this.cancelPositionTimer !== null ||
-      this.positionTimer?.pending === true;
+      this.positionTimer?.hasLocalMotion === true;
     return pending && this.ownsReadingPosition() ? this.observedAnchor : null;
   }
 
@@ -2434,7 +2445,6 @@ export class ReaderController {
     this.currentAnnotationTool = 'select';
     this.refreshAfterEditor = false;
     this.currentFile = null;
-    this.fileChange = null;
     this.currentHost = null;
   }
 

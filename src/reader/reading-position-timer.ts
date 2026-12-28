@@ -6,6 +6,7 @@ export class ReadingPositionTimer {
   private eligible = 0;
   private writingSince: number | null = null;
   private flushAfterWrite = false;
+  private unsavedAfterFailure = false;
 
   constructor(
     private readonly policy: ReadingPositionPolicy,
@@ -14,6 +15,10 @@ export class ReadingPositionTimer {
 
   get pending(): boolean {
     return this.first !== null;
+  }
+
+  get hasLocalMotion(): boolean {
+    return this.pending || this.unsavedAfterFailure;
   }
 
   moved(): void {
@@ -33,6 +38,7 @@ export class ReadingPositionTimer {
       return false;
     }
     if (!this.pending) return false;
+    this.unsavedAfterFailure = false;
     this.first = null;
     return true;
   }
@@ -47,8 +53,11 @@ export class ReadingPositionTimer {
       this.eligible = now + this.policy.repeatInterval(now - this.writingSince);
     }
     this.writingSince = null;
-    // The failed revision has been discarded. Wait for fresh input on this base.
-    if (!verified) this.first = null;
+    // Keep newer input local, but don't retry it against the failed base on close.
+    if (!verified) {
+      this.unsavedAfterFailure = this.pending;
+      this.first = null;
+    }
     const flush = verified && this.flushAfterWrite;
     this.flushAfterWrite = false;
     return flush;
