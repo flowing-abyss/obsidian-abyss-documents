@@ -15,6 +15,7 @@ import {
   type ReadingAppearance,
 } from '../../document-core/reading.js';
 import { type BookAnnotations, resolveMark } from './annotations.js';
+import { loadChapterFrame } from './chapter-frame.js';
 import { followReference, noteStyles } from './footnotes.js';
 import { Illustrations, illustrationStyles } from './illustration.js';
 import { type Navigation, typography } from './navigation.js';
@@ -136,7 +137,7 @@ export class FoliateViewport implements DocumentViewport {
     const module = this.fixed
       ? await import('foliate-js/fixed-layout.js')
       : await import('foliate-js/paginator.js');
-    const renderer = module.createRenderer(win);
+    const renderer = module.createRenderer(win, loadChapterFrame);
     this.renderer = renderer;
     doc.body.append(renderer);
     // The paginator margins are outside the chapter iframe. Route both surfaces
@@ -223,7 +224,8 @@ export class FoliateViewport implements DocumentViewport {
     return r?.atEnd === true && (r.scrolled !== true || r.end + 1 >= r.viewSize);
   }
   private moved(reason: string | undefined, index: number): boolean {
-    if (this.navigation === 'passive') return false;
+    // The paginator can reflow during its turn lock, after the actual page event.
+    if (this.navigation === 'passive' || reason === 'anchor') return false;
     return (
       this.navigation !== null ||
       isPageGesture(reason) ||

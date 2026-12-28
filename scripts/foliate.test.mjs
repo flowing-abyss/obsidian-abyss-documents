@@ -6,6 +6,8 @@ it.each(['paginator', 'fixed-layout'])('isolates %s and fails on a changed sandb
   const original = readFileSync(new URL(import.meta.resolve('foliate-js/' + name + '.js')), 'utf8');
   const bound = isolateRenderer(original);
   expect(bound).not.toContain('allow-scripts');
+  expect(bound).toContain('await loadChapterFrame(');
+  expect(bound).not.toContain('iframe.src = src');
   expect(bound).toContain('export function createRenderer');
   expect(() => isolateRenderer(bound)).toThrow();
 });

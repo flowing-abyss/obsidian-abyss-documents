@@ -1,5 +1,5 @@
 import { browser, expect } from '@wdio/globals';
-import { describe, it } from 'mocha';
+import { beforeEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
 import { sampleBook } from '../../src/adapters/foliate/fixture.test-support.js';
 
@@ -12,6 +12,14 @@ import {
 const path = 'Documents/Night.epub';
 
 describe('Reading an offline book', () => {
+  beforeEach(async () => {
+    // Exercise the wide toolbar independently of the runner's default sidebars.
+    await browser.executeObsidian(({ app }) => {
+      app.workspace.leftSplit.collapse();
+      app.workspace.rightSplit.collapse();
+    });
+  });
+
   it('opens a generated book, changes type size and searches with a sandboxed chapter', async () => {
     const words = Array.from(
       { length: 160 },

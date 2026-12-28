@@ -320,7 +320,7 @@ export class AbyssDocumentView extends FileView {
         new Notice(`Could not open ${file.name}. ${reason}`);
         this.lastOpenFailureNoticeKey = noticeKey;
       }
-      console.error('[abyss-documents] Failed to open PDF', { path: file.path, cause });
+      console.error('[abyss-documents] Failed to open document', { path: file.path, cause });
       this.renderOpenFailure(reason);
       return;
     }

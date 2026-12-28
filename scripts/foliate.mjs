@@ -12,7 +12,28 @@ export function isolateRenderer(source) {
   let bound = replaceOnce(source, "'allow-same-origin allow-scripts'", "'allow-same-origin'");
   bound = replaceOnce(bound, 'export class ', 'class ');
   bound = replaceOnce(bound, 'this.#observer.unobserve(this)', 'this.#observer.disconnect()');
+  // Delegate loading for both layouts. Keep Foliate's post-load rendering in
+  // the async method so errors reach the reader instead of stranding a promise.
+  const frame = fixed ? 'iframe' : 'this.#iframe';
+  bound = replaceOnce(
+    bound,
+    'return new Promise(resolve => {\n            ' + frame + ".addEventListener('load', () => {",
+    'await loadChapterFrame(' + frame + ', src)',
+  );
+  bound = replaceOnce(
+    bound,
+    (fixed ? '})' : 'resolve()') +
+      '\n            }, { once: true })\n            ' +
+      frame +
+      '.src = src\n        })',
+    fixed ? '}' : '',
+  );
   if (fixed) {
+    bound = replaceOnce(
+      bound,
+      'resolve({\n                    element, iframe,',
+      'return {\n                    element, iframe,',
+    );
     bound = replaceOnce(
       bound,
       'this.#render(side)\n            return',
@@ -90,7 +111,7 @@ export function isolateRenderer(source) {
     );
   }
   // The registry belongs to an empty about:blank frame, never to Obsidian.
-  return `export function createRenderer(win) {
+  return `export function createRenderer(win, loadChapterFrame) {
    const {document,customElements,HTMLElement,ResizeObserver,CSSStyleSheet,CustomEvent,Event,NodeFilter,Range}=win
    const matchMedia=win.matchMedia.bind(win),requestAnimationFrame=win.requestAnimationFrame.bind(win)
    const setTimeout=win.setTimeout.bind(win),clearTimeout=win.clearTimeout.bind(win)

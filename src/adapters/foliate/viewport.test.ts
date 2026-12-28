@@ -513,6 +513,23 @@ it('flashes just the current note and detaches the previous return action within
   expect(doc.querySelectorAll('button')).toHaveLength(1);
 });
 
+it('keeps the page turn anchor when a sidebar resize lands before the turn settles', async () => {
+  const { view, pane, chapter } = await setup();
+  const range = chapter().createRange();
+  range.setStart(chapter().body.firstChild?.firstChild ?? chapter().body, 3);
+  pane.next = async () => {
+    pane.dispatchEvent(
+      new CustomEvent('relocate', { detail: { index: 0, range, reason: 'page', fraction: 0.1 } }),
+    );
+    pane.dispatchEvent(
+      new CustomEvent('relocate', { detail: { index: 0, reason: 'anchor', fraction: 0 } }),
+    );
+  };
+  await view.turn(1);
+  expect(view.readingAnchor?.address).toContain(':3)');
+  expect(view.resumeLocation?.address).not.toBe(view.readingAnchor?.address);
+});
+
 it('closes editing for a continuous turn or jump even without a gesture reason', async () => {
   const { view, pane } = await setup();
   view.setLayout({ pages: 'single', scrolling: 'continuous' });

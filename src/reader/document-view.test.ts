@@ -292,7 +292,7 @@ describe('AbyssDocumentView', () => {
     ).resolves.toBeUndefined();
 
     expect(notice).toHaveBeenCalledWith('Could not open Guide.pdf. The PDF is damaged.', undefined);
-    expect(log).toHaveBeenCalledWith('[abyss-documents] Failed to open PDF', {
+    expect(log).toHaveBeenCalledWith('[abyss-documents] Failed to open document', {
       path: 'Books/Guide.pdf',
       cause,
     });

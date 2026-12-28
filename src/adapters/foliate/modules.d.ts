@@ -57,7 +57,10 @@ declare module 'foliate-js/paginator.js' {
     getContents(): Array<{ doc: Document }>;
     destroy(): void;
   }
-  export function createRenderer(win: Window): BookRenderer;
+  export function createRenderer(
+    win: Window,
+    loadChapterFrame: (frame: HTMLIFrameElement, src: string) => Promise<void>,
+  ): BookRenderer;
 }
 declare module 'foliate-js/fixed-layout.js' {
   export { createRenderer } from 'foliate-js/paginator.js';

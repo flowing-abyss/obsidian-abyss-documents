@@ -2173,7 +2173,7 @@ it('falls back from cache failure delays the quiet spinner and recovers from ter
         );
         samples.push({
           at: performance.now(),
-          spinner: panel?.querySelector('[data-annotations-spinner]') !== null,
+          spinner: panel?.querySelector('[data-annotations-spinner]') != null,
           state: panel?.dataset['annotationState'] ?? null,
           status: panel?.querySelector<HTMLElement>('[role="status"]')?.innerText.trim() ?? '',
         });
