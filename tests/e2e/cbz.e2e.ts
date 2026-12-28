@@ -20,14 +20,23 @@ async function create(path: string, data: Uint8Array) {
   );
 }
 
-async function open(path: string) {
-  const type = await browser.executeObsidian(async ({ app }, name) => {
-    const file = app.vault.getFileByPath(name);
-    if (file === null) throw new Error('Missing fixture');
-    const leaf = app.workspace.getLeaf(false);
-    await leaf.openFile(file, { active: true });
-    return leaf.view.getViewType();
-  }, path);
+async function open(path: string, maxWidth: number | null = null) {
+  const type = await browser.executeObsidian(
+    async ({ app }, name, limit) => {
+      const file = app.vault.getFileByPath(name);
+      if (file === null) throw new Error('Missing fixture');
+      const leaf = app.workspace.getLeaf(false);
+      const width = leaf.view.containerEl.clientWidth;
+      if (limit !== null && (width <= 0 || width > limit))
+        throw new Error(
+          `The copy must start in a leaf no wider than ${limit}px, measured ${width}px`,
+        );
+      await leaf.openFile(file, { active: true });
+      return leaf.view.getViewType();
+    },
+    path,
+    maxWidth,
+  );
   expect(type).toBe('abyss-document-view');
 }
 
@@ -130,6 +139,30 @@ async function landmark() {
   );
 }
 
+async function checkNarrowCopy(path: string, limit: number) {
+  // openFile replaces the view. Constrain its stable parent before the first layout.
+  const previous = await browser.executeObsidian(({ app }, width) => {
+    const leaf = app.workspace.getLeaf(false);
+    const pane = leaf.view.containerEl.closest<HTMLElement>('.workspace-leaf');
+    if (pane === null) throw new Error('Missing leaf for the copy');
+    const value = pane.style.maxWidth;
+    const priority = pane.style.getPropertyPriority('max-width');
+    pane.style.setProperty('max-width', `${width}px`);
+    return { pane, value, priority };
+  }, limit);
+  try {
+    await open(path, limit);
+    const narrow = await landmark();
+    expect(narrow.width).toBeLessThanOrEqual(limit);
+    expect(narrow).toMatchObject({ visible: true, shade: 55 });
+    await close();
+  } finally {
+    await browser.execute(({ pane, value, priority }) => {
+      pane.style.setProperty('max-width', value, priority);
+    }, previous);
+  }
+}
+
 function checkSavedArchive(bytes: Uint8Array, zoom: boolean) {
   expect(unzipSync(bytes)).toEqual(unzipSync(comic));
   const offset = Buffer.from(bytes).indexOf('ABYD') - 4;
@@ -183,7 +216,11 @@ async function menuChoice(title: string) {
   );
   await item.scrollIntoView({ block: 'center', inline: 'nearest' });
   await item.click();
-  await browser.$('.menu').waitForDisplayed({ reverse: true });
+  // Android removes the menu sheet during dismissal, invalidating its WebDriver handle.
+  await browser.waitUntil(
+    async () => browser.execute(() => document.querySelector('.menu') === null),
+    { timeoutMsg: `The menu did not close after choosing ${title}` },
+  );
 }
 
 async function layout(title: string) {
@@ -274,14 +311,7 @@ describe('Comic books', () => {
       const copy = path.replace('.cbz', ' copy.cbz');
       await create(copy, saved.bytes);
       const baseline = await read(copy);
-      await open(copy);
-      await browser.executeObsidian(({ app }) => {
-        app.workspace.getMostRecentLeaf()?.view.containerEl.style.setProperty('max-width', '75%');
-      });
-      const narrow = await landmark();
-      expect(narrow.width).toBeLessThan(before.width);
-      expect(narrow).toMatchObject({ visible: true, shade: 55 });
-      await close();
+      await checkNarrowCopy(copy, Math.floor(before.width * 0.75));
       expect(await read(copy)).toEqual(baseline);
     });
   }
