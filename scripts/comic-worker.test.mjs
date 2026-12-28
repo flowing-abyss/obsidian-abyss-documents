@@ -30,20 +30,37 @@ function runWorker(bytes) {
     runInNewContext(worker,{self, TextEncoder, TextDecoder, Blob, Uint8Array, Response,DecompressionStream,atob});
     const input=new Uint8Array(readFileSync(0));
     await self.onmessage({data:{bytes:input,plan:inspectRar(input,1024**2)}});
-    const [[zip,transfer]]=results;
+    const [zip,transfer]=results.pop();
     if(typeof zip!=='string')strictEqual(transfer[0],zip.buffer);
-    process.stdout.write(zip);
+    process.stdout.write(JSON.stringify({
+      progress:results.map(([message])=>message), output:Buffer.from(zip).toString('base64')
+    }));
   `;
-  return execFileSync(
-    process.execPath,
-    ['--import', 'tsx', '--input-type=module', '--eval', script],
-    { input: bytes },
+  const { progress, output } = JSON.parse(
+    execFileSync(process.execPath, ['--import', 'tsx', '--input-type=module', '--eval', script], {
+      input: bytes,
+      encoding: 'utf8',
+    }),
   );
+  return { progress, output: Buffer.from(output, 'base64') };
 }
 
 it('guards the pinned embedded decoder and transfers the ZIP with no remote loader', () => {
-  expect(unzipSync(runWorker(archive()))['Notes.txt']).toEqual(Uint8Array.of(0, 255, 3));
-  expect(runWorker(archive([{ name: '1.png', method: 0x33 }])).toString()).toMatch(/failed|CRC/iu);
+  expect(unzipSync(runWorker(archive()).output)['Notes.txt']).toEqual(Uint8Array.of(0, 255, 3));
+  const invalid = runWorker(archive([{ name: '1.png', method: 0x33 }]));
+  expect(invalid.output.toString()).toMatch(/failed|CRC/iu);
+  expect(invalid.progress.every(({ processed }) => processed === 0)).toBe(true);
+});
+
+it('throttles progress for many tiny stored members without losing the final byte count', () => {
+  const entries = Array.from({ length: 500 }, (_, i) => ({
+    name: i + '.txt',
+    data: Uint8Array.of(4),
+  }));
+  const { progress, output } = runWorker(archive(entries));
+  expect(progress.at(-1)).toEqual({ stage: 'converting', processed: 500, total: 500 });
+  expect(progress.length).toBeLessThan(110);
+  expect(unzipSync(output)['499.txt']).toEqual(Uint8Array.of(4));
 });
 
 /*
@@ -75,12 +92,15 @@ const text = Array.from(
 ).join('');
 
 it('decodes both compressed number sequences in the packaged solid RAR4 worker', () => {
-  const files = unzipSync(runWorker(solid));
+  const { progress, output } = runWorker(solid);
+  const files = unzipSync(output);
   expect(Object.keys(files)).toEqual(['stest1.txt', 'stest2.txt']);
   for (const name of ['stest1.txt', 'stest2.txt']) {
     expect(files[name]).toHaveLength(2048);
     expect(new TextDecoder().decode(files[name])).toBe(text);
   }
+  expect(progress).toContainEqual({ stage: 'converting', processed: 2048, total: 4096 });
+  expect(progress.at(-1)).toEqual({ stage: 'converting', processed: 4096, total: 4096 });
 });
 
 it('decodes two independent solid groups with a stored attachment through the packaged worker', () => {
@@ -106,7 +126,7 @@ it('decodes two independent solid groups with a stored attachment through the pa
     [...files('one'), { name: 'page.png', flags: 0x8090 }, ...files('two')],
     8,
   );
-  const filesInZip = unzipSync(runWorker(source));
+  const filesInZip = unzipSync(runWorker(source).output);
   for (const name of ['one/1.txt', 'one/2.txt', 'two/1.txt', 'two/2.txt'])
     expect(new TextDecoder().decode(filesInZip[name])).toBe(text);
   expect(filesInZip['page.png']).toEqual(comicImage);

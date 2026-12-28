@@ -8496,7 +8496,10 @@
 
 .abyss-documents .abyss-conversion {
   display: grid;
-  inline-size: min(100%, 28rem);
+  grid-template-columns: minmax(0, 1fr);
+  box-sizing: border-box;
+  inline-size: min(100%, 24rem);
+  min-inline-size: 0;
   margin: auto;
   padding: var(--size-4-5);
   gap: var(--size-4-3);
@@ -8507,15 +8510,13 @@
   border-radius: var(--radius-l);
 }
 
-.abyss-documents .abyss-conversion-path {
+.abyss-documents .abyss-conversion-note {
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
 
-.abyss-documents .abyss-conversion-file {
-  color: var(--text-normal);
-}
-
+.abyss-documents .abyss-conversion-actions [hidden],
+.abyss-documents .abyss-conversion-note:empty,
 .abyss-documents .abyss-conversion [role='status']:empty {
   display: none;
 }
@@ -8524,25 +8525,27 @@
   margin: 0;
 }
 
-.abyss-documents .abyss-conversion-trash,
 .abyss-documents .abyss-conversion-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--size-4-2);
 }
 
-.abyss-documents .abyss-conversion-trash [type='checkbox'] {
-  flex-shrink: 0;
+.abyss-documents .abyss-conversion-actions .dropdown,
+.abyss-documents .abyss-conversion-actions .abyss-conversion-progress {
+  flex: 1 1 auto;
+  max-inline-size: 100%;
 }
 
-.abyss-documents .abyss-conversion-trash,
+.abyss-documents .abyss-conversion-actions .dropdown,
 .abyss-documents .abyss-conversion-actions [data-action] {
   min-block-size: 44px;
 }
 
-.abyss-documents .abyss-conversion-actions {
-  flex-wrap: wrap;
-  justify-content: flex-end;
+.abyss-documents .abyss-conversion-actions [data-action] {
+  flex: 1 0 auto;
+  max-inline-size: 100%;
 }
 
 .abyss-documents.menu.abyss-reader-menu .menu-scroll {

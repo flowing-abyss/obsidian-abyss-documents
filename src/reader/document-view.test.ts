@@ -668,11 +668,16 @@ describe('in-reader conversion', () => {
     const { view, leaf, file } = viewFixture(controls.reader, source);
     const copy = await view.app.vault.create(target, '');
     const trashOriginal = vi.fn(async (_signal: AbortSignal) => {});
-    const run = vi.fn(async (_signal: AbortSignal) => ({ file: copy, trashOriginal }));
+    const run = vi.fn<DocumentImportOffer['run']>(async () => ({ file: copy, trashOriginal }));
     const notice = vi.spyOn(Notice.prototype, 'constructor__');
     const log = vi.spyOn(console, 'error').mockImplementation(() => {});
     controls.open.mockRejectedValueOnce(
-      new DocumentImportOffer(source, target, 'Convert this archive', run),
+      new DocumentImportOffer(
+        source,
+        target,
+        { title: 'Convert this archive', description: 'Read the new copy.' },
+        run,
+      ),
     );
     Object.assign(leaf, { view });
     const active = vi.spyOn(view.app.workspace, 'getActiveViewOfType').mockReturnValue(view);
@@ -682,7 +687,11 @@ describe('in-reader conversion', () => {
     view.load();
     await view.setState({ file: file.path }, { history: false });
     const panel = control<HTMLElement>(view.contentEl, '[data-reader-import]');
-    const choice = control<HTMLInputElement>(panel, 'input');
+    const choice = control<HTMLSelectElement>(panel, 'select[aria-label="Original file"]');
+    const select = (value: string): void => {
+      choice.value = value;
+      choice.dispatchEvent(new Event('change', { bubbles: true }));
+    };
     const convert = control<HTMLButtonElement>(panel, '[data-action="convert"]');
     const cancel = control<HTMLButtonElement>(panel, '[data-action="cancel"]');
     return {
@@ -697,6 +706,7 @@ describe('in-reader conversion', () => {
       file,
       panel,
       choice,
+      select,
       convert,
       cancel,
       controls,
@@ -707,9 +717,21 @@ describe('in-reader conversion', () => {
     const f = await conversion();
     expect(f.notice).not.toHaveBeenCalled();
     expect(f.log).not.toHaveBeenCalled();
-    expect(f.panel.textContent).toContain('Books/Source.cbz');
-    expect(f.choice.labels?.[0]?.textContent).toContain('Source.cbr');
-    expect(f.choice.checked).toBe(false);
+    expect(f.panel.querySelector('h3')?.textContent).toBe('Convert this archive');
+    expect(f.panel.textContent).toContain('Read the new copy.');
+    expect(f.panel.textContent).not.toContain('Books/');
+    expect(f.panel.textContent).not.toContain('local trash');
+    expect(f.convert.title).toContain('Books/Source.cbz');
+    expect(f.convert.getAttribute('aria-description')).toContain('Books/Source.cbz');
+    expect(f.convert.textContent).toBe('Convert');
+    expect(f.convert.classList.contains('mod-cta')).toBe(true);
+    expect(f.panel.querySelectorAll('button:not([hidden])')).toHaveLength(1);
+    expect(Array.from(f.choice.options, (option) => option.text)).toEqual([
+      'Keep original',
+      'Replace original',
+    ]);
+    expect(f.choice.value).toBe('keep');
+    expect(f.cancel.hidden).toBe(true);
     f.convert.click();
     f.convert.click();
     expect(f.convert.disabled).toBe(true);
@@ -720,11 +742,115 @@ describe('in-reader conversion', () => {
     expect(f.trashOriginal).not.toHaveBeenCalled();
     f.view.unload();
   });
+  it('shows which original will go to local trash only while replacement is selected', async () => {
+    const f = await conversion();
+    f.select('replace');
+    expect(f.panel.textContent).toMatch(/Source.cbr.*local trash.*after.*opens/);
+    expect(f.panel.textContent).not.toContain('Books/');
+    expect(f.convert.getAttribute('aria-description')).toContain('Source.cbr');
+    f.select('keep');
+    expect(f.panel.textContent).not.toContain('local trash');
+    expect(f.convert.getAttribute('aria-description')).not.toContain('Source.cbr');
+    expect(f.run).not.toHaveBeenCalled();
+    f.view.unload();
+  });
+
+  it('shows real byte progress only during conversion, with immediate and indeterminate stages', async () => {
+    const f = await conversion();
+    const converted = deferred<Awaited<ReturnType<DocumentImportOffer['run']>>>();
+    const opening = deferred<void>();
+    f.run.mockReturnValueOnce(converted.promise);
+    f.open.mockReturnValueOnce(opening.promise);
+    const progress = control<HTMLProgressElement>(f.panel, 'progress');
+    const status = control<HTMLElement>(f.panel, '[role=status]');
+    expect(progress.hidden).toBe(true);
+    f.convert.click();
+    expect(f.cancel.hidden).toBe(false);
+    expect(f.cancel.textContent).toBe('Cancel');
+    expect(f.choice.disabled).toBe(true);
+    expect(status.textContent).toMatch(/Reading/);
+    expect(progress.hidden).toBe(false);
+    expect(progress.getAttribute('aria-label')).toBeTruthy();
+    expect(progress.hasAttribute('value')).toBe(false);
+    const report = f.run.mock.calls[0]?.[2];
+    report?.({ stage: 'converting', processed: 145, total: 500 });
+    expect(status.textContent).toMatch(/Converting.*29%/);
+    expect(progress.position).toBeCloseTo(0.29);
+    report?.({ stage: 'verifying' });
+    expect(progress.hasAttribute('value')).toBe(false);
+    expect(status.textContent).toMatch(/Verifying/);
+    report?.({ stage: 'saving' });
+    expect(progress.hasAttribute('value')).toBe(false);
+    expect(status.textContent).toMatch(/Saving/);
+    converted.resolve({ file: f.copy, trashOriginal: f.trashOriginal });
+    await vi.waitFor(() => {
+      expect(status.textContent).toMatch(/Opening/);
+    });
+    report?.({ stage: 'converting', processed: 125, total: 250 });
+    expect(status.textContent).toMatch(/Opening/);
+    expect(progress.hasAttribute('value')).toBe(false);
+    opening.reject(new Error('Cannot open'));
+    await vi.waitFor(() => {
+      expect(progress.hidden).toBe(true);
+    });
+    expect(f.cancel.hidden).toBe(true);
+    expect(status.textContent).toContain('Cannot open');
+    f.view.unload();
+  });
+
+  it('moves keyboard focus to Cancel and restores the safe selector after failure', async () => {
+    const f = await conversion();
+    document.body.append(f.view.contentEl);
+    try {
+      f.run.mockRejectedValueOnce(new Error('Read failed'));
+      f.select('replace');
+      f.convert.focus();
+      f.convert.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }));
+      f.convert.click();
+      expect(document.activeElement).toBe(f.cancel);
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(f.choice);
+      });
+      expect(f.choice.value).toBe('keep');
+    } finally {
+      f.view.unload();
+      f.view.contentEl.remove();
+    }
+  });
+
+  it('ignores stale worker progress after Escape, through a fresh attempt and unload', async () => {
+    const f = await conversion();
+    const first = deferred<never>();
+    const second = deferred<never>();
+    f.run.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    f.select('replace');
+    f.convert.click();
+    const stale = f.run.mock.calls[0]?.[2];
+    f.cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(f.run.mock.calls[0]?.[0].aborted).toBe(true);
+    stale?.({ stage: 'saving' });
+    expect(f.panel.textContent).not.toContain('Saving');
+    first.reject(new Error('aborted'));
+    await vi.waitFor(() => {
+      expect(f.panel.textContent).toContain('cancelled');
+    });
+    expect(f.choice.value).toBe('keep');
+    f.convert.click();
+    stale?.({ stage: 'saving' });
+    expect(f.panel.textContent).toContain('Reading');
+    f.view.unload();
+    f.run.mock.calls[1]?.[2]?.({ stage: 'saving' });
+    expect(f.panel.textContent).not.toContain('Saving');
+    second.reject(new Error('aborted'));
+    expect(f.open).not.toHaveBeenCalled();
+    expect(f.trashOriginal).not.toHaveBeenCalled();
+  });
+
   it('moves an explicitly selected source to trash only after the new view mounts', async () => {
     const f = await conversion();
     const mount = deferred<void>();
     f.controls.open.mockReturnValueOnce(mount.promise.then(() => undefined));
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.open).toHaveBeenCalledExactlyOnceWith(f.copy);
@@ -739,7 +865,7 @@ describe('in-reader conversion', () => {
   });
   it.each(['cancel', 'close'])('aborts on %s and ignores a late worker result', async (action) => {
     const f = await conversion();
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     if (action === 'cancel') f.cancel.click();
     else await f.view.onUnloadFile(f.file);
@@ -752,7 +878,7 @@ describe('in-reader conversion', () => {
   it('keeps the original and reports a saved copy on failed open', async () => {
     const f = await conversion();
     f.open.mockRejectedValueOnce(new Error('Unavailable'));
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.log).toHaveBeenCalledOnce();
@@ -765,7 +891,7 @@ describe('in-reader conversion', () => {
   it('keeps a failed mount actionable with one in-reader message and no trash or toast', async () => {
     const f = await conversion();
     f.controls.open.mockRejectedValueOnce(new Error('Cannot mount'));
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.log).toHaveBeenCalledOnce();
@@ -780,7 +906,7 @@ describe('in-reader conversion', () => {
   it('reports a failed local trash exactly once without an automatic retry', async () => {
     const f = await conversion();
     f.trashOriginal.mockRejectedValueOnce(new Error('Read only'));
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.log).toHaveBeenCalledOnce();
@@ -794,7 +920,7 @@ describe('in-reader conversion', () => {
     const f = await conversion();
     const checking = deferred<void>();
     f.trashOriginal.mockReturnValueOnce(checking.promise);
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.trashOriginal).toHaveBeenCalledOnce();
@@ -807,7 +933,7 @@ describe('in-reader conversion', () => {
   it('never trashes on a silent failed open or a different active document', async () => {
     const f = await conversion();
     f.open.mockResolvedValueOnce(undefined);
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.log).toHaveBeenCalledOnce();
@@ -820,12 +946,14 @@ describe('in-reader conversion', () => {
     const f = await conversion();
     f.view.app.workspace.trigger('active-leaf-change', f.view.leaf);
     f.run.mockRejectedValueOnce(new Error('Insufficient space'));
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.convert.disabled).toBe(false);
     });
-    expect(f.choice.checked).toBe(false);
+    expect(f.choice.value).toBe('keep');
+    expect(f.choice.disabled).toBe(false);
+    expect(f.panel.textContent).not.toContain('local trash');
     expect(f.panel.textContent).toContain('Insufficient space');
     expect(f.notice).not.toHaveBeenCalled();
     f.run.mockRejectedValueOnce(new Error('stale'));
@@ -844,7 +972,7 @@ describe('in-reader conversion', () => {
     f.view.onPaneMenu(new Menu(), 'more-options');
     expect(entries).toEqual([]);
     const detach = vi.spyOn(f.view.leaf, 'detach').mockImplementation(() => {});
-    f.cancel.click();
+    f.choice.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
     expect(detach).toHaveBeenCalledOnce();
     expect(f.run).not.toHaveBeenCalled();
     f.view.unload();
@@ -872,7 +1000,7 @@ describe('in-reader conversion', () => {
         if (mode === 'switched') workspace.trigger('active-leaf-change', leaf);
         opened.resolve(replacement);
       });
-      f.choice.click();
+      f.select('replace');
       f.convert.click();
       const replacement = await opened.promise;
       await vi.waitFor(() => {
@@ -894,7 +1022,7 @@ describe('in-reader conversion', () => {
     workspace.trigger('active-leaf-change', f.view.leaf);
     const mounting = deferred<undefined>();
     f.controls.open.mockReturnValueOnce(mounting.promise);
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.controls.open).toHaveBeenCalledTimes(2);
@@ -920,7 +1048,7 @@ describe('in-reader conversion', () => {
     const f = await conversion();
     const checking = deferred<void>();
     f.trashOriginal.mockReturnValueOnce(checking.promise);
-    f.choice.click();
+    f.select('replace');
     f.convert.click();
     await vi.waitFor(() => {
       expect(f.trashOriginal).toHaveBeenCalledOnce();

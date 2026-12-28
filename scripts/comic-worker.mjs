@@ -51,7 +51,7 @@ async function buildComicWorker() {
           return output;
         };
         try {
-          const zip = await convertRar(bytes, plan, decode);
+          const zip = await convertRar(bytes, plan, decode, progress => self.postMessage(progress));
           self.postMessage(zip, [zip.buffer]);
         } catch (error) {
           self.postMessage(error.message || 'RAR decompression failed.');

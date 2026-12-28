@@ -1,6 +1,7 @@
 import { Platform } from 'obsidian';
 import { App, TFile } from 'obsidian-test-mocks/obsidian';
 import { expect, it, vi } from 'vitest';
+import { DocumentImportOffer } from '../../document-core/errors.js';
 import { comicZip } from './cbz-fixture.test-support.js';
 import { ComicAdapter, comicContainer, comicLimits } from './cbz-session.js';
 
@@ -51,8 +52,11 @@ it('keeps ZIP in CBR read only, including RTL and page bookmarks', async () => {
   expect(session.createNativeEditableSession(vi.fn())).toBeNull();
   await session.close();
 });
+it('offers conversion for a RAR4 signature even when the file is named CBZ', async () => {
+  const { adapter, file } = fixture('test.cbz', new TextEncoder().encode('Rar!\x1a\x07\0'));
+  await expect(adapter.open(file, signal)).rejects.toBeInstanceOf(DocumentImportOffer);
+});
 it.each([
-  ['Rar!\x1a\x07\0', 'RAR'],
   ['Rar!\x1a\x07\x01\0', 'RAR'],
   ['unknown', 'ZIP'],
   ['PK\x03\x04', 'ZIP'],

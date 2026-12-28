@@ -1,6 +1,6 @@
 import { App, TFile } from 'obsidian-test-mocks/obsidian';
 import { expect, it, vi } from 'vitest';
-import { DocumentImportOffer } from '../../document-core/errors.js';
+import { DocumentImportOffer, type DocumentImportProgress } from '../../document-core/errors.js';
 import { archive } from './cbr-fixture.test-support.js';
 import { convertRar, type RarPlan } from './cbr-worker.js';
 import { CbzArchive } from './cbz-archive.js';
@@ -60,7 +60,9 @@ function fixture(path = 'book.cbr', bytes = archive()) {
     revokeObjectURL: revoke,
   });
   const post = vi.fn(async (worker: Worker, msg: { bytes: Uint8Array; plan: RarPlan }) => {
-    const zip = await convertRar(msg.bytes, msg.plan, vi.fn());
+    const zip = await convertRar(msg.bytes, msg.plan, vi.fn(), (data) => {
+      worker.onmessage?.(new MessageEvent('message', { data }));
+    });
     worker.onmessage?.(new MessageEvent('message', { data: zip }));
   });
   vi.stubGlobal(
@@ -98,7 +100,10 @@ it.each([
   const f = fixture(path);
   const offer = await f.offer();
   expect(offer.destination).toBe(dest);
-  expect(offer.message).toMatch(/RAR.*CBZ/);
+  expect(offer.message).toBe('Convert to CBZ');
+  expect(offer.description).toBe(
+    'Abyss Documents reads CBZ files. Convert this comic to start reading.',
+  );
   expect(f.post).not.toHaveBeenCalled();
   const result = await offer.run(f.signal);
   const archive = new CbzArchive(new Uint8Array(f.content(result.file)));
@@ -111,6 +116,53 @@ it.each([
   await result.trashOriginal(f.signal);
   expect(f.trash).toHaveBeenCalledExactlyOnceWith(f.source, false);
 });
+it('forwards decoder progress and verifies the copy on both sides of the save', async () => {
+  const f = fixture();
+  const offer = await f.offer();
+  const events: DocumentImportProgress[] = [];
+  const result = await offer.run(f.signal, window, (update) => events.push(update));
+  const total = 2 * comicImage.length + 3;
+  expect(events).toContainEqual({ stage: 'converting', processed: comicImage.length, total });
+  expect(events.slice(-4)).toEqual([
+    { stage: 'converting', processed: total, total },
+    { stage: 'verifying' },
+    { stage: 'saving' },
+    { stage: 'verifying' },
+  ]);
+  expect(f.files.get('book.cbz')).toBe(result.file);
+});
+
+it.each(['cancel', 'error'])(
+  'does not treat worker progress as a ZIP or forward late events on %s',
+  async (mode) => {
+    const f = fixture();
+    const offer = await f.offer();
+    const events: DocumentImportProgress[] = [];
+    f.post.mockImplementationOnce(async (worker) => {
+      const update = (processed: number): void => {
+        worker.onmessage?.(
+          new MessageEvent('message', {
+            data: { stage: 'converting', processed, total: 500 },
+          }),
+        );
+      };
+      update(25);
+      if (mode === 'cancel') f.abort.abort();
+      else worker.onerror?.(new ErrorEvent('error'));
+      await Promise.resolve();
+      update(125);
+    });
+    await expect(offer.run(f.signal, window, (update) => events.push(update))).rejects.toThrow(
+      mode === 'cancel' ? /cancelled/ : /decoder failed/,
+    );
+    expect(events.filter(({ stage }) => stage === 'converting')).toEqual([
+      { stage: 'converting', processed: 25, total: 500 },
+    ]);
+    expect(f.createBinary).not.toHaveBeenCalled();
+    expect(f.terminate).toHaveBeenCalledOnce();
+    expect(f.trash).not.toHaveBeenCalled();
+  },
+);
 const truncated = { name: '1.png', data: comicImage.slice(0, 24) };
 it('keeps the original and refuses a CRC-valid archive when the only image cannot decode', async () => {
   const f = fixture('book.cbr', archive([truncated]));

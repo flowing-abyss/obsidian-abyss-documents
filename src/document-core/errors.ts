@@ -16,14 +16,25 @@ export interface DocumentImportResult {
   trashOriginal(signal: AbortSignal): Promise<void>;
 }
 
+export type DocumentImportProgress =
+  | { stage: 'reading' | 'verifying' | 'saving' | 'opening' }
+  | { stage: 'converting'; processed: number; total: number };
+
 export class DocumentImportOffer extends DocumentOpenError {
+  readonly description: string;
+
   constructor(
     path: string,
     readonly destination: string,
-    message: string,
-    readonly run: (signal: AbortSignal, owner?: Window) => Promise<DocumentImportResult>,
+    text: { title: string; description: string },
+    readonly run: (
+      signal: AbortSignal,
+      owner?: Window,
+      onProgress?: (progress: DocumentImportProgress) => void,
+    ) => Promise<DocumentImportResult>,
   ) {
-    super(path, message);
+    super(path, text.title);
+    this.description = text.description;
   }
 }
 

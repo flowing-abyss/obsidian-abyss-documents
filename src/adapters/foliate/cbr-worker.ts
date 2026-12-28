@@ -1,3 +1,4 @@
+import type { DocumentImportProgress } from '../../document-core/errors.js';
 import { checksum } from './crc32.js';
 import { checkPaths } from './epub-zip.js';
 
@@ -194,13 +195,34 @@ type Decode = (
   first: boolean,
 ) => Promise<ArrayBuffer>;
 
+function conversionProgress(
+  plan: RarPlan,
+  onProgress?: (progress: DocumentImportProgress) => void,
+): (size: number) => void {
+  const total = plan.members.reduce((sum, entry) => sum + entry.uncompressedSize, 0);
+  let processed = 0;
+  let reported = -1;
+  if (total > 0) onProgress?.({ stage: 'converting', processed, total });
+  return (size) => {
+    if (size === 0) return;
+    processed += size;
+    const percent = Math.floor((100 * processed) / total);
+    if (percent > reported) {
+      reported = percent;
+      onProgress?.({ stage: 'converting', processed, total });
+    }
+  };
+}
+
 export async function convertRar(
   bytes: Uint8Array,
   plan: RarPlan,
   decode: Decode,
+  onProgress?: (progress: DocumentImportProgress) => void,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const zip = new Uint8Array(plan.length);
   const view = new DataView(zip.buffer);
+  const advance = conversionProgress(plan, onProgress);
   let local = 0,
     central = plan.directory,
     first = true;
@@ -226,6 +248,7 @@ export async function convertRar(
     zip.set(name, central + 46);
     central += 46 + name.length;
     local += 30 + name.length + data.length;
+    advance(data.length);
   }
   finishZip(view, central, local, plan.members.length);
   return zip;

@@ -2,6 +2,7 @@ import type { TFile, Vault } from 'obsidian';
 import {
   DocumentImportError,
   DocumentImportOffer,
+  type DocumentImportProgress,
   type DocumentImportResult,
 } from '../../document-core/errors.js';
 import type { BaseToken } from '../../document-core/save-coordinator.js';
@@ -27,7 +28,7 @@ async function convert(
   bytes: Uint8Array<ArrayBuffer>,
   plan: RarPlan,
   signal: AbortSignal,
-  owner: Window,
+  { owner, onProgress }: Conversion,
 ): Promise<Uint8Array<ArrayBuffer>> {
   const win = owner as Window & typeof globalThis;
   const url = win.URL.createObjectURL(new win.Blob([script], { type: 'text/javascript' }));
@@ -38,19 +39,28 @@ async function convert(
     const decoder = new win.Worker(url);
     worker = decoder;
     return await new Promise((resolve, reject) => {
+      const fail = (reason: string): void => {
+        decoder.onmessage = null;
+        reject(new Error(reason));
+      };
       cancel = () => {
-        reject(new Error('Conversion cancelled.'));
+        fail('Conversion cancelled.');
       };
       signal.addEventListener('abort', cancel, { once: true });
       timer = owner.setTimeout(() => {
-        reject(new Error('RAR conversion timed out.'));
+        fail('RAR conversion timed out.');
       }, 120000);
-      decoder.onmessage = ({ data }: MessageEvent<Uint8Array<ArrayBuffer> | string>) => {
-        if (typeof data === 'string') reject(new Error(data));
-        else resolve(data);
+      decoder.onmessage = ({
+        data,
+      }: MessageEvent<Uint8Array<ArrayBuffer> | string | DocumentImportProgress>) => {
+        if (typeof data === 'string') fail(data);
+        else if (ArrayBuffer.isView(data)) {
+          decoder.onmessage = null;
+          resolve(data);
+        } else onProgress?.(data);
       };
       decoder.onerror = decoder.onmessageerror = () => {
-        reject(new Error('The local RAR decoder failed.'));
+        fail('The local RAR decoder failed.');
       };
       decoder.postMessage({ bytes, plan }, [bytes.buffer]);
     });
@@ -165,6 +175,7 @@ interface Conversion {
   destination: string;
   limit: number;
   owner: Window;
+  onProgress: ((progress: DocumentImportProgress) => void) | undefined;
 }
 
 type Stage = 'read' | 'convert' | 'create' | 'verify';
@@ -194,7 +205,7 @@ function failure(
 }
 
 async function create(request: Conversion, signal: AbortSignal): Promise<DocumentImportResult> {
-  const { vault, source, destination, limit, owner } = request;
+  const { vault, source, destination, limit, owner, onProgress } = request;
   const guard = (): void => {
     check(vault, signal, source);
     if (vault.getFileByPath(destination) !== null)
@@ -210,18 +221,21 @@ async function create(request: Conversion, signal: AbortSignal): Promise<Documen
     guard();
     stage = 'convert';
     const plan = inspectRar(bytes, limit);
-    const zip = await convert(bytes, plan, signal, owner);
+    const zip = await convert(bytes, plan, signal, request);
     guard();
+    onProgress?.({ stage: 'verifying' });
     verifyMembers(zip, plan);
     await verifyReadablePage(zip, owner, signal);
     guard();
     const token = await baseTokenFor(zip, 0);
     guard();
     await freshBytes(vault, source, guard);
+    onProgress?.({ stage: 'saving' });
     guard();
     stage = 'create';
     const file = await vault.createBinary(destination, zip.buffer);
     stage = 'verify';
+    onProgress?.({ stage: 'verifying' });
     const copy = { file, path: destination, token: { ...token, mtime: file.stat.mtime } };
     const checkBoth = (): void => {
       check(vault, signal, source);
@@ -247,15 +261,18 @@ export function conversionOffer(
   return new DocumentImportOffer(
     path,
     destination,
-    'Convert RAR to CBZ',
-    async (signal, owner = activeWindow) => {
+    {
+      title: 'Convert to CBZ',
+      description: 'Abyss Documents reads CBZ files. Convert this comic to start reading.',
+    },
+    async (signal, owner = activeWindow, onProgress) => {
       const active = running.get(vault) ?? new Set<string>();
       if (active.has(destination))
         throw new Error(`Conversion to ${destination} is already running.`);
       active.add(destination);
       running.set(vault, active);
       try {
-        return await create({ vault, source, destination, limit, owner }, signal);
+        return await create({ vault, source, destination, limit, owner, onProgress }, signal);
       } finally {
         active.delete(destination);
       }

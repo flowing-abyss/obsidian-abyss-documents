@@ -24,6 +24,91 @@ function toggleSidebar(shell: ReaderShell, handlers: ReaderSidebarCallbacks): vo
 }
 
 describe('ReaderSidebar', () => {
+  it('focuses the current page and closes with Escape without tabs for previews alone', () => {
+    const host = document.body.createDiv();
+    const handlers = callbacks();
+    const sidebar = new ReaderSidebar(
+      host,
+      {
+        ...handlers,
+        previews: { count: 8, navigate: vi.fn(), render: async () => {} },
+      },
+      { tabs: ['previews'], mobile: true },
+    );
+    sidebar.previews?.setCurrentPage(2);
+    sidebar.open('previews');
+    const panel = sidebar.previews?.root;
+    expect(
+      sidebar.root.querySelector(
+        '.abyss-reader-sidebar-header, [role=tablist], [role=tab], [role=tabpanel]',
+      ),
+    ).toBeNull();
+    expect(panel?.getAttribute('role')).toBe('region');
+    expect(panel?.getAttribute('aria-label')).toBe('Pages');
+    expect(panel?.hasAttribute('aria-labelledby')).toBe(false);
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Page 3');
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+    );
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Page 4');
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }),
+    );
+    expect(handlers.onClose).toHaveBeenCalledOnce();
+    expect(sidebar.isOpen).toBe(false);
+    sidebar.open('previews', false);
+    expect(sidebar.root.contains(document.activeElement)).toBe(false);
+    host.querySelector<HTMLElement>('.abyss-sidebar-dismiss')?.click();
+    expect(sidebar.isOpen).toBe(false);
+    sidebar.destroy();
+    expect(host.querySelector('.abyss-sidebar-dismiss')).toBeNull();
+    host.remove();
+  });
+
+  it('ignores unavailable outline requests and dismisses a preview-only overlay on navigation', () => {
+    const handlers = callbacks();
+    const navigate = vi.fn();
+    const sidebar = new ReaderSidebar(
+      document.body.createDiv(),
+      {
+        ...handlers,
+        previews: { count: 2, navigate, render: async () => {} },
+      },
+      { tabs: ['previews'], mobile: false },
+    );
+    sidebar.root.setCssProps({ position: 'absolute' });
+    sidebar.open('outline');
+    expect(sidebar.isOpen).toBe(false);
+    sidebar.open('previews');
+    sidebar.root.querySelector<HTMLButtonElement>('[aria-label="Page 2"]')?.click();
+    expect(navigate).toHaveBeenCalledWith(1);
+    expect(sidebar.isOpen).toBe(false);
+    sidebar.close();
+    expect(handlers.onClose).toHaveBeenCalledOnce();
+    sidebar.destroy();
+  });
+
+  it('retains the Pages and Outline tab strip when previews have a sibling', () => {
+    const sidebar = new ReaderSidebar(
+      document.body.createDiv(),
+      {
+        ...callbacks(),
+        previews: { count: 2, navigate: vi.fn(), render: async () => {} },
+      },
+      { tabs: ['previews', 'outline'] },
+    );
+    sidebar.open('previews');
+    const tabs = sidebar.root.querySelectorAll('[role=tablist] [role=tab]');
+    expect(Array.from(tabs, (tab) => tab.getAttribute('aria-label'))).toEqual(['Pages', 'Outline']);
+    expect(document.activeElement).toBe(tabs[0]);
+    expect(sidebar.previews?.root.getAttribute('aria-labelledby')).toBe(tabs[0]?.id);
+    tabs[0]?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }));
+    expect(document.activeElement).toBe(tabs[1]);
+    expect(sidebar.previews?.root.hidden).toBe(true);
+    expect(sidebar.outlinePanel?.root.hidden).toBe(false);
+    sidebar.destroy();
+  });
+
   it('windows page previews, jumps across unmounted rows and cancels hidden renders', () => {
     const go = vi.fn();
     const signals: AbortSignal[] = [];

@@ -265,6 +265,11 @@ async function checkOutline() {
   expect(menu).not.toMatch(/Search book|notes|annotation|OCR|translation/iu);
   await menuChoice('Show outline');
   await browser.$('[data-tab="previews"]').waitForDisplayed();
+  await expect(
+    browser.$$('[data-region=sidebar] [role=tablist] [role=tab]'),
+  ).toBeElementsArrayOfSize(2);
+  await expect(browser.$('[data-tab="previews"]')).toHaveAttribute('aria-label', 'Pages');
+  await expect(browser.$('[data-tab="outline"]')).toHaveAttribute('aria-label', 'Outline');
   expect(await browser.$$('[data-tab="annotations"]')).toHaveLength(0);
   expect(await browser.$$('[data-tab="search"]')).toHaveLength(0);
   expect(await browser.$$('[data-region="annotation-toolbar"]')).toHaveLength(0);
@@ -316,7 +321,7 @@ describe('Comic books', () => {
     });
   }
 
-  it('only shows Pages for a ZIP without bookmarks, bounds previews and keeps a ZIP in CBR read-only', async () => {
+  it('shows previews without tabs for a ZIP without bookmarks, bounds previews and keeps a ZIP in CBR read-only', async () => {
     const path = 'Documents/Long trail.cbr';
     await create(path, unmarked);
     await open(path);
@@ -332,8 +337,13 @@ describe('Comic books', () => {
     );
     await waitForPage(1);
     await browser.$('[data-control=sidebar]').click();
-    await browser.$('[data-tab="previews"]').waitForDisplayed();
-    expect(await browser.$$('[data-sidebar-tab]')).toHaveLength(1);
+    await browser.$('.abyss-page-previews').waitForDisplayed();
+    await expect(browser.$('.abyss-page-previews')).toHaveAttribute('aria-label', 'Pages');
+    expect(
+      await browser.$$(
+        '[data-region=sidebar] :is(.abyss-reader-sidebar-header,[role=tablist],[role=tab],[role=tabpanel])',
+      ),
+    ).toHaveLength(0);
     const preview = browser.$('.abyss-page-previews [data-page-index="1"][data-ready]');
     await preview.waitForDisplayed();
     const counts = await browser.execute(() => ({
@@ -389,18 +399,44 @@ describe('Comic books', () => {
       await create(path, rar);
       await open(path);
       const offer = browser.$('[data-reader-import]');
-      await expect(offer.$('.abyss-conversion-path')).toHaveText(destination);
-      await expect(offer.$('label')).toHaveText(expect.stringContaining(original));
-      const checkbox = offer.$('input[type=checkbox]');
-      await expect(checkbox).not.toBeSelected();
+      await expect(offer.$('h3')).toHaveText('Convert to CBZ');
+      await expect(offer.$('[data-action=convert]')).toHaveAttribute(
+        'title',
+        expect.stringContaining(destination),
+      );
+      expect(await offer.getText()).not.toContain('Documents/');
+      const choice = offer.$('select[aria-label="Original file"]');
+      await expect(choice).toHaveValue('keep');
+      await expect(offer.$('[data-action=cancel]')).not.toBeDisplayed();
       if (trash) {
-        await checkbox.click();
-        await expect(checkbox).toBeSelected();
+        await choice.selectByVisibleText('Replace original');
+        await expect(choice).toHaveValue('replace');
+        await expect(offer).toHaveText(expect.stringContaining(original));
+        await expect(offer).toHaveText(expect.stringContaining('local trash'));
       } else {
-        await offer.$('[data-action=cancel]').click();
+        await close();
         await offer.waitForExist({ reverse: true });
         expect((await read(path)).bytes).toEqual(rar);
         await open(path);
+        const busy = await browser.execute(() => {
+          const panel = document.querySelector('[data-reader-import]');
+          panel?.querySelector<HTMLButtonElement>('[data-action=convert]')?.click();
+          const progress = panel?.querySelector('progress');
+          const cancel = panel?.querySelector<HTMLButtonElement>('[data-action=cancel]');
+          const visible =
+            progress != null &&
+            cancel != null &&
+            progress.offsetWidth > 0 &&
+            cancel.offsetWidth > 0 &&
+            !progress.hasAttribute('value');
+          cancel?.click();
+          return visible;
+        });
+        expect(busy).toBe(true);
+        await expect(browser.$('[data-reader-import] [role=status]')).toHaveText(
+          expect.stringContaining('cancelled'),
+        );
+        expect((await read(path)).bytes).toEqual(rar);
       }
       expect(
         await browser.executeObsidian(

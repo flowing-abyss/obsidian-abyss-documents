@@ -1,3 +1,4 @@
+import { isComposing } from '@ui-sdk/core';
 import {
   Component,
   FileView,
@@ -7,7 +8,11 @@ import {
   type TFile,
   type WorkspaceLeaf,
 } from 'obsidian';
-import { DocumentImportError, DocumentImportOffer } from '../document-core/errors.js';
+import {
+  DocumentImportError,
+  DocumentImportOffer,
+  type DocumentImportProgress,
+} from '../document-core/errors.js';
 import type { ReadingPreferences } from '../document-core/reading.js';
 import { createTextButton } from '../ui/text-button.js';
 import { parseAnnotationHref, type AnnotationHrefReference } from './annotation-transfer.js';
@@ -81,6 +86,84 @@ interface ImportFailure {
   aborted: boolean;
 }
 const openingCopies = new WeakMap<WorkspaceLeaf, OpeningCopy>();
+
+interface ImportControls {
+  choice: HTMLSelectElement;
+  convert: HTMLButtonElement;
+  cancel: HTMLButtonElement;
+  progress: HTMLProgressElement;
+  status: HTMLElement;
+  setBusy: (busy: boolean) => void;
+}
+
+function importControls(
+  surface: HTMLElement,
+  panel: Component,
+  offer: DocumentImportOffer,
+): ImportControls {
+  surface.createEl('h3', { cls: 'abyss-conversion-title', text: offer.message });
+  surface.createDiv({ text: offer.description });
+  const note = surface.createDiv({ cls: 'abyss-conversion-note' });
+  const status = surface.createDiv({ attr: { role: 'status' } });
+  const actions = surface.createDiv({ cls: 'abyss-conversion-actions' });
+  const choice = actions.createEl('select', {
+    cls: 'dropdown',
+    attr: { 'aria-label': 'Original file' },
+  });
+  choice.createEl('option', { value: 'keep', text: 'Keep original' });
+  choice.createEl('option', { value: 'replace', text: 'Replace original' });
+  const convert = createTextButton(actions, 'convert', 'Convert');
+  convert.addClass('mod-cta');
+  convert.title = `Save as ${offer.destination}`;
+  const progress = actions.createEl('progress', {
+    cls: 'abyss-conversion-progress',
+    attr: { 'aria-label': 'Conversion progress' },
+  });
+  const cancel = createTextButton(actions, 'cancel', 'Cancel');
+  actions.append(convert, progress, cancel);
+  const describe = (): void => {
+    const original = offer.path.slice(offer.path.lastIndexOf('/') + 1);
+    note.textContent =
+      choice.value === 'replace'
+        ? `“${original}” moves to local trash after the verified copy opens.`
+        : '';
+    convert.setAttribute('aria-description', `${convert.title}. ${note.textContent}`.trim());
+  };
+  panel.registerDomEvent(choice, 'change', describe);
+  const setBusy = (busy: boolean): void => {
+    const focused = actions.contains(surface.doc.activeElement);
+    choice.disabled = convert.disabled = busy;
+    choice.hidden = convert.hidden = busy;
+    cancel.hidden = progress.hidden = !busy;
+    if (!busy) {
+      choice.value = 'keep';
+      describe();
+    }
+    if (focused && surface.isConnected) (busy ? cancel : choice).focus({ preventScroll: true });
+  };
+  setBusy(false);
+  return { choice, convert, cancel, progress, status, setBusy };
+}
+
+function showImportProgress(
+  status: HTMLElement,
+  progress: HTMLProgressElement,
+  update: DocumentImportProgress,
+): void {
+  if (update.stage === 'converting') {
+    progress.max = update.total;
+    progress.value = update.processed;
+    status.textContent = `Converting… ${Math.floor((100 * update.processed) / update.total)}%`;
+    return;
+  }
+  progress.removeAttribute('value');
+  status.textContent = {
+    reading: 'Reading…',
+    verifying: 'Verifying…',
+    saving: 'Saving…',
+    opening: 'Opening…',
+  }[update.stage];
+}
 
 export class AbyssDocumentView extends FileView {
   private importPanel: Component | null = null;
@@ -444,43 +527,30 @@ export class AbyssDocumentView extends FileView {
       host.remove();
     });
     const surface = host.createEl('section', { cls: 'abyss-conversion' });
-    surface.createEl('h3', { cls: 'abyss-conversion-title', text: offer.message });
-    surface.createDiv({ text: 'Create and open a verified copy in the same folder.' });
-    const destination = surface.createDiv({ cls: 'abyss-conversion-path' });
-    const folder = offer.destination.lastIndexOf('/') + 1;
-    destination.createSpan({ text: offer.destination.slice(0, folder) });
-    destination.createEl('strong', {
-      cls: 'abyss-conversion-file',
-      text: offer.destination.slice(folder),
-    });
-    const label = surface.createEl('label', { cls: 'abyss-conversion-trash' });
-    const trash = label.createEl('input', { type: 'checkbox' });
-    const original = offer.path.slice(offer.path.lastIndexOf('/') + 1);
-    label.createSpan({ text: `Move “${original}” to local trash after the copy opens` });
-    const status = surface.createDiv({ attr: { role: 'status' } });
-    const actions = surface.createDiv({ cls: 'abyss-conversion-actions' });
-    const convert = createTextButton(surface, 'convert', 'Convert');
-    convert.addClass('mod-cta');
-    const cancel = createTextButton(surface, 'cancel', 'Cancel');
-    actions.append(cancel, convert);
+    const controls = importControls(surface, panel, offer);
+    const { convert, cancel, setBusy } = controls;
     let operation: AbortController | null = null;
-    panel.registerDomEvent(cancel, 'click', () => {
+    const dismiss = (): void => {
       if (operation === null) this.leaf.detach();
       else operation.abort();
+    };
+    panel.registerDomEvent(cancel, 'click', dismiss);
+    panel.registerDomEvent(this.contentEl, 'keydown', (event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || isComposing(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      dismiss();
     });
     panel.registerDomEvent(convert, 'click', () => {
       if (operation !== null) return;
-      operation = new AbortController();
-      this.importOperation = operation;
-      convert.disabled = trash.disabled = true;
-      surface.setAttribute('aria-busy', 'true');
-      status.textContent = 'Converting locally…';
-      this.runImport(offer, operation, trash.checked, status)
+      const current = new AbortController();
+      operation = this.importOperation = current;
+      setBusy(true);
+      this.runImport(offer, current, controls)
         .finally(() => {
-          if (this.importOperation === operation) this.importOperation = null;
+          if (this.importOperation === current) this.importOperation = null;
           operation = null;
-          surface.removeAttribute('aria-busy');
-          convert.disabled = trash.disabled = trash.checked = false;
+          setBusy(false);
         })
         .catch((cause: unknown) => {
           console.error('[abyss-documents] Failed to report conversion result', { cause });
@@ -513,17 +583,23 @@ export class AbyssDocumentView extends FileView {
   private async runImport(
     offer: DocumentImportOffer,
     operation: AbortController,
-    trash: boolean,
-    status: HTMLElement,
+    { choice, status, progress }: ImportControls,
   ): Promise<void> {
+    const trash = choice.value === 'replace';
+    const report = (update: DocumentImportProgress): void => {
+      if (this.importOperation === operation && !operation.signal.aborted)
+        showImportProgress(status, progress, update);
+    };
+    report({ stage: 'reading' });
     let pending: OpeningCopy | undefined;
     const watcher = this.watchImport(operation);
     let stage = 'open the copy';
     try {
-      const copy = await offer.run(operation.signal, ownerWindow(this.contentEl));
+      const copy = await offer.run(operation.signal, ownerWindow(this.contentEl), report);
       pending = { file: copy.file, operation };
       this.requireActiveImport(operation, this);
       if (this.file?.path !== offer.path) throw new Error('The active document changed.');
+      report({ stage: 'opening' });
       this.importOperation = null;
       openingCopies.set(this.leaf, pending);
       const mounted = await this.openCopy(pending);

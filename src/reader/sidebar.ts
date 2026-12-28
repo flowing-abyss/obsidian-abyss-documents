@@ -63,9 +63,8 @@ export class ReaderSidebar {
   isOpen = false;
 
   private readonly tabs: ReadonlyArray<(typeof SIDEBAR_TABS)[number]>;
-  private readonly focus: RovingButtons<ReaderSidebarTab>;
+  private readonly focus: RovingButtons<ReaderSidebarTab> | undefined;
   private readonly tabButtons = new Map<ReaderSidebarTab, HTMLButtonElement>();
-  private readonly tabList: HTMLElement;
   private readonly panelHost: HTMLElement;
   private readonly idPrefix: string;
 
@@ -89,11 +88,10 @@ export class ReaderSidebar {
         (id !== 'previews' || callbacks.previews !== undefined) &&
         (options.tabs?.includes(id) ?? true),
     );
-    this.tabList = owner.createDiv();
-    const header = this.createHeader();
+    this.focus = this.createHeader();
     this.panelHost = owner.createDiv();
     this.panelHost.className = 'abyss-reader-sidebar-panels';
-    this.root.append(header, this.panelHost);
+    this.root.append(this.panelHost);
     host.append(this.root);
 
     this.previews = this.createPreviews(callbacks.previews);
@@ -123,25 +121,24 @@ export class ReaderSidebar {
     };
     if (this.tabButtons.has('search'))
       this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks, options.pages);
-    this.focus = new RovingButtons(this.tabList, this.tabButtons, 'tabs', (tab) => {
-      this.selectTab(tab, false);
-    });
-    this.bindTabs();
+    this.bindPanels();
     this.bindDismissal(host, options);
     this.activateTab(this.tabs[0]?.id ?? 'outline');
   }
 
   private bindDismissal(host: HTMLElement, options: ReaderSidebarOptions): void {
+    const owner = this.focus ?? this.previews;
+    if (owner === undefined) return;
     if (this.root.hasClass('is-mobile')) {
       const dismiss = host.createDiv({ cls: 'abyss-sidebar-dismiss' });
-      this.focus.registerDomEvent(dismiss, 'click', () => {
+      owner.registerDomEvent(dismiss, 'click', () => {
         this.close();
       });
-      this.focus.register(() => {
+      owner.register(() => {
         dismiss.remove();
       });
     }
-    this.focus.registerDomEvent(this.root, 'keydown', (event) => {
+    owner.registerDomEvent(this.root, 'keydown', (event) => {
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
@@ -156,7 +153,7 @@ export class ReaderSidebar {
   }
 
   private createPreviews(previews: PagePreviewOptions | undefined): PagePreviews | undefined {
-    if (!this.tabButtons.has('previews') || previews === undefined) return undefined;
+    if (!this.tabs.some(({ id }) => id === 'previews') || previews === undefined) return undefined;
     return new PagePreviews(this.panelHost, {
       ...previews,
       navigate: (index) => {
@@ -166,15 +163,15 @@ export class ReaderSidebar {
     });
   }
 
-  private bindTabs(): void {
-    for (const [tab, button] of this.tabButtons) {
-      this.focus.registerDomEvent(button, 'click', () => {
-        this.selectTab(tab, true);
-      });
-    }
-    for (const { id } of this.tabs) {
+  private bindPanels(): void {
+    for (const { id, label } of this.tabs) {
       const panel = this.panel(id);
       if (panel === undefined) continue;
+      if (this.focus === undefined) {
+        panel.setAttribute('role', 'region');
+        panel.setAttribute('aria-label', label);
+        continue;
+      }
       panel.id = this.panelId(id);
       panel.setAttribute('role', 'tabpanel');
       panel.setAttribute('aria-labelledby', this.tabId(id));
@@ -186,7 +183,7 @@ export class ReaderSidebar {
   }
 
   open(tab: ReaderSidebarTab, focus = true): void {
-    if (!this.tabButtons.has(tab)) return;
+    if (this.panel(tab) === undefined) return;
     const changed = this.isOpen && tab !== this.activeTab;
     this.isOpen = true;
     this.root.hidden = false;
@@ -194,8 +191,17 @@ export class ReaderSidebar {
     if (changed) this.selectTab(tab, false);
     else this.activateTab(tab);
     if (!focus || tab !== this.activeTab) return;
+    this.focusTab(tab);
+  }
+
+  private focusTab(tab: ReaderSidebarTab): void {
     if (tab === 'search') this.searchPanel?.focus();
-    else this.tabButtons.get(tab)?.focus({ preventScroll: true });
+    else {
+      const target =
+        this.tabButtons.get(tab) ??
+        this.previews?.root.querySelector<HTMLButtonElement>('[tabindex="0"]');
+      target?.focus({ preventScroll: true });
+    }
   }
 
   updateColorLabels(
@@ -226,7 +232,7 @@ export class ReaderSidebar {
 
   destroy(): void {
     this.isOpen = false;
-    this.focus.unload();
+    this.focus?.unload();
     this.previews?.unload();
     this.outlinePanel?.destroy();
     this.searchPanel?.destroy();
@@ -254,22 +260,27 @@ export class ReaderSidebar {
     return button;
   }
 
-  private createHeader(): HTMLElement {
-    const owner = ownerWindow(this.root);
-    const header = owner.createDiv();
-    header.className = 'abyss-reader-sidebar-header';
-    const tabs = this.tabList;
-    tabs.className = 'abyss-reader-sidebar-tabs';
+  private createHeader(): RovingButtons<ReaderSidebarTab> | undefined {
+    if (this.tabs.length === 1 && this.tabs[0]?.id === 'previews') return undefined;
+    const header = this.root.createDiv({ cls: 'abyss-reader-sidebar-header' });
+    const tabs = header.createDiv({ cls: 'abyss-reader-sidebar-tabs' });
     tabs.setAttribute('role', 'tablist');
     tabs.setAttribute('aria-label', 'Document sidebar');
     for (const tab of this.tabs) tabs.append(this.tabButton(tab));
-    header.append(tabs);
-    return header;
+    const focus = new RovingButtons(tabs, this.tabButtons, 'tabs', (tab) => {
+      this.selectTab(tab, false);
+    });
+    for (const [tab, button] of this.tabButtons) {
+      focus.registerDomEvent(button, 'click', () => {
+        this.selectTab(tab, true);
+      });
+    }
+    return focus;
   }
 
   private activateTab(tab: ReaderSidebarTab): void {
     this.activeTab = tab;
-    this.focus.select(tab);
+    this.focus?.select(tab);
     for (const [id, button] of this.tabButtons) {
       const active = id === tab;
       button.setAttribute('aria-selected', String(active));
