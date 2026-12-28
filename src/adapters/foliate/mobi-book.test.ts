@@ -1,5 +1,7 @@
+import { zlibSync } from 'fflate';
 import type { BookTarget } from 'foliate-js/epub.js';
 import { beforeEach, expect, it, vi } from 'vitest';
+import { followReference, noteStyles } from './footnotes.js';
 import { openMobi } from './mobi-book.js';
 import { mobiFixture } from './mobi-fixture.test-support.js';
 import { MobiSource } from './mobi-source.js';
@@ -78,15 +80,79 @@ it('matches filepos by decoded byte offset, preserves Unicode context and anchor
 beforeEach(() => {
   vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:${crypto.randomUUID()}`);
 });
-it('recognizes a separate numbered note and ignores non-note chapter links', async () => {
-  const intro = '<p>Word<sup><a filepos="0000000000">[1]</a></sup></p><mbp:pagebreak/>';
-  const id = String(intro.length).padStart(10, '0');
-  const book = await openMobi(sample(`${intro.replace('0000000000', id)}<p>1</p><p>More.</p>`));
+function linkedChapter(chapter: string, label = '[1]') {
+  const html = `<p>Word<sup><a filepos="0000000000">${label}</a></sup></p><mbp:pagebreak/>${chapter}`;
+  const offset = new TextEncoder().encode(html.slice(0, html.indexOf('|'))).length;
+  return openMobi(
+    sample(html.replace('0000000000', String(offset).padStart(10, '0')).replace('|', '')),
+  );
+}
+
+it('recognizes a dedicated PRC note starting with a standalone numbered line', async () => {
+  const book = await linkedChapter('|<p><span>1 </span><br><br></p><p>More.</p>');
   const doc = await required(book.sections[0]).createDocument();
   expect(doc.querySelector('[role=doc-noteref]')?.textContent).toBe('[1]');
   expect(book.sections[1]?.linear).toBe('no');
   const notes = await required(book.sections[1]).createDocument();
   expect(notes.querySelector('[role=doc-footnote]')?.textContent).toContain('More.');
+  book.destroy();
+});
+it.each([
+  ['a deep anchor', '<p>1</p><p>Text.</p>|<p>Later.</p>'],
+  ['an earlier heading', '<h2>Chapter</h2>|<p>1</p><p>Text.</p>'],
+  ['earlier text', '<div>Introduction</div>|<p>1</p><p>Text.</p>'],
+  ['a later heading', '|<p>1</p><h3>Chapter</h3><p>Text.</p>'],
+  ['another reference', '|<p>1</p><p><a filepos="0000000000">Introduction</a></p>'],
+])('keeps a numbered chapter with %s in reading order', async (_, chapter) => {
+  const book = await linkedChapter(chapter);
+  expect(book.sections[1]?.linear).toBe('yes');
+  book.destroy();
+});
+it.each(['Chapter 1', '[2]', '*'])(
+  'keeps a chapter referenced by a mismatched superscript %s',
+  async (label) => {
+    const book = await linkedChapter('|<p>1</p><p>Text.</p>', label);
+    expect(book.sections[1]?.linear).toBe('yes');
+    book.destroy();
+  },
+);
+it('shows a return arrow next to a bare numeric note and navigates to its superscript', async () => {
+  const book = await linkedChapter('|<p>1</p><p>More.</p>', '1');
+  const page = await required(book.sections[0]).createDocument();
+  const link = required(page.querySelector('sup [data-book-href]'));
+  const target = required(book.resolveHref(required(link.getAttribute('data-book-href'))));
+  const notes = await required(book.sections[target.index]).createDocument();
+  const back = vi.fn<(target: BookTarget) => void>();
+  const block = anchor(followReference(target, link, 0, back))(notes);
+  expect(block).toBe(notes.querySelector('[role=doc-footnote]'));
+  const button = required(notes.querySelector('button'));
+  expect(button.getAttribute('aria-label')).toBe('Back to reference 1');
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(noteStyles + required(notes.querySelector('style')).textContent);
+  const arrows = Array.from(sheet.cssRules).filter(
+    (rule) =>
+      rule instanceof CSSStyleRule &&
+      rule.selectorText.endsWith('::before') &&
+      button.matches(rule.selectorText.replace('::before', '')) &&
+      rule.style.content.includes('↩'),
+  );
+  expect(arrows).not.toHaveLength(0);
+  button.click();
+  expect(anchor(back.mock.calls[0]?.[0] ?? null)(page)).toBe(link);
+  book.destroy();
+});
+it('drops an image pointing to a compressed FONT record even if it expands to a JPEG signature', async () => {
+  const compressed = zlibSync(Uint8Array.of(255, 216, 255, 224));
+  const font = new Uint8Array(24 + compressed.length);
+  font.set(new TextEncoder().encode('FONT'));
+  const fields = new DataView(font.buffer);
+  fields.setUint32(8, 1);
+  fields.setUint32(12, 24);
+  font.set(compressed, 24);
+  const book = await openMobi(new MobiSource(mobiFixture('<p>Text</p><img recindex="1">', font)));
+  const doc = await required(book.sections[0]).createDocument();
+  expect(doc.body.textContent).toBe('Text');
+  expect(doc.querySelector('img')).toBeNull();
   book.destroy();
 });
 it('preserves a UTF-8 scalar split between PalmDOC text records', async () => {

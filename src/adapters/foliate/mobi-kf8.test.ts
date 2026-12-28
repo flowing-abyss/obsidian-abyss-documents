@@ -52,11 +52,11 @@ function header(type: number, value: number) {
   return bytes;
 }
 const href = 'kindle:pos:fid:0000:off:0000000000';
-function kf8(combo: boolean, fixed = false) {
+function kf8(combo: boolean, fixed = false, link = href) {
   const prefix = '<html xmlns="http://www.w3.org/1999/xhtml"><head/><body>';
   const skeleton = encode(`${prefix}</body></html>`);
   const fragment = encode(
-    `<p aid="target">🌙<a href="${href}">Go</a><img src="kindle:embed:1"/></p>`,
+    `<p aid="target">🌙<a href="${link}">Go</a><img src="kindle:embed:1"/></p>`,
   );
   const text = Uint8Array.of(...skeleton, ...fragment);
   const active = fixed ? header(122, 0x74727565) : header(125, 1);
@@ -120,4 +120,12 @@ it.each([true, false])(
 );
 it('refuses fixed layout KF8', async () => {
   await expect(openMobi(kf8(false, true))).rejects.toThrow(/Fixed-layout/u);
+});
+it('opens and resolves a KF8 link with uppercase FID and OFF tokens', async () => {
+  vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:cover');
+  const book = await openMobi(kf8(false, false, 'kindle:pos:FID:0000:OFF:0000000000'));
+  const doc = await book.sections[0]?.createDocument();
+  const link = doc?.querySelector('a')?.getAttribute('data-book-href');
+  expect(book.resolveHref(link ?? '')).toMatchObject({ index: 0 });
+  book.destroy();
 });

@@ -26,6 +26,7 @@ const style = [
   'p{margin:.45em 0}table{border-collapse:collapse}td,th{padding:.25em}',
   'h1,h2,h3,h4,h5,h6{line-height:1.25;break-after:avoid}',
   '[data-abyss-note]{padding-inline-start:2em}[data-abyss-note]>.abyss-note-back{inset-inline:0 auto;width:2em}',
+  '[data-abyss-note]>.abyss-note-back::before{content:"↩"}',
 ].join('');
 
 function resource(element: Element): number {
@@ -38,8 +39,8 @@ function resource(element: Element): number {
 function reference(element: Element): string | null {
   const offset = element.getAttribute('filepos');
   if (offset !== null && /^\d+$/u.test(offset)) return `filepos:${offset}`;
-  const href = element.getAttribute('href') ?? '';
-  return /^kindle:pos:fid:[0-9a-v]+:off:[0-9a-v]+$/iu.test(href) ? href : null;
+  const href = element.getAttribute('href')?.toLowerCase() ?? '';
+  return /^kindle:pos:fid:[0-9a-v]+:off:[0-9a-v]+$/u.test(href) ? href : null;
 }
 
 function imageType(bytes: Uint8Array): string | null {

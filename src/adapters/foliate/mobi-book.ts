@@ -1,4 +1,3 @@
-import { unzlibSync } from 'fflate';
 import type { BookHeading, BookTarget } from 'foliate-js/epub.js';
 import { MOBI, type MobiPublication } from 'foliate-js/mobi.js';
 import type { FoliateBook } from './book.js';
@@ -65,8 +64,24 @@ function headings(items: BookHeading[], links: Map<string, string>): BookHeading
   });
 }
 
-function numberedNote(root: Element, number: string | undefined): boolean {
-  return number !== undefined && root.querySelector('p')?.textContent.trim() === number;
+// MOBI6 inserts an empty filepos anchor before the line. KF8 can target the line itself.
+function targetsLine(target: BookTarget, line: Element): boolean {
+  if (typeof target.anchor !== 'function') return false;
+  const anchor = target.anchor(line.ownerDocument);
+  const marker = line.previousElementSibling;
+  return anchor === line || (marker?.localName === 'a' && anchor === marker);
+}
+
+function numberedNote(root: Element, label: string, target: BookTarget): boolean {
+  const first = root.querySelector('p');
+  if (first === null || !targetsLine(target, first)) return false;
+  const number = first.textContent.trim();
+  if (!/^\d{1,4}$/u.test(number) || (label !== number && label !== `[${number}]`)) return false;
+  if (root.querySelector('h1,h2,h3,h4,h5,h6,[data-book-href]') !== null) return false;
+  const prefix = root.ownerDocument.createRange();
+  prefix.setStart(root, 0);
+  prefix.setEndBefore(first);
+  return prefix.toString().trim() === '';
 }
 
 // Only take a dedicated, numbered note out of the reading progression.
@@ -77,8 +92,7 @@ function identifyNotes(chapters: Chapter[], targets: Map<string, BookTarget>): v
       const target = targets.get(link.getAttribute('data-book-href') ?? '');
       if (target === undefined || target.index <= index) continue;
       const dest = chapters[target.index]?.node;
-      const number = /\d+/u.exec(link.textContent)?.[0];
-      if (dest !== undefined && numberedNote(dest, number))
+      if (dest !== undefined && numberedNote(dest, link.textContent.trim(), target))
         dest.setAttribute('role', 'doc-footnote');
     }
   }
@@ -117,7 +131,8 @@ async function navigation(
 }
 
 export async function openMobi(source: MobiSource): Promise<FoliateBook> {
-  const parser = new MOBI({ unzlib: unzlibSync });
+  // Foliate uses unzlib only for FONT records. Never inflate a publisher font via an image link.
+  const parser = new MOBI({ unzlib: () => new Uint8Array() });
   const book = await parser.open(new Blob([Uint8Array.from(source.bytes)]));
   const projection = new MobiProjection(parser);
   try {
