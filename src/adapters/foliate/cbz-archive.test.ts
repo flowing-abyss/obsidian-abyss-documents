@@ -1,8 +1,9 @@
 import { strToU8 } from 'fflate';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { CbzArchive, ComicError } from './cbz-archive.js';
 import { comicImage, comicZip } from './cbz-fixture.test-support.js';
 import { checksum } from './crc32.js';
+import * as zip from './epub-zip.js';
 
 function unicodePath(name: Uint8Array, value: string) {
   const data = strToU8(value);
@@ -15,6 +16,22 @@ function unicodePath(name: Uint8Array, value: string) {
   extra.set(data, 9);
   return extra;
 }
+
+it('preserves unsupported slots without extracting them during inspection or rendering', async () => {
+  const extract = vi.spyOn(zip, 'extract');
+  const book = await CbzArchive.open(
+    comicZip([
+      { name: '1.AVIF', deflate: true },
+      { name: '2.tif' },
+      { name: '3.png', deflate: true },
+      { name: '4.svg' },
+    ]),
+  );
+  expect(book.pages.map((page) => page.name)).toEqual(['1.AVIF', '2.tif', '3.png', '4.svg']);
+  for (const index of [0, 1, 3]) await expect(book.blob(index)).rejects.toThrow(ComicError);
+  expect(extract.mock.calls.map(([entry]) => entry.name)).toEqual(['3.png']);
+  book.destroy();
+});
 
 it('keeps sorted page slots across unsupported formats and resolves named bookmarks through Foliate', async () => {
   const xml =
@@ -31,7 +48,7 @@ it('keeps sorted page slots across unsupported formats and resolves named bookma
     { name: 'ComicInfo.XML', data: strToU8(xml), deflate: true },
     { name: 'A.html', data: strToU8('<script/>') },
   ]);
-  const book = new CbzArchive(bytes);
+  const book = await CbzArchive.open(bytes);
   expect(book.pages.map((p) => p.name)).toEqual([
     'Book #1/P1.png',
     'Book #1/P2.tiff',
@@ -53,7 +70,7 @@ it('keeps sorted page slots across unsupported formats and resolves named bookma
   book.destroy();
 });
 
-it('sorts digit runs without rounding, compares code points and breaks numeric ties on raw names', () => {
+it('sorts digit runs without rounding, compares code points and breaks numeric ties on raw names', async () => {
   const names = [
     'p2.png',
     'P02.png',
@@ -63,7 +80,7 @@ it('sorts digit runs without rounding, compares code points and breaks numeric t
     '🦋.png',
     '雪.png',
   ];
-  const book = new CbzArchive(comicZip(names.map((name) => ({ name }))));
+  const book = await CbzArchive.open(comicZip(names.map((name) => ({ name }))));
   expect(book.pages.map((p) => p.name)).toEqual([
     'P02.png',
     'p2.png',
@@ -77,10 +94,10 @@ it('sorts digit runs without rounding, compares code points and breaks numeric t
   expect(book.rtl).toBe(false);
 });
 
-it('uses a checked Unicode path or falls back to CP437 for a legacy ZIP name', () => {
+it('uses a checked Unicode path or falls back to CP437 for a legacy ZIP name', async () => {
   const name = Uint8Array.of(0x82, ...strToU8('.png'));
   const other = strToU8('old.png');
-  const book = new CbzArchive(
+  const book = await CbzArchive.open(
     comicZip([
       { name, flags: 0 },
       { name: other, flags: 0, extra: unicodePath(other, 'Ж.png') },
@@ -101,11 +118,11 @@ it('uses a checked Unicode path or falls back to CP437 for a legacy ZIP name', (
       localExtra: unicodePath(other, 'b.png'),
     },
   ]) {
-    expect(() => new CbzArchive(comicZip([item]))).toThrow(ComicError);
+    await expect(CbzArchive.open(comicZip([item]))).rejects.toThrow(ComicError);
   }
 });
 
-it('decodes declared legacy and UTF-16 metadata and ignores malformed or nested metadata', () => {
+it('decodes declared legacy and UTF-16 metadata and ignores malformed or nested metadata', async () => {
   const head =
     '<?xml version="1.0" encoding="windows-1251"?><ComicInfo><Pages><Page Image="0" Bookmark="';
   const tail = '"/></Pages></ComicInfo>';
@@ -113,7 +130,9 @@ it('decodes declared legacy and UTF-16 metadata and ignores malformed or nested 
   const xml = '<ComicInfo><Pages><Page Image="0" Bookmark="АБ"/></Pages></ComicInfo>';
   const utf16 = new Uint8Array(Uint16Array.from(`\ufeff${xml}`, (c) => c.charCodeAt(0)).buffer);
   for (const data of [rich, utf16]) {
-    const book = new CbzArchive(comicZip([{ name: '1.png' }, { name: 'ComicInfo.xml', data }]));
+    const book = await CbzArchive.open(
+      comicZip([{ name: '1.png' }, { name: 'ComicInfo.xml', data }]),
+    );
     expect(book.outline[0]?.label).toBe('АБ');
   }
   for (const text of [
@@ -122,7 +141,7 @@ it('decodes declared legacy and UTF-16 metadata and ignores malformed or nested 
     `<?xml version="1.0" encoding="unknown"?>${xml}`,
     `<root>${xml}</root>`,
   ]) {
-    const book = new CbzArchive(
+    const book = await CbzArchive.open(
       comicZip([
         { name: '1.png' },
         { name: 'x/ComicInfo.xml', data: rich },
@@ -137,7 +156,7 @@ it('decodes declared legacy and UTF-16 metadata and ignores malformed or nested 
 it('keeps page errors local for invalid CRC, lying deflate length and non-raster content', async () => {
   const big = comicImage.slice();
   new DataView(big.buffer).setUint32(16, 0xffffffff);
-  const book = new CbzArchive(
+  const book = await CbzArchive.open(
     comicZip([
       { name: '1.png', crc: 1 },
       { name: '2.png', size: 12, deflate: true },
@@ -151,7 +170,7 @@ it('keeps page errors local for invalid CRC, lying deflate length and non-raster
   expect((await book.blob(5)).size).toBe(comicImage.length);
 });
 
-it('rejects empty books, paths with file or implicit directory collisions, links, encryption and corrupt headers', () => {
+it('rejects empty books, paths with file or implicit directory collisions, links, encryption and corrupt headers', async () => {
   for (const list of [
     [],
     [{ name: '1.txt' }],
@@ -167,13 +186,13 @@ it('rejects empty books, paths with file or implicit directory collisions, links
     [{ name: 'X.png' }, { name: 'x.png' }],
     [{ name: 'a.png' }, { name: 'a.png' }],
   ]) {
-    expect(() => new CbzArchive(comicZip(list))).toThrow(ComicError);
+    await expect(CbzArchive.open(comicZip(list))).rejects.toThrow(ComicError);
   }
   const bytes = comicZip([{ name: '1.png', flags: 8 }]);
   for (const index of [30, 35 + comicImage.length + 4, bytes.length - 18]) {
     const bad = bytes.slice();
     bad[index] = 123;
-    expect(() => new CbzArchive(bad)).toThrow(ComicError);
+    await expect(CbzArchive.open(bad)).rejects.toThrow(ComicError);
   }
 });
 
@@ -244,17 +263,17 @@ it('reserves the oriented dimensions of JPEG, GIF, BMP, and each WebP header', a
     { name: '5.webp', data: riff('VP8 ', 0, 0, 0, 157, 1, 42, 3, 0, 2, 0) },
     { name: '6.webp', data: riff('VP8L', 47, 2, 64, 0, 0, 0, 0, 0, 0, 0) },
   ];
-  const book = new CbzArchive(comicZip(items));
+  const book = await CbzArchive.open(comicZip(items));
   for (const [i, page] of book.pages.entries()) {
     expect(page).toMatchObject({ width: 3, height: 2 });
     expect((await book.blob(i)).type).toBe(`image/${page.format}`);
   }
   for (const name of ['bad.jpeg', 'bad.gif', 'bad.bmp', 'bad.webp']) {
-    expect(() => new CbzArchive(comicZip([{ name }]))).toThrow(ComicError);
+    await expect(CbzArchive.open(comicZip([{ name }]))).rejects.toThrow(ComicError);
   }
 });
 
-it('rejects duplicate raw aliases, hidden directory records and inconsistent local descriptors', () => {
+it('rejects duplicate raw aliases, hidden directory records and inconsistent local descriptors', async () => {
   const name = strToU8('old.png');
   const disguised = comicZip(
     ['x.png', 'y.png'].map((label) => ({ name, flags: 0, extra: unicodePath(name, label) })),
@@ -263,13 +282,13 @@ it('rejects duplicate raw aliases, hidden directory records and inconsistent loc
   const mismatch = comicZip([{ name: '1.png', flags: 8 }]);
   mismatch[18] = 11;
   for (const bytes of [disguised, directory, mismatch]) {
-    expect(() => new CbzArchive(bytes)).toThrow(ComicError);
+    await expect(CbzArchive.open(bytes)).rejects.toThrow(ComicError);
   }
 });
 
-it('orders punctuation relative to numbers by code point and keeps raw ties stable', () => {
+it('orders punctuation relative to numbers by code point and keeps raw ties stable', async () => {
   const names = ['p1.png', 'p-1.png', 'p02.png', 'p2.png', 'p10.png'];
-  const book = new CbzArchive(comicZip(names.map((name) => ({ name }))));
+  const book = await CbzArchive.open(comicZip(names.map((name) => ({ name }))));
   expect(book.pages.map((p) => p.name)).toEqual([
     'p-1.png',
     'p1.png',
@@ -279,7 +298,7 @@ it('orders punctuation relative to numbers by code point and keeps raw ties stab
   ]);
 });
 
-it('rejects legacy parent and normalized-name collisions disguised by distinct Unicode paths', () => {
+it('rejects legacy parent and normalized-name collisions disguised by distinct Unicode paths', async () => {
   function alias(raw: string, label: string) {
     const name = strToU8(raw);
     return { name, flags: 0, extra: unicodePath(name, label) };
@@ -290,13 +309,13 @@ it('rejects legacy parent and normalized-name collisions disguised by distinct U
     ['X.png', 'x.PNG'],
   ] as const) {
     const files = [alias(a, 'one.png'), alias(b, 'two.png')];
-    expect(() => new CbzArchive(comicZip(files))).toThrow(ComicError);
+    await expect(CbzArchive.open(comicZip(files))).rejects.toThrow(ComicError);
     files.reverse();
-    expect(() => new CbzArchive(comicZip(files))).toThrow(ComicError);
+    await expect(CbzArchive.open(comicZip(files))).rejects.toThrow(ComicError);
   }
 });
 
-it('skips DOS-hidden images and directories before mapping visible image indexes', () => {
+it('skips DOS-hidden images and directories before mapping visible image indexes', async () => {
   const xml =
     '<ComicInfo><Pages><Page Image="0" Bookmark="Cover"/><Page Image="1" Bookmark="One"/></Pages></ComicInfo>';
   const bytes = comicZip([
@@ -307,7 +326,7 @@ it('skips DOS-hidden images and directories before mapping visible image indexes
     { name: '3.png' },
     { name: 'ComicInfo.xml', data: strToU8(xml) },
   ]);
-  const book = new CbzArchive(bytes);
+  const book = await CbzArchive.open(bytes);
   expect(book.pages.map((p) => p.name)).toEqual(['2.png', '3.png']);
   expect(book.outline).toMatchObject([
     { label: 'Cover', target: { pageIndex: 0 } },

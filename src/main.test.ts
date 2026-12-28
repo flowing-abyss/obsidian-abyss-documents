@@ -1816,7 +1816,7 @@ it('opens and closes the registered comic reader with the real scheduler before 
   first.root().scrollTop = 978;
   await first.close();
   expect(write).toHaveBeenCalledOnce();
-  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  expect((await CbzArchive.open(state.bytes)).position?.pageIndex).toBe(1);
   const second = await open();
   expect(second.root().scrollTop).toBeCloseTo(978, 1);
   await second.close();
@@ -1839,7 +1839,7 @@ it('preserves the latest movement in another comic pane across a verified reload
   await first.close();
   await last.close();
   expect(write).toHaveBeenCalledTimes(2);
-  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  expect((await CbzArchive.open(state.bytes)).position?.pageIndex).toBe(1);
   plugin.unload();
 });
 
@@ -1922,14 +1922,14 @@ it('does not overwrite a newer reading position when a passively zoomed peer clo
   const first = await open();
   first.view.contentEl.querySelector<HTMLButtonElement>('[data-control=zoom-in]')?.click();
   await first.controller.saveDocument();
-  expect(new CbzArchive(state.bytes).position?.scale).toBeCloseTo(1.2);
+  expect((await CbzArchive.open(state.bytes)).position?.scale).toBeCloseTo(1.2);
   const next = await open();
   next.root().scrollTop = 1100;
   await next.controller.saveDocument();
   await next.close();
   await first.close();
   expect(write).toHaveBeenCalledTimes(2);
-  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  expect((await CbzArchive.open(state.bytes)).position?.pageIndex).toBe(1);
   plugin.unload();
 });
 
@@ -1948,7 +1948,7 @@ it('binds Mod+S to comic progress while leaving Mod+F unavailable', async () => 
   await vi.waitFor(() => {
     expect(write).toHaveBeenCalledOnce();
   });
-  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  expect((await CbzArchive.open(state.bytes)).position?.pageIndex).toBe(1);
   await current.close();
   expect(write).toHaveBeenCalledOnce();
   plugin.unload();

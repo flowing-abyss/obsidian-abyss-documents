@@ -1955,7 +1955,7 @@ export class ReaderController {
 
   private restoreReader(state: ReaderResumeState): void {
     if (state.readingMode) this.setReadingMode(true);
-    if (state.tab !== undefined) this.openSidebar(state.tab, state.focused);
+    if (state.tab !== undefined) this.openSidebar(state.tab, state.focused, state.location);
     if (state.query.length > 0) this.shell?.sidebar?.searchPanel?.restoreQuery(state.query);
     if (state.focused && state.tab === undefined) this.viewport?.focus();
     this.restorePosition(state);
@@ -2446,7 +2446,7 @@ export class ReaderController {
   ): void {
     switch (intent.type) {
       case 'toggle-sidebar':
-        this.toggleSidebar();
+        this.toggleSidebar(intent.focus);
         return;
       case 'open-sidebar':
         this.openSidebar(intent.tab);
@@ -2937,13 +2937,13 @@ export class ReaderController {
     });
   }
 
-  private toggleSidebar(): void {
+  private toggleSidebar(focus = true): void {
     const shell = this.shell;
     if (shell === null) return;
     if (shell.sidebar?.isOpen === true) shell.closeSidebar();
     else {
       const tab = shell.sidebar?.activeTab ?? shell.features.tabs[0];
-      if (tab !== undefined) this.openSidebar(tab);
+      if (tab !== undefined) this.openSidebar(tab, focus);
     }
   }
 
@@ -3141,11 +3141,16 @@ export class ReaderController {
   private previewOptions(
     session: DocumentSession,
     shell: ReaderShell,
+    resume?: DocumentLocation,
   ): ReaderSidebarCallbacks['previews'] {
     if (!shell.features.tabs.includes('previews') || session.renderPagePreview === undefined)
       return undefined;
     return {
       count: session.descriptor.pageCount,
+      initialPage:
+        resume === undefined
+          ? this.currentPageIndex
+          : destinationFor(resume, session.descriptor.pageCount).target,
       render: session.renderPagePreview.bind(session),
       navigate: (pageIndex) => {
         if (
@@ -3158,14 +3163,14 @@ export class ReaderController {
     };
   }
 
-  private openSidebar(tab: ReaderSidebarTab, focus = true): void {
+  private openSidebar(tab: ReaderSidebarTab, focus = true, resume?: DocumentLocation): void {
     const shell = this.shell;
     const session = this.session;
     const viewport = this.viewport;
     if (shell === null || session === null || viewport === null) return;
     if (!shell.features.tabs.includes(tab)) return;
     const callbacks: ReaderSidebarCallbacks = {
-      previews: this.previewOptions(session, shell),
+      previews: this.previewOptions(session, shell, resume),
       annotationReadOnly: this.annotationInteractionController === null,
       ...annotationColorLabels(this.annotationPalette()),
       onClose: () => {
@@ -3215,7 +3220,6 @@ export class ReaderController {
       },
     };
     shell.openSidebar(tab, callbacks, focus);
-    shell.sidebar?.previews?.setCurrentPage(this.currentPageIndex);
     this.syncSidebar(shell, session, tab);
   }
 

@@ -116,7 +116,7 @@ it.each([
   );
   expect(f.post).not.toHaveBeenCalled();
   const result = await offer.run(f.signal);
-  const archive = new CbzArchive(new Uint8Array(f.content(result.file)));
+  const archive = await CbzArchive.open(new Uint8Array(f.content(result.file)));
   expect(archive.pages).toHaveLength(2);
   archive.destroy();
   expect(f.terminate).toHaveBeenCalledOnce();
@@ -174,6 +174,21 @@ it.each(['cancel', 'error'])(
   },
 );
 const truncated = { name: '1.png', data: comicImage.slice(0, 24) };
+it('services cancellation between failing decode attempts before creating a copy', async () => {
+  const pages = Array.from({ length: 80 }, (_, i) => ({ ...truncated, name: `${i}.png` }));
+  const f = fixture('book.cbr', archive(pages));
+  f.decode.mockRejectedValue(new Error('Truncated PNG')).mockImplementationOnce(async () => {
+    window.setTimeout(() => {
+      f.abort.abort();
+    }, 0);
+    throw new Error('Truncated PNG');
+  });
+  await expect((await f.offer()).run(f.signal)).rejects.toThrow(/cancel/);
+  expect(f.decode.mock.calls.length).toBeLessThan(pages.length);
+  expect(f.createBinary).not.toHaveBeenCalled();
+  expect(f.trash).not.toHaveBeenCalled();
+});
+
 it('keeps the original and refuses a CRC-valid archive when the only image cannot decode', async () => {
   const f = fixture('book.cbr', archive([truncated]));
   f.decode.mockRejectedValue(new Error('Truncated PNG'));
@@ -205,7 +220,7 @@ it('checks images in the initiating window until one decodes and keeps every pag
     expect(checked).toHaveLength(2);
     expect(checked.every((image) => !image.hasAttribute('src'))).toBe(true);
     expect(released.slice(1)).toEqual(['blob:image/png/24', `blob:image/png/${comicImage.length}`]);
-    const saved = new CbzArchive(new Uint8Array(f.content(copy.file)));
+    const saved = await CbzArchive.open(new Uint8Array(f.content(copy.file)));
     expect(saved.pages.map((page) => page.name)).toEqual(['1.png', '2.png', '3.png']);
     saved.destroy();
     await copy.trashOriginal(f.signal);

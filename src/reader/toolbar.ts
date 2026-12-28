@@ -25,7 +25,7 @@ export type ReaderToolbarIntent =
     }
   | { readonly type: 'ocr' }
   | { readonly type: 'toggle-image-inversion' }
-  | { readonly type: 'toggle-sidebar' }
+  | { readonly type: 'toggle-sidebar'; readonly focus?: boolean }
   | { readonly type: 'go-to-page'; readonly pageIndex: number }
   | { readonly type: 'go-to-fraction'; readonly fraction: number }
   | { readonly type: 'previous-page' }
@@ -100,8 +100,11 @@ export class ReaderToolbar {
 
     this.sidebarButton = this.iconButton('sidebar', 'Toggle sidebar', 'panel-left', left);
     this.sidebarButton.setAttribute('aria-pressed', 'false');
-    this.listen(this.sidebarButton, 'click', () => {
-      this.onIntent({ type: 'toggle-sidebar' });
+    this.listen(this.sidebarButton, 'click', (event) => {
+      const { tabs } = this.available;
+      if (event.detail > 0 && tabs.length === 1 && tabs[0] === 'previews')
+        this.onIntent({ type: 'toggle-sidebar', focus: false });
+      else this.onIntent({ type: 'toggle-sidebar' });
     });
 
     const navigation = center.createDiv({ cls: 'abyss-reader-toolbar-navigation' });

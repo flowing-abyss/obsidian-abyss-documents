@@ -2004,6 +2004,16 @@
   height: 100%;
 }
 
+.abyss-documents > .abyss-conversion-opening {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-content: center;
+  color: var(--text-normal);
+  pointer-events: none;
+}
+
 .abyss-documents [data-reader-import] {
   display: flex;
   box-sizing: border-box;

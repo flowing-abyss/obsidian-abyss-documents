@@ -83,38 +83,35 @@ function png(v: DataView): Dimensions {
   );
   return { width: v.getUint32(16), height: v.getUint32(20) };
 }
-function header(bytes: Uint8Array, format: string): Dimensions {
-  const v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  switch (format) {
-    case 'jpg':
-    case 'jpeg':
-      return jpeg(v);
-    case 'webp':
-      return webp(v);
-    case 'bmp':
-      requireImage(v.getUint16(0) === 0x424d && v.getUint32(14, true) >= 40);
-      return { width: v.getInt32(18, true), height: Math.abs(v.getInt32(22, true)) };
-    case 'gif':
-      requireImage(v.getUint32(0) === 0x47494638 && [0x3761, 0x3961].includes(v.getUint16(4)));
-      return { width: v.getUint16(6, true), height: v.getUint16(8, true) };
-    case 'png':
-      return png(v);
-    default:
-      throw new ComicError('This image format is unsupported.');
-  }
-}
+type Header = (view: DataView) => Dimensions;
+const headers: Record<string, Header> = {
+  jpg: jpeg,
+  jpeg,
+  webp,
+  png,
+  bmp(v) {
+    requireImage(v.getUint16(0) === 0x424d && v.getUint32(14, true) >= 40);
+    return { width: v.getInt32(18, true), height: Math.abs(v.getInt32(22, true)) };
+  },
+  gif(v) {
+    requireImage(v.getUint32(0) === 0x47494638 && [0x3761, 0x3961].includes(v.getUint16(4)));
+    return { width: v.getUint16(6, true), height: v.getUint16(8, true) };
+  },
+};
 
-function measure(page: ComicPage, bytes: Uint8Array): void {
-  const { width, height } = header(bytes, page.format);
+function measure(page: ComicPage, bytes: Uint8Array, header: Header): void {
+  const { width, height } = header(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
   requireImage(width > 0 && height > 0 && width * height <= 32_000_000);
   Object.assign(page, { width, height });
 }
 
 function raster(page: ComicPage, entry: Entry): Uint8Array<ArrayBuffer> {
+  const header = headers[page.format];
+  if (header === undefined) throw new ComicError('This image format is unsupported.');
   try {
     // Blob snapshots its input synchronously. Borrow stored entries until that copy.
     const data = extract(entry, true);
-    measure(page, data);
+    measure(page, data, header);
     return data;
   } catch {
     throw new ComicError('Unable to read this image. It may be damaged, too large or unsupported.');
@@ -199,30 +196,35 @@ function slots(entries: Iterable<Entry>): Slot[] {
   return result.sort(compare);
 }
 
-function inspect(sorted: Slot[]): void {
+async function inspect(sorted: Slot[], failed: (size: number) => Promise<void>): Promise<void> {
   let usable = false;
   for (const { page, entry } of sorted) {
+    const header = headers[page.format];
+    if (header === undefined) continue;
     try {
       if (!usable) {
         raster(page, entry);
         usable = true;
-      } else if (entry.method === 0) measure(page, entry.data);
+      } else if (entry.method === 0) measure(page, entry.data, header);
     } catch {
-      // Preserve the ordinal even if this particular page cannot be shown.
+      await failed(Math.max(entry.size, entry.data.length));
     }
   }
   if (!usable) throw new ComicError('No readable comic pages were found.');
 }
 
-export function openComicBook(
+export async function openComicBook(
   entries: Iterable<Entry>,
   name: string,
-): ComicBook & {
-  pages: ComicPage[];
-  blob(index: number): Promise<Blob>;
-} {
+  failed: (size: number) => Promise<void>,
+): Promise<
+  ComicBook & {
+    pages: ComicPage[];
+    blob(index: number): Promise<Blob>;
+  }
+> {
   const sorted = slots(entries);
-  inspect(sorted);
+  await inspect(sorted, failed);
   const files = new Map(
     sorted.map(({ entry, page }, i) => [`${String(i).padStart(6, '0')}.jpg`, { entry, page }]),
   );

@@ -1,11 +1,12 @@
 import type { OutlineItem } from '../../document-core/document.js';
 import { ComicError, openComicBook, type ComicPage } from './cbz-book.js';
+import { comicPageBreaks } from './cbz-io.js';
 import { ComicProgress, type ComicPosition } from './cbz-position.js';
 import { extract, indexZip, type Entry } from './epub-zip.js';
 import { decodeFb2 } from './fb2-encoding.js';
 
 export { ComicError };
-type Book = ReturnType<typeof openComicBook>;
+type Book = Awaited<ReturnType<typeof openComicBook>>;
 
 function metadata(entry: Entry | undefined): Element | null {
   if (entry === undefined || entry.size > 1024 * 1024) return null;
@@ -59,14 +60,25 @@ export class CbzArchive {
   get position(): ComicPosition | null {
     return this.progress.position;
   }
-  private book: Book;
   private progress: ComicProgress;
   get bytes(): Uint8Array {
     return this.progress.bytes;
   }
-  constructor(bytes: Uint8Array, name = 'Comic') {
+  static async open(
+    bytes: Uint8Array,
+    signal = new AbortController().signal,
+    name = 'Comic',
+  ): Promise<CbzArchive> {
+    signal.throwIfAborted();
     const index = parse(bytes);
-    this.book = openComicBook(index.entries.values(), name);
+    const book = await openComicBook(index.entries.values(), name, comicPageBreaks(signal));
+    return new CbzArchive(bytes, index, book);
+  }
+  private constructor(
+    bytes: Uint8Array,
+    index: ReturnType<typeof indexZip>,
+    private book: Book,
+  ) {
     const root = metadata(
       [...index.entries.values()].find((e) => e.name.toLowerCase() === 'comicinfo.xml'),
     );

@@ -8431,6 +8431,83 @@ describe('ReaderController', () => {
     });
   });
 
+  describe('preview-only sidebar', () => {
+    function previewSession(file: TFile, view: ReturnType<typeof viewport>) {
+      const doc = session(file.path, view);
+      Object.assign(doc.value, {
+        descriptor: { ...doc.value.descriptor, pageCount: view.value.pageCount },
+        capabilities: new Set(['page-navigation', 'page-previews']),
+        renderPagePreview: async () => {},
+      });
+      return doc;
+    }
+
+    async function openPreviews() {
+      const [file] = files('Books/Pages.cbz');
+      if (file === undefined) throw new Error('Expected file');
+      const view = viewport(40);
+      const adapter = adapterFor(file.path, previewSession(file, view));
+      const shell = capturingShellFactory();
+      const controller = new ReaderController(
+        new DocumentAdapterRegistry([adapter.value]),
+        shell.createShell,
+      );
+      const host = document.body.createDiv();
+      await controller.open(file, host);
+      view.emit({ type: 'page-change', pageIndex: 12 });
+      const toggle = shell.created.toolbar.sidebarButton;
+      toggle.focus();
+      return { file, host, adapter, view, shell, controller, toggle };
+    }
+
+    it('starts keyboard navigation at the current page on the first opening', async () => {
+      const { toggle, controller, host } = await openPreviews();
+      toggle.click();
+      expect(document.activeElement?.getAttribute('data-page-index')).toBe('12');
+      expect(document.activeElement?.getAttribute('aria-current')).toBe('page');
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+      );
+      expect(document.activeElement?.getAttribute('data-page-index')).toBe('13');
+      await controller.close();
+      host.remove();
+    });
+
+    it('reveals the current preview without taking focus on a pointer click', async () => {
+      const { toggle, controller, host } = await openPreviews();
+      toggle.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+      expect(document.activeElement).toBe(toggle);
+      expect(
+        host.querySelector('[aria-current="page"][tabindex="0"]')?.getAttribute('data-page-index'),
+      ).toBe('12');
+      await controller.close();
+      host.remove();
+    });
+
+    it.each([true, false])(
+      'seeds the resumed page before passive navigation with focus %s',
+      async (active) => {
+        const { toggle, controller, host, view, adapter, file } = await openPreviews();
+        toggle.click();
+        const elsewhere = document.body.createEl('button');
+        if (!active) elsewhere.focus();
+        Object.assign(view.value, { resumeLocation: { pageIndex: 23 } });
+        const next = viewport(40);
+        Object.assign(next.value, { restoreReadingAnchor: vi.fn() });
+        adapter.open.mockResolvedValueOnce(previewSession(file, next).value);
+        file.stat.mtime += 10;
+        await controller.refreshChangedFile(file);
+        expect(next.goTo).toHaveBeenCalledWith({ pageIndex: 23 }, { passive: true });
+        const stop = host.querySelector('[aria-current="page"][tabindex="0"]');
+        expect(stop?.getAttribute('data-page-index')).toBe('23');
+        expect(document.activeElement).toBe(active ? stop : elsewhere);
+        await controller.close();
+        elsewhere.remove();
+        host.remove();
+      },
+    );
+  });
+
   it('refreshes an externally edited file at the same location, zoom and sidebar query', async () => {
     const [pdf] = files('Books/Updated.pdf');
     if (pdf === undefined) throw new Error('Expected file');

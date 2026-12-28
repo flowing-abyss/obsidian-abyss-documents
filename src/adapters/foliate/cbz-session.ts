@@ -9,7 +9,7 @@ import { DocumentOpenError } from '../../document-core/errors.js';
 import type { BaseToken } from '../../document-core/save-coordinator.js';
 import { conversionOffer, localConversion, type ComicVault } from './cbr-import.js';
 import { CbzArchive, ComicError } from './cbz-archive.js';
-import { checkSize, comicLimits, MiB, readComic } from './cbz-io.js';
+import { checkComicFile, checkSize, comicLimits, MiB, readComic } from './cbz-io.js';
 import { ComicAnchors } from './cbz-layout.js';
 import { CbzSave } from './cbz-save.js';
 import { ComicRaster, ComicViewport } from './cbz-viewport.js';
@@ -58,7 +58,15 @@ export class ComicAdapter implements DocumentAdapter {
         throw new ComicError(`RAR5 import is unsupported. ${localConversion}`);
       if (container === 'rar4')
         throw conversionOffer(this.vault, { file, path, token }, comicLimits().import * MiB);
-      return this.session(file, new CbzArchive(bytes, file.name), token);
+      const archive = await CbzArchive.open(bytes, signal, file.name);
+      try {
+        signal.throwIfAborted();
+        checkComicFile(this.vault, file, path, token);
+        return this.session(file, archive, token);
+      } catch (cause) {
+        archive.destroy();
+        throw cause;
+      }
     } catch (cause) {
       signal.throwIfAborted();
       if (cause instanceof DocumentOpenError) throw cause;

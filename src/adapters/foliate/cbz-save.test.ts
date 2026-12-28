@@ -1,5 +1,5 @@
 import { App, TFile } from 'obsidian-test-mocks/obsidian';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   DocumentSaveCoordinator,
   SaveConflictError,
@@ -10,6 +10,7 @@ import { CbzArchive, ComicError } from './cbz-archive.js';
 import { comicZip } from './cbz-fixture.test-support.js';
 import type { ComicPosition } from './cbz-position.js';
 import { CbzSave } from './cbz-save.js';
+import * as zip from './epub-zip.js';
 
 const signal = new AbortController().signal;
 const position: ComicPosition = {
@@ -56,7 +57,7 @@ async function setup(bytes: Uint8Array = comicZip()) {
   const revisions: number[] = [];
   const baseToken = await baseTokenFor(bytes, f.stat.mtime);
   const source = new CbzSave(
-    new CbzArchive(bytes),
+    await CbzArchive.open(bytes),
     baseToken,
     (loc) => (loc.coordinateSpace === 'text' ? null : state.current),
     (n) => revisions.push(n),
@@ -88,7 +89,7 @@ it('saves exactly the queued snapshot, keeping a newer zoom and location pending
     queue();
   };
   await save();
-  const first = new CbzArchive(state.bytes);
+  const first = await CbzArchive.open(state.bytes);
   expect(first.position?.x).toBeCloseTo(0.33, 9);
   expect(first.position?.scale).toBe('page-fit');
   expect(source.isDirty).toBe(true);
@@ -97,7 +98,7 @@ it('saves exactly the queued snapshot, keeping a newer zoom and location pending
   expect(source.baseToken).toEqual(await baseTokenFor(state.bytes, f.stat.mtime));
   await save();
   expect(source.isDirty).toBe(false);
-  expect(new CbzArchive(state.bytes).position).toMatchObject({ pageIndex: 0, scale: 2.5 });
+  expect((await CbzArchive.open(state.bytes)).position).toMatchObject({ pageIndex: 0, scale: 2.5 });
   expect(state.bytes).toHaveLength(first.bytes.length);
   queue();
   expect(revisions).toEqual([1, 2]);
@@ -111,7 +112,7 @@ it('refuses overwrite, stale rebase, and same-length XML, image and position rep
     );
     pixel[16] = red;
     const metadata = new TextEncoder().encode(`<ComicInfo><Title>${title}</Title></ComicInfo>`);
-    return new CbzArchive(
+    return CbzArchive.open(
       comicZip([
         { name: '1.gif', data: pixel },
         { name: '2.png' },
@@ -119,10 +120,10 @@ it('refuses overwrite, stale rebase, and same-length XML, image and position rep
       ]),
     );
   }
-  const original = book('a', 255);
+  const original = await book('a', 255);
   const marked = original.write(position);
-  const xml = book('b', 255).write(position);
-  const image = book('a', 0).write(position);
+  const xml = (await book('b', 255)).write(position);
+  const image = (await book('a', 0)).write(position);
   const progress = original.write({ ...position, pageIndex: 0 });
   for (const foreign of [xml, image, progress]) {
     expect(foreign).toHaveLength(marked.length);
@@ -166,7 +167,7 @@ it.each(['write', 'readback', 'parser-reopen'])(
   async (stage) => {
     for (const original of [
       comicZip(),
-      new CbzArchive(comicZip()).write({ ...position, pageIndex: 0 }),
+      (await CbzArchive.open(comicZip())).write({ ...position, pageIndex: 0 }),
     ]) {
       const { source, state, queue, save, f } = await setup(original);
       queue();
@@ -181,7 +182,7 @@ it.each(['write', 'readback', 'parser-reopen'])(
       expect(source.baseToken).toEqual(await baseTokenFor(original, f.stat.mtime));
       expect(source.isDirty).toBe(true);
       await save();
-      expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+      expect((await CbzArchive.open(state.bytes)).position?.pageIndex).toBe(1);
     }
   },
 );
@@ -257,7 +258,7 @@ it('rejects a valid replacement archive mutated after preparation, including a d
   queue();
   const prepared = await source.prepare(1, signal);
   const before = prepared.bytes.slice();
-  const substituted = new CbzArchive(comicZip()).write({ ...position, pageIndex: 0 });
+  const substituted = (await CbzArchive.open(comicZip())).write({ ...position, pageIndex: 0 });
   prepared.bytes.set(substituted);
   await expect(source.verify(substituted, signal)).rejects.toBeInstanceOf(ComicError);
   prepared.bytes.set(before);
@@ -267,7 +268,7 @@ it('rejects a valid replacement archive mutated after preparation, including a d
 });
 
 it('does not acknowledge a vault write that mutates its input back to the marked preimage', async () => {
-  const original = new CbzArchive(comicZip()).write({ ...position, pageIndex: 0 });
+  const original = (await CbzArchive.open(comicZip())).write({ ...position, pageIndex: 0 });
   const { source, state, queue, save, f } = await setup(original);
   queue();
   state.onWrite = (attempt) => {
@@ -279,7 +280,7 @@ it('does not acknowledge a vault write that mutates its input back to the marked
   expect(source.isDirty).toBe(true);
   expect(source.baseToken).toEqual(await baseTokenFor(original, f.stat.mtime));
   await save();
-  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  expect((await CbzArchive.open(state.bytes)).position?.pageIndex).toBe(1);
 });
 
 it('round trips half-step fractions on the page and viewport grids without requeuing', async () => {
@@ -288,7 +289,7 @@ it('round trips half-step fractions on the page and viewport grids without reque
   state.current = { ...position, x: fraction, y: fraction, viewX: fraction, viewY: fraction };
   queue();
   await save();
-  const saved = new CbzArchive(state.bytes).position;
+  const saved = (await CbzArchive.open(state.bytes)).position;
   expect(saved).toMatchObject({
     x: 721398528 / 4294967295,
     y: 721398528 / 4294967295,
@@ -300,6 +301,25 @@ it('round trips half-step fractions on the page and viewport grids without reque
   reopened.queue();
   expect(reopened.source.isDirty).toBe(false);
   expect(source.isDirty).toBe(false);
+});
+
+it('cancels a save during the scan for a readable page without publishing it', async () => {
+  const bad = Array.from({ length: 80 }, (_, i) => ({ name: `${i}.png`, crc: 1 }));
+  const { source, state, queue } = await setup(comicZip([...bad, { name: '80.png' }]));
+  state.current = { ...position, pageIndex: 80 };
+  queue();
+  const cancel = new AbortController();
+  const real = zip.extract;
+  const extract = vi.spyOn(zip, 'extract').mockImplementationOnce((...args) => {
+    window.setTimeout(() => {
+      cancel.abort();
+    }, 0);
+    return real(...args);
+  });
+  await expect(source.prepare(1, cancel.signal)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(extract.mock.calls.length).toBeLessThan(bad.length);
+  expect(state.writes).toBe(0);
+  expect(source.isDirty).toBe(true);
 });
 
 it('services cancellation before preparing a large positional update without detaching the live book', async () => {
@@ -330,11 +350,11 @@ it('keeps the original and the verified readback isolated from a retained vault 
   await save();
   input?.fill(0);
   expect(source.recoveryBytes).toEqual(state.bytes);
-  expect(new CbzArchive(source.recoveryBytes).position?.pageIndex).toBe(1);
+  expect((await CbzArchive.open(source.recoveryBytes)).position?.pageIndex).toBe(1);
   state.current.x = 0.1;
   queue();
   await save();
-  expect(new CbzArchive(state.bytes).position?.x).toBeCloseTo(0.1);
+  expect((await CbzArchive.open(state.bytes)).position?.x).toBeCloseTo(0.1);
 });
 it('refuses writes when another file replaces the vault path before publication', async () => {
   const { source, state, queue, f, coordinator } = await setup();
@@ -438,7 +458,7 @@ it('keeps sealed candidate authority for manual recovery if both writes detach a
 it('never accepts a rejected, overwritten input as permission to roll back a third version', async () => {
   const { state, f, queue, save, coordinator } = await setup();
   queue();
-  const foreign = new CbzArchive(comicZip()).write({ ...position, pageIndex: 0 });
+  const foreign = (await CbzArchive.open(comicZip())).write({ ...position, pageIndex: 0 });
   state.onWrite = (input) => {
     if (state.writes !== 1) return;
     state.bytes = foreign.slice();
@@ -471,7 +491,7 @@ it('retries rollback only over the confirmed damaged write after the vault accep
   const damaged = state.bytes.slice();
   const acknowledged = await coordinator.inspectRecovery(error, signal);
   expect(acknowledged).toEqual(await baseTokenFor(damaged, f.stat.mtime));
-  const foreign = new CbzArchive(original).write({ ...position, pageIndex: 0 });
+  const foreign = (await CbzArchive.open(original)).write({ ...position, pageIndex: 0 });
   state.bytes.set(foreign);
   await expect(coordinator.inspectRecovery(error, signal)).rejects.toBeInstanceOf(
     SaveConflictError,
@@ -488,7 +508,7 @@ it('retries rollback only over the confirmed damaged write after the vault accep
 });
 
 it('does not authorize damaged bytes when an unchanged candidate skipped publication', async () => {
-  const original = new CbzArchive(comicZip()).write(position);
+  const original = (await CbzArchive.open(comicZip())).write(position);
   const { source, state, f, queue, coordinator } = await setup(original);
   state.current.x = 0.5;
   queue();

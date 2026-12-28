@@ -39,8 +39,12 @@ function matches(a: BaseToken, b: BaseToken): boolean {
   return a.byteSize === b.byteSize && a.sha256 === b.sha256;
 }
 
-async function reopen(bytes: Uint8Array, point: ComicPosition): Promise<CbzArchive> {
-  const reopened = new CbzArchive(bytes);
+async function reopen(
+  bytes: Uint8Array,
+  point: ComicPosition,
+  signal?: AbortSignal,
+): Promise<CbzArchive> {
+  const reopened = await CbzArchive.open(bytes, signal);
   try {
     await checkPage(reopened, point);
     return reopened;
@@ -54,8 +58,8 @@ function verifyRevision(before: BaseToken, expected: BaseToken, point: ComicPosi
   return async (bytes, signal) => {
     signal.throwIfAborted();
     const actual = await baseTokenFor(bytes, expected.mtime);
-    if (matches(before, actual)) new CbzArchive(bytes).destroy();
-    else if (matches(expected, actual)) (await reopen(bytes, point)).destroy();
+    if (matches(before, actual)) (await CbzArchive.open(bytes, signal)).destroy();
+    else if (matches(expected, actual)) (await reopen(bytes, point, signal)).destroy();
     else throw new ComicError('Unexpected comic data during verification.');
     signal.throwIfAborted();
   };
@@ -119,7 +123,7 @@ export class CbzSave implements NativeEditableSaveSession {
     const updated = archive.write(point, snapshot.bytes);
     const { bytes, token: expected } = await hashComic(updated, baseToken.mtime, signal);
     signal.throwIfAborted();
-    const next = await reopen(bytes, point);
+    const next = await reopen(bytes, point, signal);
     try {
       if (!archive.sameDirectory(next)) throw new ComicError('The comic changed while saving.');
       signal.throwIfAborted();

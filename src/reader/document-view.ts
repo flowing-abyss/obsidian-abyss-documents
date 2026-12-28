@@ -86,6 +86,18 @@ interface ImportFailure {
   aborted: boolean;
 }
 const openingCopies = new WeakMap<WorkspaceLeaf, OpeningCopy>();
+const OPENING_COPY = 'Opening…';
+
+function showOpeningCopy(host: HTMLElement, signal: AbortSignal): () => void {
+  const status = host.createDiv({ cls: 'abyss-conversion-opening', attr: { role: 'status' } });
+  status.textContent = OPENING_COPY;
+  const clear = (): void => {
+    signal.removeEventListener('abort', clear);
+    status.remove();
+  };
+  signal.addEventListener('abort', clear, { once: true });
+  return clear;
+}
 
 interface ImportControls {
   choice: HTMLSelectElement;
@@ -161,7 +173,7 @@ function showImportProgress(
     reading: 'Reading…',
     verifying: 'Verifying…',
     saving: 'Saving…',
-    opening: 'Opening…',
+    opening: OPENING_COPY,
   }[update.stage];
 }
 
@@ -347,19 +359,26 @@ export class AbyssDocumentView extends FileView {
   override async onLoadFile(file: TFile): Promise<void> {
     this.stopImport();
     const pendingCopy = openingCopies.get(this.leaf);
+    let clearOpening: (() => void) | undefined;
     if (pendingCopy !== undefined) {
       if (pendingCopy.file !== file || pendingCopy.view !== undefined)
         pendingCopy.operation.abort();
       else {
         pendingCopy.view = this;
         this.importOperation = pendingCopy.operation;
+        if (!pendingCopy.operation.signal.aborted)
+          clearOpening = showOpeningCopy(this.contentEl, pendingCopy.operation.signal);
       }
     }
     const generation = ++this.loadGeneration;
-    await super.onLoadFile(file);
-    const pending = closingFiles.get(file);
-    if (pending !== undefined) await Promise.allSettled(pending);
-    await this.openAtBoundary(file, generation);
+    try {
+      await super.onLoadFile(file);
+      const pending = closingFiles.get(file);
+      if (pending !== undefined) await Promise.allSettled(pending);
+      await this.openAtBoundary(file, generation);
+    } finally {
+      clearOpening?.();
+    }
   }
 
   override async setState(

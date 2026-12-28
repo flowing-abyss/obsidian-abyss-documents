@@ -5,6 +5,7 @@ import { VirtualList } from './virtual-list.js';
 
 export interface PagePreviewOptions {
   count: number;
+  initialPage?: number;
   render(index: number, canvas: HTMLCanvasElement, signal: AbortSignal): Promise<void>;
   navigate(index: number): void;
 }
@@ -20,7 +21,7 @@ export class PagePreviews extends Component {
   readonly root: HTMLElement;
   private readonly virtual: VirtualList;
   private readonly pages = new Map<number, Preview>();
-  private current = 0;
+  private current: number;
   private visible = false;
   private running = 0;
   private queue: number[] = [];
@@ -30,6 +31,7 @@ export class PagePreviews extends Component {
     private readonly options: PagePreviewOptions,
   ) {
     super();
+    this.current = options.initialPage ?? 0;
     this.load();
     this.root = host.createDiv({
       cls: 'abyss-page-previews',

@@ -48,8 +48,8 @@ function strip(saved: Uint8Array) {
   return clean;
 }
 
-it('writes the v1 field in little endian and round trips all untouched bytes across 50 moves', () => {
-  let original = new CbzArchive(bytes);
+it('writes the v1 field in little endian and round trips all untouched bytes across 50 moves', async () => {
+  let original = await CbzArchive.open(bytes);
   expect(original.position).toBeNull();
   const saved = original.write(position);
   expect(saved).toHaveLength(bytes.length + 32);
@@ -89,13 +89,13 @@ it('writes the v1 field in little endian and round trips all untouched bytes acr
   expect(header.getUint32(28, true)).toBe(checksum(field.subarray(4, 28)));
   expect(strip(saved)).toEqual(bytes);
   expect(unzipSync(saved)).toEqual(unzipSync(bytes));
-  original = new CbzArchive(saved);
+  original = await CbzArchive.open(saved);
   for (let i = 0; i < 50; i++) {
     const next = { ...position, pageIndex: i % 2 };
     const updated = original.write(next);
     expect(updated).toHaveLength(saved.length);
     expect(strip(updated)).toEqual(bytes);
-    original = new CbzArchive(updated);
+    original = await CbzArchive.open(updated);
     expect(original.position).toMatchObject({ pageIndex: i % 2, scale: 1.234, viewY: 1 });
     expect(original.position?.viewX).toBeCloseTo(0.5, 4);
     expect(original.position?.x).toBeCloseTo(0.25, 9);
@@ -103,11 +103,11 @@ it('writes the v1 field in little endian and round trips all untouched bytes acr
   }
 });
 
-it('round trips each fit mode and refuses invalid snapshots', () => {
-  const archive = new CbzArchive(bytes);
+it('round trips each fit mode and refuses invalid snapshots', async () => {
+  const archive = await CbzArchive.open(bytes);
   for (const scale of ['page-width', 'page-fit', 'page-height'] as const) {
     const updated = archive.write({ ...position, scale });
-    expect(new CbzArchive(updated).position?.scale).toBe(scale);
+    expect((await CbzArchive.open(updated)).position?.scale).toBe(scale);
   }
   for (const patch of [
     { pageIndex: -1 },
@@ -121,8 +121,8 @@ it('round trips each fit mode and refuses invalid snapshots', () => {
   }
 });
 
-it('protects collisions, stale or future fields, duplicate and local records and ZIP64', () => {
-  const saved = new CbzArchive(bytes).write(position);
+it('protects collisions, stale or future fields, duplicate and local records and ZIP64', async () => {
+  const saved = (await CbzArchive.open(bytes)).write(position);
   const at = markerAt(saved);
   const valid = saved.slice(at, at + 32);
   const foreign = Uint8Array.of(208, 168, 1, 0, 7);
@@ -141,37 +141,40 @@ it('protects collisions, stale or future fields, duplicate and local records and
     { extra: Uint8Array.of(1, 0, 0, 0) },
   ];
   for (const patch of fixtures) {
-    const archive = new CbzArchive(comicZip([{ name: '1.png' }, { name: '2.png', ...patch }]));
+    const archive = await CbzArchive.open(
+      comicZip([{ name: '1.png' }, { name: '2.png', ...patch }]),
+    );
     expect(archive.position).toBeNull();
     expect(archive.warning).toBeTruthy();
     expect(archive.writable).toBe(false);
     expect(() => archive.write(position)).toThrow();
   }
-  expect(new CbzArchive(comicZip([{ name: '1.png', extra: valid }])).writable).toBe(false);
+  expect((await CbzArchive.open(comicZip([{ name: '1.png', extra: valid }]))).writable).toBe(false);
   expect(
-    new CbzArchive(comicZip([{ name: '1.png' }, { name: '2.txt', extra: valid }])).writable,
+    (await CbzArchive.open(comicZip([{ name: '1.png' }, { name: '2.txt', extra: valid }])))
+      .writable,
   ).toBe(false);
 });
 
-it('guards the full central header at 65,535 bytes with the marker included', () => {
+it('guards the full central header at 65,535 bytes with the marker included', async () => {
   const boundary = 65535 - 46 - 5 - 32;
   const book = (n: number) =>
-    new CbzArchive(comicZip([{ name: '1.png' }, { name: '2.png', comment: 'c'.repeat(n) }]));
-  const saved = book(boundary).write(position);
-  expect(new CbzArchive(saved).writable).toBe(true);
-  expect(book(boundary + 1).writable).toBe(false);
+    CbzArchive.open(comicZip([{ name: '1.png' }, { name: '2.png', comment: 'c'.repeat(n) }]));
+  const saved = (await book(boundary)).write(position);
+  expect((await CbzArchive.open(saved)).writable).toBe(true);
+  expect((await book(boundary + 1)).writable).toBe(false);
 });
 
 // Leave the two zero-filled Store attachments sparse so this boundary test
 // does not need multiple fully materialized mobile-size buffers.
-function padded(length: number, marked: boolean): CbzArchive {
+async function padded(length: number, marked: boolean): Promise<CbzArchive> {
   const zip = comicZip([
     { name: '1.png' },
     { name: '2.png' },
     { name: 'a', data: new Uint8Array() },
     { name: 'b', data: new Uint8Array() },
   ]);
-  const small = marked ? new CbzArchive(zip).write(position) : zip;
+  const small = marked ? (await CbzArchive.open(zip)).write(position) : zip;
   const { entries, trailer } = indexZip(small, 'cbz');
   const bytes = new Uint8Array(length);
   const view = new DataView(bytes.buffer);
@@ -196,21 +199,21 @@ function padded(length: number, marked: boolean): CbzArchive {
   bytes.set(trailer, length - trailer.length);
   const offset = length - trailer.length + 16;
   view.setUint32(offset, view.getUint32(offset, true) + padding, true);
-  return new CbzArchive(bytes);
+  return CbzArchive.open(bytes);
 }
-it('charges the 32-byte marker exactly once at the mobile write ceiling', () => {
+it('charges the 32-byte marker exactly once at the mobile write ceiling', async () => {
   const { isMobile, isAndroidApp } = Platform;
   Object.assign(Platform, { isMobile: true, isAndroidApp: false });
   try {
     const max = 128 * 1024 ** 2;
-    expect(padded(max - 32, false).writable).toBe(true);
-    const tooBig = padded(max - 31, false);
+    expect((await padded(max - 32, false)).writable).toBe(true);
+    const tooBig = await padded(max - 31, false);
     expect(tooBig.warning).toContain('128 MiB');
     expect(() => tooBig.write(position)).toThrow();
-    const marked = padded(max, true);
+    const marked = await padded(max, true);
     expect(marked.position?.pageIndex).toBe(1);
     expect(marked.writable).toBe(true);
-    expect(padded(max + 1, true).writable).toBe(false);
+    expect((await padded(max + 1, true)).writable).toBe(false);
   } finally {
     Object.assign(Platform, { isMobile, isAndroidApp });
   }

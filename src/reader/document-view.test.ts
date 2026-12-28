@@ -850,6 +850,57 @@ describe('in-reader conversion', () => {
     expect(f.trashOriginal).not.toHaveBeenCalled();
   });
 
+  it.each(['ready', 'failed', 'switched', 'unloaded'])(
+    'carries the opening status through a replacement view mount until %s',
+    async (outcome) => {
+      const f = await conversion();
+      const leaf = f.view.leaf;
+      const mounted = deferred<undefined>();
+      const mounting = deferred<AbyssDocumentView>();
+      f.open.mockImplementationOnce(async (next) => {
+        await f.view.onUnloadFile(f.file);
+        f.view.unload();
+        const view = new AbyssDocumentView(leaf, { createController: () => f.controls.reader });
+        Object.assign(leaf, { view });
+        f.active.mockReturnValue(view);
+        view.load();
+        document.body.append(view.contentEl);
+        f.controls.open.mockImplementationOnce(async () => {
+          mounting.resolve(view);
+          return mounted.promise;
+        });
+        await view.setState({ file: next.path }, { history: false });
+      });
+      f.select('replace');
+      f.convert.click();
+      const replacement = await mounting.promise;
+      try {
+        expect(f.view.contentEl.contains(f.panel)).toBe(false);
+        const status = replacement.contentEl.querySelector('[role=status]');
+        expect(status?.textContent ?? '').toMatch(/Opening/);
+        expect(status?.isConnected).toBe(true);
+        expect(f.trashOriginal).not.toHaveBeenCalled();
+        if (outcome === 'switched') replacement.app.workspace.trigger('active-leaf-change', null);
+        if (outcome === 'unloaded') await replacement.onUnloadFile(f.copy);
+        if (outcome === 'switched' || outcome === 'unloaded')
+          expect(status?.isConnected).toBe(false);
+        if (outcome === 'failed') mounted.reject(new Error('Cannot open this copy'));
+        else mounted.resolve(undefined);
+        await vi.waitFor(() => {
+          expect(f.convert.disabled).toBe(false);
+        });
+        expect(status?.isConnected).toBe(false);
+        expect(f.trashOriginal).toHaveBeenCalledTimes(outcome === 'ready' ? 1 : 0);
+        if (outcome === 'failed')
+          expect(replacement.contentEl.textContent).toContain('Cannot open this copy');
+      } finally {
+        mounted.resolve(undefined);
+        replacement.unload();
+        replacement.contentEl.remove();
+      }
+    },
+  );
+
   it('moves an explicitly selected source to trash only after the new view mounts', async () => {
     const f = await conversion();
     const mount = deferred<void>();

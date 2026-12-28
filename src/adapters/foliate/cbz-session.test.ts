@@ -5,6 +5,7 @@ import { DocumentImportOffer } from '../../document-core/errors.js';
 import { CbzArchive } from './cbz-archive.js';
 import { comicZip } from './cbz-fixture.test-support.js';
 import { ComicAdapter, comicContainer, comicLimits } from './cbz-session.js';
+import * as zip from './epub-zip.js';
 
 const signal = new AbortController().signal;
 function fixture(path = 'test.cbz', bytes = comicZip()) {
@@ -22,6 +23,49 @@ function fixture(path = 'test.cbz', bytes = comicZip()) {
   });
   return { adapter, file: file.asOriginalType2__(), readBinary };
 }
+
+it.each(['cancel', 'rename'])(
+  'stops on %s while scanning damaged compressed pages',
+  async (action) => {
+    const bad = Array.from({ length: 10 }, (_, i) => ({
+      name: `${i}.png`,
+      deflate: true,
+      data: new Uint8Array(1024 ** 2),
+    }));
+    const { adapter, file } = fixture('book.cbz', comicZip([...bad, { name: '10.png' }]));
+    const controller = new AbortController();
+    const real = zip.extract;
+    const extract = vi.spyOn(zip, 'extract').mockImplementationOnce((...args) => {
+      window.setTimeout(() => {
+        if (action === 'cancel') controller.abort(new Error('Stopped'));
+        else file.path = 'other.cbz';
+      }, 0);
+      return real(...args);
+    });
+    await expect(adapter.open(file, controller.signal)).rejects.toThrow(
+      action === 'cancel' ? /Stopped/ : /changed/,
+    );
+    if (action === 'cancel') expect(extract.mock.calls.length).toBeLessThan(bad.length);
+  },
+);
+
+it('allows cancellation after one slow failure even in a tiny archive', async () => {
+  const { adapter, file } = fixture(
+    'slow.cbz',
+    comicZip([{ name: '1.png', crc: 1 }, { name: '2.png' }]),
+  );
+  const controller = new AbortController();
+  const real = zip.extract;
+  const clock = performance.now.bind(performance);
+  vi.spyOn(zip, 'extract').mockImplementationOnce((...args) => {
+    vi.spyOn(performance, 'now').mockImplementation(() => clock() + 25);
+    window.setTimeout(() => {
+      controller.abort();
+    }, 0);
+    return real(...args);
+  });
+  await expect(adapter.open(file, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+});
 
 it('opens ZIP by signature with only supported controls', async () => {
   const { adapter, file } = fixture('test.CBZ');
@@ -170,7 +214,7 @@ it('refuses to open a file renamed during read', async () => {
   await expect(adapter.open(file, signal)).rejects.toThrow(/changed/i);
 });
 it('restores a marked view on a new path and stops recording if it loses the CBZ extension', async () => {
-  const original = new CbzArchive(comicZip());
+  const original = await CbzArchive.open(comicZip());
   const bytes = original.write({ pageIndex: 1, x: 0.6, y: 0.4, viewX: 0.5, viewY: 0.5, scale: 2 });
   const { adapter, file } = fixture('copied.cbz', bytes);
   const session = await adapter.open(file, signal);

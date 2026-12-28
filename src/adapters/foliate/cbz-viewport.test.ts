@@ -38,7 +38,7 @@ async function fixture() {
     deflate: i === 1,
     data: i === 1 ? picture(400, 200) : picture(400, 800),
   }));
-  const archive = new CbzArchive(comicZip(pages));
+  const archive = await CbzArchive.open(comicZip(pages));
   const anchors = new ComicAnchors();
   const viewport = new ComicViewport(archive, anchors);
   await viewport.mount(host);
@@ -243,7 +243,7 @@ it('paints all visible miniature spreads at display resolution and upgrades on z
 it('bounds large pages across all retained canvases on a narrow tablet pane', async () => {
   size.width = 394;
   size.height = 1050;
-  const archive = new CbzArchive(
+  const archive = await CbzArchive.open(
     comicZip(
       Array.from({ length: 20 }, (_, i) => ({ name: `${i}.png`, data: picture(1600, 2400) })),
     ),
@@ -263,7 +263,7 @@ it('bounds large pages across all retained canvases on a narrow tablet pane', as
 });
 
 it('does not replace a saved point with a placeholder intersection while dimensions are unknown', async () => {
-  const archive = new CbzArchive(
+  const archive = await CbzArchive.open(
     comicZip(
       Array.from({ length: 6 }, (_, i) => ({
         name: `${i}.png`,
@@ -291,7 +291,7 @@ it.each(['page-by-page', 'continuous'] as const)(
   'reports the configured %s opening page after a short cover',
   async (scrolling) => {
     size.height = 600;
-    const archive = new CbzArchive(
+    const archive = await CbzArchive.open(
       comicZip([
         { name: '1.png', data: picture(400, 200) },
         { name: '2.png', data: picture(400, 800) },
@@ -338,7 +338,7 @@ it.each([
   async (width, direction) => {
     size.width = 394;
     const data = picture(width, width);
-    const archive = new CbzArchive(
+    const archive = await CbzArchive.open(
       comicZip([
         { name: '1.png', data },
         { name: '2.png', data },
@@ -374,7 +374,7 @@ it.each([
 it('prioritizes the requested page over previews and drops cancelled previews before the active decode finishes', async () => {
   const { isMobile } = Platform;
   Object.assign(Platform, { isMobile: true });
-  const archive = new CbzArchive(comicZip());
+  const archive = await CbzArchive.open(comicZip());
   const raster = new ComicRaster(archive);
   const canvas = host.createEl('canvas');
   let release!: () => void;
@@ -413,7 +413,7 @@ it('prioritizes the requested page over previews and drops cancelled previews be
   }
 });
 it('makes previews from active page canvases until eviction without re-decoding on sidebar shrink', async () => {
-  const archive = new CbzArchive(comicZip([{ name: '1.png', data: picture(500, 1000) }]));
+  const archive = await CbzArchive.open(comicZip([{ name: '1.png', data: picture(500, 1000) }]));
   const raster = new ComicRaster(archive);
   const viewport = new ComicViewport(archive, new ComicAnchors(), raster);
   const thumb = host.createEl('canvas');

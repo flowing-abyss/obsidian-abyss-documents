@@ -53,6 +53,21 @@ export function comicBreaks(signal: AbortSignal): () => Promise<void> {
   };
 }
 
+export function comicPageBreaks(signal: AbortSignal): (size: number) => Promise<void> {
+  const pause = comicBreaks(signal);
+  let pages = 0;
+  let bytes = 0;
+  let deadline = performance.now() + 8;
+  return async (size) => {
+    signal.throwIfAborted();
+    bytes += size;
+    if (++pages < 32 && bytes < MiB && performance.now() < deadline) return;
+    pages = bytes = 0;
+    deadline = performance.now() + 8;
+    await pause();
+  };
+}
+
 interface Desktop {
   fs: typeof fs;
   hash: crypto.Hash;
@@ -232,6 +247,20 @@ async function vaultRead(
   return hashComic(new Uint8Array(owned), mtime, signal);
 }
 
+export function checkComicFile(
+  vault: ComicReader,
+  file: TFile,
+  path: string,
+  { byteSize, mtime }: Pick<BaseToken, 'byteSize' | 'mtime'>,
+): void {
+  unchanged(
+    file.path === path &&
+      vault.getFileByPath(path) === file &&
+      file.stat.size === byteSize &&
+      file.stat.mtime === mtime,
+  );
+}
+
 export async function readComic(
   vault: ComicReader,
   file: TFile,
@@ -245,12 +274,7 @@ export async function readComic(
   const cbr = file.extension.toLowerCase() === 'cbr';
   const check = (): void => {
     signal.throwIfAborted();
-    unchanged(
-      file.path === path &&
-        vault.getFileByPath(path) === file &&
-        file.stat.size === size &&
-        file.stat.mtime === mtime,
-    );
+    checkComicFile(vault, file, path, { byteSize: size, mtime });
   };
   checkSize(size, cbr);
   check();

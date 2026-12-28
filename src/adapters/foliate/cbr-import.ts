@@ -14,6 +14,7 @@ import {
   captureLocalFiles,
   chunkSize,
   comicBreaks,
+  comicPageBreaks,
   hashComic,
   readComic,
   type ComicReader,
@@ -120,20 +121,23 @@ async function verifyReadablePage(
   owner: Window,
   signal: AbortSignal,
 ): Promise<void> {
-  const archive = new CbzArchive(zip);
+  const archive = await CbzArchive.open(zip, signal);
   const timeout = new AbortController();
   const abort = AbortSignal.any([signal, timeout.signal]);
+  const failed = comicPageBreaks(abort);
   const timer = owner.setTimeout(() => {
     timeout.abort(new Error('Comic image verification timed out.'));
   }, 30000);
   try {
     let failure: unknown;
-    for (const index of archive.pages.keys()) {
+    for (const [index, page] of archive.pages.entries()) {
+      // Conversion produces only Store entries, so inspection has seen every header.
+      if (page.width === undefined) continue;
       try {
         await decodeComicImage(await archive.blob(index), owner, abort);
         return;
       } catch (cause) {
-        abort.throwIfAborted();
+        await failed(page.size);
         failure = cause;
       }
     }
@@ -316,7 +320,8 @@ async function create(request: Conversion, signal: AbortSignal): Promise<Documen
     checkBoth();
     const saved = await freshBytes(vault, copy, signal);
     checkBoth();
-    new CbzArchive(saved).destroy();
+    (await CbzArchive.open(saved, signal)).destroy();
+    checkBoth();
     return verifiedCopy(vault, source, copy, signal);
   } catch (cause) {
     throw failure(request, stage, cause, signal.aborted);
