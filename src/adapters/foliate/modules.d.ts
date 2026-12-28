@@ -104,3 +104,21 @@ declare module 'foliate-js/mobi.js' {
     open(file: Blob): Promise<MobiPublication>;
   }
 }
+declare module 'foliate-js/comic-book.js' {
+  export interface ComicBook {
+    metadata: { title: string };
+    sections: Array<{ id: string; size: number }>;
+    toc: Array<{ label: string; href: string }>;
+    getCover(): Promise<Blob>;
+    resolveHref(href: string): { index: number };
+    destroy(): void;
+  }
+  export function makeComicBook(
+    loader: {
+      entries: Array<{ filename: string }>;
+      loadBlob: (id: string) => Promise<Blob>;
+      getSize: (id: string) => number;
+    },
+    file: { name: string },
+  ): ComicBook;
+}

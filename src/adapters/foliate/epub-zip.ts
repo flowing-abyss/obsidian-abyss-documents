@@ -42,7 +42,12 @@ class Header {
   }
 }
 
-interface Entry {
+type ZipPolicy = 'epub' | 'cbz';
+
+export interface Entry {
+  rawName: Uint8Array;
+  extra: Uint8Array;
+  localExtra: Uint8Array;
   name: string;
   offset: number;
   size: number;
@@ -88,26 +93,64 @@ function directory(h: Header): Directory {
   return { offset, count: h.u16(trailer + 10), end: trailer, trailer, zip64: false };
 }
 
-function extra(h: Header, start: number, length: number, filename: Uint8Array): Header | null {
-  let extended: Header | null = null;
-  const end = start + length;
-  for (let p = start; p < end;) {
+interface Fields {
+  extended: Header | null;
+  unicode: Uint8Array | null;
+}
+
+function extra(bytes: Uint8Array, filename: Uint8Array, policy: ZipPolicy): Fields {
+  const h = new Header(bytes);
+  const fields: Fields = { extended: null, unicode: null };
+  for (let p = 0; p < bytes.length;) {
     const type = h.u16(p);
     const size = h.u16(p + 2);
-    check(p + 4 + size <= end);
+    const end = p + 4 + size;
+    check(end <= bytes.length);
     if (type === 0x7075) {
-      check(size === filename.length + 5 && h.view.getUint8(p + 4) === 1);
-      const unicode = new Uint8Array(h.view.buffer, h.view.byteOffset + p + 9, size - 5);
-      check(h.u32(p + 5) === checksum(filename) && equalBytes(unicode, filename));
+      check(size >= 5 && bytes[p + 4] === 1 && h.u32(p + 5) === checksum(filename));
+      const unicode = bytes.subarray(p + 9, end);
+      check(policy === 'epub' ? equalBytes(unicode, filename) : fields.unicode === null);
+      fields.unicode = unicode;
     }
     if (type === 1) {
-      check(extended === null);
-      extended = new Header(new Uint8Array(h.view.buffer, h.view.byteOffset + p + 4, size));
+      check(fields.extended === null);
+      fields.extended = new Header(bytes.subarray(p + 4, end));
     }
-    p += 4 + size;
+    p = end;
   }
-  return extended;
+  return fields;
 }
+
+// The original ZIP encoding is CP437. TextDecoder doesn't implement it.
+const cp437 =
+  'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
+
+function zipName(
+  filename: Uint8Array,
+  fields: [Fields, Fields],
+  flags: number,
+  policy: ZipPolicy,
+): string {
+  if (policy === 'epub') return decoder.decode(filename);
+  check(filename.length <= 4096);
+  const [central, local] = fields;
+  const unicode = central.unicode ?? local.unicode;
+  if (central.unicode !== null && local.unicode !== null)
+    check(equalBytes(central.unicode, local.unicode));
+  if ((flags & 0x800) !== 0) {
+    check(unicode === null || equalBytes(unicode, filename));
+    return decoder.decode(filename);
+  }
+  const old = Array.from(filename, (b) =>
+    b < 128 ? String.fromCharCode(b) : cp437.charAt(b - 128),
+  ).join('');
+  if (unicode === null) return old;
+  normalized(old, policy);
+  const path = decoder.decode(unicode);
+  check(path.endsWith('/') === old.endsWith('/'));
+  return path;
+}
+
 function sizes(
   h: Header,
   p: number,
@@ -165,7 +208,22 @@ function checkMime(entry: Entry, fields: number): void {
   }
 }
 
-function parseEntry(bytes: Uint8Array, h: Header, p: number): Entry {
+function checkComicRecord(h: Header, p: number, entry: Entry): void {
+  const { offset, name, size } = entry;
+  const mode = h.u16(p + 40) & 0xf000;
+  const directory = name.endsWith('/');
+  check(mode === 0 || mode === (directory ? 0x4000 : 0x8000));
+  check((h.u16(p + 38) & 16) === 0 || directory);
+  check(!directory || size === 0);
+  check(h.u16(p + 6) === h.u16(offset + 4));
+  if ((h.u16(p + 8) & 8) !== 0) {
+    check([0, entry.crc].includes(h.u32(offset + 14)));
+    check([0, entry.data.length, 0xffffffff].includes(h.u32(offset + 18)));
+    check([0, size, 0xffffffff].includes(h.u32(offset + 22)));
+  }
+}
+
+function parseEntry(bytes: Uint8Array, h: Header, p: number, policy: ZipPolicy): Entry {
   check(h.u32(p) === 0x02014b50 && h.u16(p + 34) === 0);
   const flags = h.u16(p + 8);
   const method = h.u16(p + 10);
@@ -173,9 +231,9 @@ function parseEntry(bytes: Uint8Array, h: Header, p: number): Entry {
   const length = h.u16(p + 28);
   const fields = h.u16(p + 30);
   const filename = bytes.subarray(p + 46, p + 46 + length);
-  const name = decoder.decode(filename);
-  const extended = extra(h, p + 46 + length, fields, filename);
-  const { size, packed, offset } = sizes(h, p, extended);
+  const fieldBytes = bytes.subarray(p + 46 + length, p + 46 + length + fields);
+  const centralFields = extra(fieldBytes, filename, policy);
+  const { size, packed, offset } = sizes(h, p, centralFields.extended);
   checkSizes(method, size, packed);
   check([10, 20, 45].includes(h.u16(offset + 4)));
   check((h.u16(p + 40) & 0xf000) !== 0xa000);
@@ -186,13 +244,18 @@ function parseEntry(bytes: Uint8Array, h: Header, p: number): Entry {
   );
   const start = offset + 30 + length;
   const localFields = h.u16(offset + 28);
-  const localExtra = extra(h, start, localFields, filename);
+  const localExtra = bytes.subarray(start, start + localFields);
+  const local = extra(localExtra, filename, policy);
+  const name = zipName(filename, [centralFields, local], flags, policy);
   const dataStart = start + localFields;
   const central = bytes.subarray(p, p + 46 + length + fields + h.u16(p + 32));
   const data = bytes.subarray(dataStart, dataStart + packed);
   check(data.length === packed);
-  const zip64 = extended !== null || localExtra !== null;
+  const zip64 = centralFields.extended !== null || local.extended !== null;
   const entry = {
+    rawName: filename,
+    extra: fieldBytes,
+    localExtra,
     name,
     offset,
     size,
@@ -203,8 +266,9 @@ function parseEntry(bytes: Uint8Array, h: Header, p: number): Entry {
     zip64,
     local: bytes,
   };
-  entry.local = bytes.subarray(offset, localEnd(h, entry, localExtra, flags));
-  checkMime(entry, localFields);
+  entry.local = bytes.subarray(offset, localEnd(h, entry, local.extended, flags));
+  if (policy === 'epub') checkMime(entry, localFields);
+  else checkComicRecord(h, p, entry);
   return entry;
 }
 
@@ -219,7 +283,17 @@ const encoder = new TextEncoder();
 function folded(path: string): string {
   return path.normalize('NFKC').toLowerCase().toUpperCase().toLowerCase().replace(/ς/gu, 'σ');
 }
-function normalized(name: string): string {
+function normalized(name: string, policy: ZipPolicy): string {
+  const path = folded(name).replace(/\/$/u, '');
+  if (policy === 'cbz') {
+    check(name.length <= 4096 && !/[\\:\p{Cc}]/u.test(name));
+    const segments = path.split('/');
+    check(
+      segments.length <= 128 &&
+        segments.every((part) => part.length > 0 && part !== '.' && part !== '..'),
+    );
+    return path;
+  }
   check(
     name.length <= 4096 &&
       !/[\\:?#"*<>|\p{Cc}\p{Co}\p{Noncharacter_Code_Point}\uFFF0-\uFFFF]|%2[ef]|%5c/iu.test(name),
@@ -231,7 +305,6 @@ function normalized(name: string): string {
         (part) => part !== '' && !part.endsWith('.') && encoder.encode(part).length <= 255,
       ),
   );
-  const path = folded(name).replace(/\/$/u, '');
   for (const file of reserved) {
     const lower = file.toLowerCase();
     check(!path.startsWith(`${lower}/`) && (path !== lower || name === file));
@@ -239,11 +312,11 @@ function normalized(name: string): string {
   return path;
 }
 
-function checkPaths(entries: Map<string, Entry>): void {
+function checkPaths(entries: Map<string, Entry>, policy: ZipPolicy): void {
   // Include implicit directories. A/B and a/C must not disagree about their parent.
   const paths = new Map<string, string>();
   for (const name of entries.keys()) {
-    const path = normalized(name);
+    const path = normalized(name, policy);
     check(!paths.has(path) || paths.get(path) === name);
     paths.set(path, name);
     let parent = '';
@@ -258,30 +331,40 @@ function checkPaths(entries: Map<string, Entry>): void {
   }
 }
 
-export function indexZip(bytes: Uint8Array): {
+export function indexZip(
+  bytes: Uint8Array,
+  policy: ZipPolicy = 'epub',
+): {
   entries: Map<string, Entry>;
   trailer: Uint8Array;
   zip64: boolean;
 } {
-  check(bytes.length <= maxBytes);
+  const limit = policy === 'cbz' ? 768 * MiB : maxBytes;
+  check(bytes.length <= limit);
   const h = new Header(bytes);
   const dir = directory(h);
   check(dir.count <= maxEntries);
   const entries = new Map<string, Entry>();
+  const aliases = new Set<string>();
 
   let total = 0;
   let p = dir.offset;
   let zip64 = dir.zip64;
   for (let i = 0; i < dir.count; i++) {
-    const entry = parseEntry(bytes, h, p);
+    const entry = parseEntry(bytes, h, p, policy);
+    if (policy === 'cbz') {
+      const raw = String.fromCharCode(...entry.rawName);
+      check(!aliases.has(raw));
+      aliases.add(raw);
+    }
     total += entry.size;
-    check(total <= maxBytes && !entries.has(entry.name));
+    check(total <= limit && !entries.has(entry.name));
     entries.set(entry.name, entry);
     zip64 ||= entry.zip64;
     p += entry.central.length;
   }
   check(p === dir.end);
-  checkPaths(entries);
+  checkPaths(entries, policy);
   let next = 0;
   for (const entry of [...entries.values()].sort((a, b) => a.offset - b.offset)) {
     check(entry.offset === next);
@@ -293,7 +376,7 @@ export function indexZip(bytes: Uint8Array): {
 
 // Feed bounded chunks so a false declared size stops expansion early, including
 // a single DEFLATE block with many back references.
-function inflate(data: Uint8Array, size: number): Uint8Array {
+function inflate(data: Uint8Array, size: number): Uint8Array<ArrayBuffer> {
   check(data.length > 0);
   const bytes = new Uint8Array(size);
   let length = 0;
@@ -310,7 +393,7 @@ function inflate(data: Uint8Array, size: number): Uint8Array {
   return bytes;
 }
 
-export function extract(entry: Entry): Uint8Array {
+export function extract(entry: Entry): Uint8Array<ArrayBuffer> {
   const { data, size, method, crc } = entry;
   const bytes = method === 0 ? new Uint8Array(data) : inflate(data, size);
   check(bytes.length === size && checksum(bytes) === crc);
