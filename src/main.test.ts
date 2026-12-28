@@ -2069,6 +2069,105 @@ describe('portable comic progress', () => {
     plugin.unload();
   });
 
+  async function peerReaders() {
+    const comic = await comicReader([800, 800, 800]);
+    const { read, open, state, original } = comic;
+    state.bytes = await markedComic(original, 0);
+    const writer = await open();
+    const peer = await open();
+    const root = peer.root();
+    async function saveWithPeerRead(onRead: () => void, beforeRead?: () => void) {
+      const gate = blockWrite(comic);
+      scroll(writer.root(), 100);
+      const saving = writer.controller.saveDocument();
+      await gate.entered;
+      beforeRead?.();
+      // The writer reads back its own bytes before the peer opens the file.
+      read.mockImplementationOnce(async () => state.bytes.slice().buffer);
+      read.mockImplementationOnce(async () => {
+        onRead();
+        return state.bytes.slice().buffer;
+      });
+      gate.release();
+      await saving;
+    }
+    return { ...comic, writer, peer, root, saveWithPeerRead };
+  }
+
+  it('refuses to write a pending scroll against an external marker read in place of a peer save', async () => {
+    const { write, plugin, state, original, writer, peer, root, saveWithPeerRead } =
+      await peerReaders();
+    const incoming = await markedComic(original, 2);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.useFakeTimers();
+    await saveWithPeerRead(
+      () => {
+        state.bytes = incoming;
+      },
+      () => {
+        scroll(root, 978);
+      },
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    await peer.controller.saveDocument(false);
+    expect(write).toHaveBeenCalledOnce();
+    expect(peer.root()).toBe(root);
+    expect(peer.root().scrollTop).toBeCloseTo(978, 1);
+    expect(peer.view.contentEl.dataset['saveConflict']).toBe('true');
+    await peer.controller.saveDocument();
+    await writer.close();
+    await peer.close();
+    expect(write).toHaveBeenCalledOnce();
+    expect(state.bytes).toEqual(incoming);
+    plugin.unload();
+  });
+
+  it('keeps the live reader and retries a failed peer read with its pending scroll', async () => {
+    const { write, open, plugin, writer, peer, root, saveWithPeerRead } = await peerReaders();
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await saveWithPeerRead(
+      () => {
+        throw new Error('Cannot read');
+      },
+      () => {
+        scroll(root, 978);
+      },
+    );
+    expect(peer.view.contentEl.querySelector('[data-document-viewport]')).toBe(root);
+    expect(root.scrollTop).toBeCloseTo(978, 1);
+    expect(peer.view.contentEl.dataset['saveConflict']).toBe('true');
+    const message = notice.mock.calls.find(([value]) => value instanceof DocumentFragment)?.[0];
+    if (!(message instanceof DocumentFragment)) throw new Error('Missing retry action');
+    message.querySelector<HTMLButtonElement>('[data-action="retry-save"]')?.click();
+    await vi.waitFor(() => {
+      expect(peer.view.contentEl.dataset['saveConflict']).toBeUndefined();
+    });
+    expect(peer.root().scrollTop).toBeCloseTo(978, 1);
+    await writer.close();
+    await peer.close();
+    expect(write).toHaveBeenCalledTimes(2);
+    const reopened = await open();
+    expect(reopened.root().scrollTop).toBeCloseTo(978, 1);
+    await reopened.close();
+    plugin.unload();
+  });
+
+  it('carries motion during a verified peer read into the saved position', async () => {
+    const { write, open, plugin, writer, peer, root, saveWithPeerRead } = await peerReaders();
+    await saveWithPeerRead(() => {
+      scroll(root, 978);
+    });
+    expect(peer.root().scrollTop).toBeCloseTo(978, 1);
+    await writer.close();
+    await peer.close();
+    expect(write).toHaveBeenCalledTimes(2);
+    const reopened = await open();
+    expect(reopened.root().scrollTop).toBeCloseTo(978, 1);
+    await reopened.close();
+    plugin.unload();
+  });
+
   it('leaves the mounted reader alone on a late unchanged notification after a save', async () => {
     const { write, open, plugin, file } = await comicReader();
     const reader = await open();
@@ -2102,6 +2201,35 @@ describe('portable comic progress', () => {
     await idle.close();
     expect(write).toHaveBeenCalledOnce();
     expect(read).not.toHaveBeenCalled();
+    plugin.unload();
+  });
+
+  it('checks a second same-stat notification during readback verification', async () => {
+    const { read, write, open, plugin, state, file, original } = await comicReader([800, 800, 800]);
+    const incoming = await markedComic(original, 2);
+    const reader = await open();
+    const { vault, workspace } = plugin.app;
+    workspace.trigger('active-leaf-change', null);
+    state.afterWrite = () => {
+      vault.trigger('modify', file);
+      read.mockImplementationOnce(async () => {
+        const readback = state.bytes.slice().buffer;
+        state.bytes = incoming;
+        vault.trigger('modify', file);
+        return readback;
+      });
+    };
+    vi.useFakeTimers();
+    scroll(reader.root(), 978);
+    await reader.controller.saveDocument();
+    read.mockClear();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(read).toHaveBeenCalledOnce();
+    await finishReplacement(reader.view);
+    expect(reader.root().scrollTop).toBeCloseTo(1616, 1);
+    await reader.close();
+    expect(write).toHaveBeenCalledOnce();
+    expect(state.bytes).toEqual(incoming);
     plugin.unload();
   });
 
@@ -2141,42 +2269,74 @@ describe('portable comic progress', () => {
     },
   );
 
-  it('retains newer local motion through a failed hidden flush and queued external refresh', async () => {
-    const comic = await comicReader([800, 800, 800]);
-    const { read, write, open, plugin, state, file, original } = comic;
-    const incoming = await markedComic(original, 2);
-    const reader = await open();
-    const root = reader.root();
-    const gate = blockWrite(comic);
-    const refresh = vi.spyOn(reader.controller, 'refreshChangedFile');
-    const notice = vi.spyOn(Notice.prototype, 'constructor__');
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    vi.useFakeTimers();
-    plugin.app.workspace.trigger('active-leaf-change', reader.view.leaf);
-    scroll(root, 100);
-    const saving = reader.controller.saveDocument();
-    await gate.entered;
-    scroll(root, 978);
-    vi.spyOn(root.doc, 'hidden', 'get').mockReturnValue(true);
-    root.doc.dispatchEvent(new Event('visibilitychange'));
-    state.bytes = incoming;
-    plugin.app.vault.trigger('modify', file);
-    gate.fail(new Error('The file changed'));
-    await saving;
-    read.mockClear();
-    await vi.advanceTimersByTimeAsync(300);
-    expect(refresh).toHaveBeenCalledOnce();
-    expect(read).not.toHaveBeenCalled();
-    await refresh.mock.results[0]?.value;
-    expect(reader.root().scrollTop).toBeCloseTo(978, 1);
-    await reader.close();
-    expect(state.bytes).toEqual(incoming);
-    expect(write).toHaveBeenCalledOnce();
-    expect(
-      notice.mock.calls.filter(([message]) => message instanceof DocumentFragment),
-    ).toHaveLength(1);
-    plugin.unload();
-  });
+  it.each(['before', 'during'])(
+    'retains motion %s a failed hidden flush and queued external refresh',
+    async (when) => {
+      const comic = await comicReader([800, 800, 800]);
+      const { read, write, open, plugin, state, file, original } = comic;
+      const incoming = await markedComic(original, 2);
+      const reader = await open();
+      const root = reader.root();
+      const gate = blockWrite(comic);
+      const refresh = vi.spyOn(reader.controller, 'refreshChangedFile');
+      const notice = vi.spyOn(Notice.prototype, 'constructor__');
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      plugin.app.workspace.trigger('active-leaf-change', reader.view.leaf);
+      scroll(root, when === 'before' ? 978 : 100);
+      const saving = reader.controller.saveDocument();
+      await gate.entered;
+      if (when === 'during') scroll(root, 978);
+      vi.spyOn(root.doc, 'hidden', 'get').mockReturnValue(true);
+      root.doc.dispatchEvent(new Event('visibilitychange'));
+      state.bytes = incoming;
+      plugin.app.vault.trigger('modify', file);
+      gate.fail(new Error('The file changed'));
+      await saving;
+      read.mockClear();
+      await vi.advanceTimersByTimeAsync(300);
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(read).not.toHaveBeenCalled();
+      await refresh.mock.results[0]?.value;
+      expect(reader.root().scrollTop).toBeCloseTo(978, 1);
+      await reader.close();
+      expect(state.bytes).toEqual(incoming);
+      expect(write).toHaveBeenCalledOnce();
+      expect(
+        notice.mock.calls.filter(([message]) => message instanceof DocumentFragment),
+      ).toHaveLength(1);
+      plugin.unload();
+    },
+  );
+
+  it.each(['before', 'during'])(
+    'retries the latest motion %s a failed write only on explicit save',
+    async (when) => {
+      const comic = await comicReader();
+      const { write, open, plugin } = comic;
+      const reader = await open();
+      const gate = blockWrite(comic);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      scroll(reader.root(), when === 'before' ? 978 : 100);
+      const saving = reader.controller.saveDocument();
+      await gate.entered;
+      if (when === 'during') scroll(reader.root(), 978);
+      gate.fail(new Error('Cannot write'));
+      await saving;
+      reader.controller.checkpointReadingPosition();
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(write).toHaveBeenCalledOnce();
+      await reader.controller.saveDocument();
+      expect(write).toHaveBeenCalledTimes(2);
+      await reader.close();
+      const reopened = await open();
+      expect(reopened.root().scrollTop).toBeCloseTo(978, 1);
+      await reopened.close();
+      expect(write).toHaveBeenCalledTimes(2);
+      plugin.unload();
+    },
+  );
 
   it.each(['event', 'pending scroll'])(
     'keeps a local %s surfaced while parsing an incoming book and never overwrites the conflict',

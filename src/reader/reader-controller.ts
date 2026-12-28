@@ -326,6 +326,7 @@ interface FileChange {
   readonly token: BaseToken | undefined;
   readonly inactive: boolean;
   readonly movement: number;
+  readonly overlapping: boolean;
   verified?: BaseToken;
 }
 
@@ -333,13 +334,20 @@ function metadataMatches(file: TFile, token: BaseToken | undefined): token is Ba
   return token?.mtime === file.stat.mtime && token.byteSize === file.stat.size;
 }
 
+function verifyPeerCandidate(file: TFile, candidate: DocumentSession, token: BaseToken): void {
+  if (!metadataMatches(file, token) || candidate.descriptor.fingerprint !== token.sha256)
+    throw new Error('The book changed again before this view could reload it.');
+}
+
 interface CleanPeerReloadContext {
   readonly file: TFile;
   readonly host: HTMLElement;
+  readonly inactive: boolean;
   readonly lifecycleGeneration: number;
   readonly native: NativeEditableSaveSession;
   readonly scheduler: AutosaveScheduler;
   readonly session: DocumentSession;
+  readonly token: BaseToken;
 }
 
 interface OwnVerifiedReloadContext {
@@ -699,7 +707,10 @@ export class ReaderController {
           'The annotation editor still has changes that could not be persisted.',
           'InvalidStateError',
         );
-      if (includePosition) this.queueReadingPosition();
+      if (includePosition) {
+        this.positionTimer?.retryFailedMotion();
+        this.queueReadingPosition();
+      }
       await this.autosave?.flush();
     } finally {
       this.manualSaveOverrideDepth -= 1;
@@ -1565,10 +1576,10 @@ export class ReaderController {
         this.autosave !== scheduler
       )
         return;
-      // Only a notification preceding this commit can be an echo. A peer can
-      // receive another modification while it is mounting the verified bytes.
+      // Only one preceding notification can safely be treated as an echo.
+      // A second one may follow the readback snapshot but precede verification.
       const change = this.fileChange;
-      if (change !== null && change.token !== token) change.verified = token;
+      if (change !== null && !change.overlapping && change.token !== token) change.verified = token;
       if (this.isOwnVerifiedReloadSource(source, native)) {
         this.acceptOwnVerifiedReload({ native, revision, session, source, token });
         return;
@@ -1636,12 +1647,7 @@ export class ReaderController {
     }
     // Never queue a reload behind a close that may be draining this same writer.
     if (this.lifecycleFlushActive) return;
-    await this.reloadCleanPeerAfterVerifiedSave(
-      session,
-      native,
-      scheduler,
-      this.lifecycleRequestGeneration,
-    );
+    await this.reloadCleanPeerAfterVerifiedSave(session, native, scheduler, token);
   }
 
   private markVerifiedAnnotationsStale(
@@ -1880,6 +1886,7 @@ export class ReaderController {
       token: this.nativeSaveSession?.baseToken,
       inactive: this.inactiveReader(),
       movement: this.movement,
+      overlapping: this.fileChange?.path === file.path,
     };
     return this.fileChange;
   }
@@ -2115,37 +2122,83 @@ export class ReaderController {
     session: DocumentSession,
     native: NativeEditableSaveSession,
     scheduler: AutosaveScheduler,
-    lifecycleGeneration: number,
+    token: BaseToken,
   ): Promise<void> {
     const file = this.currentFile;
     const host = this.currentHost;
     if (file === null || host === null) return;
-    const context = { file, host, lifecycleGeneration, native, scheduler, session };
-    const inactive = this.fileChange?.inactive ?? this.inactiveReader();
+    await this.reloadPeer({
+      file,
+      host,
+      inactive: this.fileChange?.inactive ?? this.inactiveReader(),
+      lifecycleGeneration: this.lifecycleRequestGeneration,
+      native,
+      scheduler,
+      session,
+      token,
+    });
+  }
+
+  private async reloadPeer(context: CleanPeerReloadContext, retry = false): Promise<void> {
+    const { file, host, lifecycleGeneration } = context;
     await this.enqueue(async () => {
       if (!this.isCleanPeerReloadCurrent(context)) return;
       const abortController = new AbortController();
       this.activeOpen = abortController;
       try {
-        const state = this.captureResumeState();
-        const due = this.positionCheckpointPending;
-        const timer = this.positionTimer;
-        const anchor = this.pendingPositionAnchor();
-        this.reloadingPositionFor = anchor === null ? null : file;
-        await this.openOnce(file, host, abortController, true);
-        this.restoreReader(this.resumeAfterChange(state, inactive && anchor === null));
-        this.resumePeerPosition(file, anchor, due, timer);
+        await this.remountCleanPeer(context, abortController, retry);
       } catch (cause) {
         if (
           this.lifecycleRequestGeneration !== lifecycleGeneration ||
           abortController.signal.aborted
         )
           return;
-        this.reportExternalReloadFailure(file, host, cause);
+        const timer = this.positionTimer;
+        if (timer !== null && this.pendingPositionAnchor() !== null) timer.holdFailedMotion();
+        this.reportExternalReloadFailure(
+          file,
+          host,
+          cause,
+          timer === null ? undefined : () => this.reloadPeer(context, true),
+        );
       } finally {
+        if (this.activeOpen === abortController) this.activeOpen = null;
         this.reloadingPositionFor = null;
       }
     });
+  }
+
+  private async remountCleanPeer(
+    context: CleanPeerReloadContext,
+    abort: AbortController,
+    retry: boolean,
+  ): Promise<void> {
+    const { file, host, inactive, token } = context;
+    const timer = this.positionTimer;
+    // Keep the old viewport live through parsing. A peer can scroll while
+    // the file is being read, or sync can replace the verified bytes.
+    const candidate = timer === null ? null : await this.registry.open(file, abort.signal);
+    let adopted = false;
+    try {
+      if (!this.isCleanPeerReloadCurrent(context)) return;
+      const state = this.captureResumeState();
+      const due = this.positionCheckpointPending;
+      const anchor = this.pendingPositionAnchor();
+      this.reloadingPositionFor = anchor === null ? null : file;
+      if (candidate === null) await this.openOnce(file, host, abort, true);
+      else {
+        verifyPeerCandidate(file, candidate, token);
+        await this.releaseCurrent(true);
+        this.throwIfCancelled(file, abort.signal);
+        adopted = true;
+        await this.mountCurrent(file, host, abort.signal, candidate);
+      }
+      this.restoreReader(this.resumeAfterChange(state, inactive && anchor === null));
+      if (retry) timer?.retryFailedMotion();
+      this.resumePeerPosition(file, anchor, due, timer);
+    } finally {
+      if (!adopted) await candidate?.close();
+    }
   }
 
   private isCleanPeerReloadCurrent(context: CleanPeerReloadContext): boolean {
@@ -2172,7 +2225,12 @@ export class ReaderController {
     }
   }
 
-  private reportExternalReloadFailure(file: TFile, host: HTMLElement, cause: unknown): void {
+  private reportExternalReloadFailure(
+    file: TFile,
+    host: HTMLElement,
+    cause: unknown,
+    retryReload?: () => Promise<void>,
+  ): void {
     host.dataset['saveConflict'] = 'true';
     const reason = this.reason(cause);
     this.saveFailureBoundary.report({
@@ -2182,9 +2240,10 @@ export class ReaderController {
       reason,
       retryAction: () => {
         const retry =
-          this.currentFile === file
+          retryReload?.() ??
+          (this.currentFile === file
             ? this.refreshChangedFile(file)
-            : this.reloadExternalFile(file, host);
+            : this.reloadExternalFile(file, host));
         retry.catch((retryCause: unknown) => {
           console.error('[abyss-documents] Failed to retry updated PDF reload', {
             path: file.path,

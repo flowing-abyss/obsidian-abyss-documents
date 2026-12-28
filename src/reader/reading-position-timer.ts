@@ -26,6 +26,17 @@ export class ReadingPositionTimer {
     this.first ??= this.last;
   }
 
+  retryFailedMotion(): void {
+    if (this.unsavedAfterFailure) this.first ??= this.last;
+  }
+
+  holdFailedMotion(): void {
+    // Keep the latest anchor local, including the attempted scroll itself.
+    // Only explicit retry or new input should arm another attempt.
+    this.unsavedAfterFailure = true;
+    this.first = null;
+  }
+
   get delay(): number | null {
     if (this.first === null || this.writingSince !== null) return null;
     const due = Math.min(this.last + this.policy.idleMs, this.first + this.policy.maximumWaitMs);
@@ -53,11 +64,7 @@ export class ReadingPositionTimer {
       this.eligible = now + this.policy.repeatInterval(now - this.writingSince);
     }
     this.writingSince = null;
-    // Keep newer input local, but don't retry it against the failed base on close.
-    if (!verified) {
-      this.unsavedAfterFailure = this.pending;
-      this.first = null;
-    }
+    if (!verified) this.holdFailedMotion();
     const flush = verified && this.flushAfterWrite;
     this.flushAfterWrite = false;
     return flush;
