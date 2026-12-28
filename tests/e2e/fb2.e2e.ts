@@ -11,7 +11,10 @@ import {
 } from './annotation-save-oracle.js';
 import { nightWalk, nightWalkFormats, type NightWalkFormat } from './reflow-book.js';
 
-type Reader = { controller: { viewport: DocumentViewport }; searchDocument(): void };
+type Reader = {
+  controller: { viewport: DocumentViewport; textScale: number };
+  searchDocument(): void;
+};
 type Paginator = BookRenderer & { page: number };
 
 const passage = 'Маяк 🌙 117';
@@ -234,7 +237,7 @@ function checkReading(format: NightWalkFormat) {
   it('resumes the same line in a narrow, paginated copy after scrolling and closing immediately', async () => {
     const path = `Documents/Walk.${format}`;
     await openBook(path, book);
-    await browser.executeObsidian(({ app }) => {
+    const originalScale = await browser.executeObsidian(({ app }) => {
       const reader = app.workspace.getMostRecentLeaf()?.view as unknown as Reader;
       // Emulate a different system typeface in the source WebView only.
       const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
@@ -242,8 +245,24 @@ function checkReading(format: NightWalkFormat) {
       const doc = renderer?.getContents()[0]?.doc;
       if (doc === undefined) throw new Error('Missing source chapter');
       doc.body.style.fontFamily = 'monospace';
+      const scale = reader.controller.textScale;
+      reader.controller.viewport.setScale?.(1);
       reader.controller.viewport.setLayout?.({ pages: 'single', scrolling: 'continuous' });
+      return scale;
     });
+    try {
+      await checkSavedPassage(path);
+    } finally {
+      // Reflow scale is shared by every book opened in this vault.
+      await browser.executeObsidian(({ app }, scale) => {
+        const view = app.workspace.getMostRecentLeaf()?.view;
+        if (view?.getViewType() === 'abyss-document-view')
+          (view as unknown as Reader).controller.viewport.setScale?.(scale);
+      }, originalScale);
+    }
+  });
+
+  async function checkSavedPassage(path: string) {
     await browser.waitUntil(async () =>
       browser.execute(() => {
         const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
@@ -282,10 +301,11 @@ function checkReading(format: NightWalkFormat) {
       const reader = app.workspace.getMostRecentLeaf()?.view as unknown as Reader;
       reader.controller.viewport.setScale?.(1.4);
     }, before.width);
+    let checks: Record<string, boolean> = {};
     await browser.waitUntil(
-      async () =>
-        browser.execute(
-          ({ width, fontSize, family }, text) => {
+      async () => {
+        checks = await browser.execute(
+          ({ width, fontSize, family }, text): Record<string, boolean> => {
             const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
             const renderer = frame?.contentDocument?.querySelector<Paginator>('foliate-paginator');
             const doc = renderer?.getContents()[0]?.doc;
@@ -298,25 +318,29 @@ function checkReading(format: NightWalkFormat) {
               inner === undefined ||
               marker?.textContent !== text
             )
-              return false;
+              return { passageFound: false };
             const rect = marker.getBoundingClientRect();
-            return (
-              renderer?.scrolled === false &&
-              frame.clientWidth < width &&
-              win.getComputedStyle(marker).fontFamily !== family &&
-              parseFloat(win.getComputedStyle(marker).fontSize) > fontSize &&
-              inner.left + rect.left >= 0 &&
-              inner.left + rect.right <= frame.clientWidth &&
-              inner.top + rect.top >= 0 &&
-              inner.top + rect.bottom <= frame.clientHeight
-            );
+            const style = win.getComputedStyle(marker);
+            return {
+              paginated: renderer?.scrolled === false,
+              narrower: frame.clientWidth < width,
+              changedFamily: style.fontFamily !== family,
+              largerFont: parseFloat(style.fontSize) > fontSize,
+              leftVisible: inner.left + rect.left >= 0,
+              rightVisible: inner.left + rect.right <= frame.clientWidth,
+              topVisible: inner.top + rect.top >= 0,
+              bottomVisible: inner.top + rect.bottom <= frame.clientHeight,
+            };
           },
           before,
           passage,
-        ),
+        );
+        return Object.values(checks).every(Boolean);
+      },
       {
-        timeoutMsg: `The unique ${format} passage must be visible after changing width, font size and layout`,
+        timeoutMsg: () =>
+          `The unique ${format} passage must be visible after reflow. ${JSON.stringify(checks)}`,
       },
     );
-  });
+  }
 }
