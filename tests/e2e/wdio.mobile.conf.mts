@@ -2,13 +2,9 @@ import * as path from 'node:path';
 import { env } from 'node:process';
 import { parseObsidianVersions } from 'wdio-obsidian-service';
 
-// Drives the real Obsidian Android app via Appium + an AVD named "obsidian_test" —
-// not desktop's `emulateMobile`, which only fakes the viewport and can't catch
-// platform-specific behavior (e.g. filesystem access differences). Requires Android
-// Studio + Appium locally, or use the "e2e (android)" CI job, which sets both up.
+// Appium runs Obsidian on Android. ANDROID_UDID selects an attached device or running
+// emulator. Otherwise ANDROID_AVD selects the AVD to start, defaulting to obsidian_test.
 // Docs: https://jesse-r-s-hines.github.io/wdio-obsidian-service/wdio-obsidian-service/README#android
-//
-// If this plugin is desktop-only, delete this file and the test:e2e:android script.
 
 const repoRoot = path.resolve(import.meta.dirname, '..', '..');
 const cacheDir = path.resolve(repoRoot, '.obsidian-cache');
@@ -43,7 +39,9 @@ export const config: WebdriverIO.Config = {
     browserVersion: appVersion,
     platformName: 'Android',
     'appium:automationName': 'UiAutomator2',
-    'appium:avd': 'obsidian_test',
+    ...(env['ANDROID_UDID']
+      ? { 'appium:udid': env['ANDROID_UDID'] }
+      : { 'appium:avd': env['ANDROID_AVD'] ?? 'obsidian_test' }),
     // wdio-obsidian-service resets Obsidian itself between tests when needed,
     // so a full app reset per test isn't necessary and would slow things down.
     'appium:noReset': true,

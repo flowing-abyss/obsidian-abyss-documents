@@ -2,44 +2,30 @@ import { browser, expect } from '@wdio/globals';
 import type { BookRenderer } from 'foliate-js/paginator.js';
 import { afterEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
+import { MobiSource } from '../../src/adapters/foliate/mobi-source.js';
 import type { DocumentViewport } from '../../src/document-core/document.js';
 import {
   captureAnnotationSaveBaseline,
   isVerifiedAnnotationSaveSettled,
   readAnnotationSaveLifecycleSnapshot,
 } from './annotation-save-oracle.js';
+import { nightWalk, nightWalkFormats, type NightWalkFormat } from './reflow-book.js';
 
 type Reader = { controller: { viewport: DocumentViewport }; searchDocument(): void };
 type Paginator = BookRenderer & { page: number };
 
 const passage = 'Маяк 🌙 117';
-const paragraphs = Array.from({ length: 240 }, (_, i) =>
-  i === 117
-    ? `<p><emphasis>${passage}</emphasis></p>`
-    : '<p>По тропе мы вышли к реке. 🌙 На берегу росли сосны.</p>',
-).join('');
 
-const fictionBook = `<?xml version="1.0" encoding="UTF-8"?>
-<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
-<description><title-info><book-title>Night walk</book-title><lang>ru</lang></title-info></description>
-<body>
-<section><title><p>The river</p></title><p><strong>Lantern light</strong> on the water.</p>${paragraphs}</section>
-<section><title><p>The bridge</p></title><p>Crossing the river <a type="note" l:href="#note">[1]</a></p></section>
-<section><title><p>The valley</p></title><p>Sunrise.</p></section>
-</body>
-<body name="notes"><section id="note"><p>The bridge was built in spring.</p></section></body>
-</FictionBook>`;
-
-async function openBook(path: string) {
+async function openBook(path: string, bytes: Uint8Array) {
   const view = await browser.executeObsidian(
-    async ({ app }, name, xml) => {
-      const file = await app.vault.create(name, xml);
+    async ({ app }, name, data) => {
+      const file = await app.vault.createBinary(name, Uint8Array.from(data).buffer);
       const leaf = app.workspace.getLeaf(false);
       await leaf.openFile(file, { active: true });
       return leaf.view.getViewType();
     },
     path,
-    fictionBook,
+    Array.from(bytes),
   );
   expect(view).toBe('abyss-document-view');
   await waitForPage(1);
@@ -58,15 +44,17 @@ async function waitForPage(expected: number) {
 async function openSavedCopy(path: string): Promise<unknown> {
   const embedded = await browser.executeObsidian(async ({ app }, name) => {
     const bytes = await app.vault.adapter.readBinary(name);
+    const copy = await app.vault.createBinary(name.replace(/\.(fb2|mobi)$/u, ' copy.$1'), bytes);
+    await app.workspace.getLeaf(false).openFile(copy, { active: true });
+    if (name.endsWith('.mobi')) return Array.from(new Uint8Array(bytes));
     const xml = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'application/xml');
     const field = xml.querySelector(
       'description > custom-info[info-type="urn:abyss-documents:reader:1"]',
     );
     if (field === null) throw new Error('Missing reader metadata on disk');
-    const copy = await app.vault.createBinary(name.replace('.fb2', ' copy.fb2'), bytes);
-    await app.workspace.getLeaf(false).openFile(copy, { active: true });
     return field.textContent;
   }, path);
+  if (Array.isArray(embedded)) return new MobiSource(Uint8Array.from(embedded)).state;
   return JSON.parse(Buffer.from(embedded, 'base64').toString('utf8')) as unknown;
 }
 
@@ -152,11 +140,18 @@ async function waitForHighlight(prefix: string, quote: string) {
   );
 }
 
-describe('Reading an offline FB2 book', () => {
+for (const format of nightWalkFormats) {
+  describe(`Reading an offline ${format.toUpperCase()} book`, () => {
+    checkReading(format);
+  });
+}
+
+function checkReading(format: NightWalkFormat) {
+  const book = nightWalk(format, passage);
   afterEach(closeBook);
 
   it('turns pages, follows the outline, returns from a footnote and searches another chapter', async () => {
-    await openBook('Documents/Bridge.fb2');
+    await openBook(`Documents/Bridge.${format}`, book);
     await turn('right');
     await waitForPage(2);
     await turn('left');
@@ -188,8 +183,8 @@ describe('Reading an offline FB2 book', () => {
   });
 
   it('saves a pen selection and paints the same words in a fresh copy', async () => {
-    const path = 'Documents/Lantern.fb2';
-    await openBook(path);
+    const path = `Documents/Lantern.${format}`;
+    await openBook(path, book);
     const baseline = await captureAnnotationSaveBaseline();
     await browser.execute(() => {
       const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
@@ -237,8 +232,8 @@ describe('Reading an offline FB2 book', () => {
   });
 
   it('resumes the same line in a narrow, paginated copy after scrolling and closing immediately', async () => {
-    const path = 'Documents/Walk.fb2';
-    await openBook(path);
+    const path = `Documents/Walk.${format}`;
+    await openBook(path, book);
     await browser.executeObsidian(({ app }) => {
       const reader = app.workspace.getMostRecentLeaf()?.view as unknown as Reader;
       // Emulate a different system typeface in the source WebView only.
@@ -265,7 +260,7 @@ describe('Reading an offline FB2 book', () => {
       const root = win?.frameElement?.getRootNode() as ShadowRoot;
       const scroller = root.querySelector<HTMLElement>('#container');
       if (frame === null || win == null || marker?.textContent !== text || scroller === null)
-        throw new Error('Missing FB2 scroll target');
+        throw new Error('Missing scroll target');
       const family = win.getComputedStyle(marker).fontFamily;
       const fontSize = parseFloat(win.getComputedStyle(marker).fontSize);
       const width = frame.clientWidth;
@@ -320,9 +315,8 @@ describe('Reading an offline FB2 book', () => {
           passage,
         ),
       {
-        timeoutMsg:
-          'The unique FB2 passage must be visible after changing width, font size and layout',
+        timeoutMsg: `The unique ${format} passage must be visible after changing width, font size and layout`,
       },
     );
   });
-});
+}
