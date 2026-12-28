@@ -58,6 +58,15 @@ export class BookOutline {
     this.cache.set(doc, entries);
     return entries;
   }
+  searchHeadings(index: number, doc: Document): Map<Node, string> {
+    const labels = new Map<Node, string>();
+    if ((this.sections.get(index)?.length ?? 0) > 1) {
+      for (const { start, heading } of this.entries(index, doc)) {
+        if (!labels.has(start)) labels.set(start, heading.label);
+      }
+    }
+    return labels;
+  }
   current(index: number, visible?: Range): Heading | undefined {
     const doc = visible?.startContainer.ownerDocument;
     if (visible === undefined || doc == null) return this.sections.get(index)?.[0];

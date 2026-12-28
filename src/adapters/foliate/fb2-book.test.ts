@@ -4,6 +4,7 @@ import type { FoliateBook } from './book.js';
 import { openFb2 } from './fb2-book.js';
 import { followReference } from './footnotes.js';
 import { Illustrations } from './illustration.js';
+import { Navigation } from './navigation.js';
 import { offsets, textRange } from './publication.js';
 import { inlinePublisherStyles } from './publisher-styles.js';
 
@@ -113,6 +114,23 @@ it('opens an XLink footnote in its named body and returns to the clicked referen
   doc.querySelector('button')?.click();
   expect(doc.body.textContent).toBe('1Note textBack');
   expect(anchor(returns[0] ?? null)(page)).toBe(link);
+});
+
+it('lands on a specific note paragraph and places the return control beside it', async () => {
+  const book = openFb2(
+    root(`<body><section><p>River<a type="note" x:href="#two">[2]</a></p></section></body>
+    <body name="notes"><section><p id="one">First</p><p id="two">Second</p></section></body>`),
+  );
+  const page = await section(book).createDocument();
+  const link = page.querySelector('a');
+  const target = book.resolveHref('#two');
+  if (link === null || target === null) throw new Error('Missing reference.');
+  const doc = await section(book, target.index).createDocument();
+  const back = vi.fn<(target: BookTarget) => void>();
+  const note = anchor(followReference(target, link, 0, back))(doc);
+  expect(note).toBe(doc.querySelectorAll('p')[1]);
+  doc.querySelector<HTMLButtonElement>('p[data-abyss-note] > button')?.click();
+  expect(anchor(back.mock.calls[0]?.[0] ?? null)(page)).toBe(link);
 });
 
 it('only projects unique internal targets, inert text and local raster data', async () => {
@@ -503,4 +521,32 @@ it('restores text immediately after a leading illustration separately from openi
   expect(target.startContainer).toBe(doc.querySelector('p')?.firstChild);
   expect(target.startOffset).toBe(0);
   expect(point(book, 0, target)).toBe(address);
+});
+
+it('skips missing standalone artwork without renumbering the XML source', async () => {
+  const book = openFb2(
+    root(`<body><image x:href="#missing"/><image x:href="#broken"/>
+  <section><title><p>First</p></title><p>Start</p></section></body>
+  <binary id="broken" content-type="image/jpeg">/9j/!</binary>`),
+  );
+  expect(book.sections.map((s) => s.id)).toEqual(['/body[1]/*[3]']);
+  expect(book.resolveHref(book.toc?.[0]?.href ?? '')?.index).toBe(0);
+  expect((await section(book).createDocument()).body.textContent).toBe('FirstStart');
+  book.destroy();
+});
+
+it('names each search hit after its own nested heading across inline markup', async () => {
+  const book = openFb2(
+    root(`<body><section>
+  <section><title><p>North</p></title><p>🌙 river crossing</p></section>
+  <section><title><p>South</p></title><p>river <emphasis>crossing</emphasis></p></section>
+  </section></body>`),
+  );
+  const nav = new Navigation(book);
+  let names: string[] = [];
+  await nav.search('river crossing', (result) => {
+    names = result.hits.map((hit) => hit.chapter ?? '');
+  });
+  expect(names).toEqual(['North', 'South']);
+  book.destroy();
 });

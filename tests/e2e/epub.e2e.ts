@@ -10,6 +10,8 @@ import {
 } from './annotation-save-oracle.js';
 import { checkFixedPage, checkPublisherFont } from './epub-styles.js';
 
+import { bookFormats, twoChapters, twoHeadings, type BookFormat } from './reflow-book.js';
+
 const path = 'Documents/Night.epub';
 
 describe('Reading an offline book', () => {
@@ -163,24 +165,27 @@ describe('Reading an offline book', () => {
     await frame.waitForExist({ reverse: true });
   });
 
-  it('dismisses a selection in one click, turns from both margins and tracks fragments in the same chapter', async () => {
+  for (const format of bookFormats) {
+    it(`${format} dismisses a selection in one click, turns from both margins and tracks fragments in the same chapter`, () =>
+      checkMargins(format));
+    it(`${format} saves on switching to a note and skips unchanged tab switches`, () =>
+      checkSwitch(format));
+  }
+
+  async function checkMargins(format: BookFormat) {
     const paragraphs = Array.from(
       { length: 120 },
       () => 'Across the river the trail winds through reeds and pine trees.',
     ).join('</p><p>');
-    const bytes = sampleBook(
-      `${paragraphs}</p><div id="next"><h2>Second trail</h2><p>${paragraphs}</p></div><p>`,
-      'reflowable',
-      undefined,
-      '<li><a href="a.xhtml#next">Second trail</a></li>',
+    const bytes = twoHeadings(format, paragraphs);
+    await browser.executeObsidian(
+      async ({ app }, data, name) => {
+        const file = await app.vault.createBinary(name, Uint8Array.from(data).buffer);
+        await app.workspace.getLeaf(false).openFile(file, { active: true });
+      },
+      Array.from(bytes),
+      `Documents/Trails.${format}`,
     );
-    await browser.executeObsidian(async ({ app }, data) => {
-      const file = await app.vault.createBinary(
-        'Documents/Trails.epub',
-        Uint8Array.from(data).buffer,
-      );
-      await app.workspace.getLeaf(false).openFile(file, { active: true });
-    }, Array.from(bytes));
     const page = async () =>
       browser.execute(() => {
         const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
@@ -258,7 +263,7 @@ describe('Reading an offline book', () => {
     await browser.executeObsidian(async ({ app }) => {
       await app.workspace.getMostRecentLeaf()?.setViewState({ type: 'empty' });
     });
-  });
+  }
 
   it('resumes the visible passage after immediate close, reflow and a copy under another name', async () => {
     const original = 'Documents/Motion.epub';
@@ -373,10 +378,10 @@ describe('Reading an offline book', () => {
     }
   });
 
-  it('saves on switching to a note and skips unchanged tab switches', async () => {
-    const path = 'Documents/Switch.epub';
-    const copy = 'Documents/Switch copy.epub';
-    const data = sampleBook('The first chapter.');
+  async function checkSwitch(format: BookFormat) {
+    const path = `Documents/Switch.${format}`;
+    const copy = `Documents/Switch copy.${format}`;
+    const data = twoChapters(format, 'The first chapter.');
     await browser.executeObsidian(
       async ({ app }, name, bytes) => {
         const file = await app.vault.createBinary(name, Uint8Array.from(bytes).buffer);
@@ -388,16 +393,16 @@ describe('Reading an offline book', () => {
     const baseline = await captureAnnotationSaveBaseline();
     await browser.$('[data-control=next-page]').click();
     await expect(browser.$('[data-control=progress]')).toHaveText('100%');
-    const tabs = await browser.executeObsidian(async ({ app }) => {
+    const tabs = await browser.executeObsidian(async ({ app }, asidePath) => {
       const book = app.workspace.getMostRecentLeaf();
-      const note = await app.vault.create('Documents/Aside.md', 'Reading notes');
+      const note = await app.vault.create(asidePath, 'Reading notes');
       const other = app.workspace.getLeaf('tab');
       await other.openFile(note, { active: true });
       return {
         book: (book as unknown as { id: string }).id,
         note: (other as unknown as { id: string }).id,
       };
-    });
+    }, `Documents/Aside-${format}.md`);
     try {
       await browser.waitUntil(
         async () =>
@@ -445,5 +450,5 @@ describe('Reading an offline book', () => {
     await browser.executeObsidian(async ({ app }) => {
       await app.workspace.getMostRecentLeaf()?.setViewState({ type: 'empty' });
     });
-  });
+  }
 });

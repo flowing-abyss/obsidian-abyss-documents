@@ -25,6 +25,7 @@ const fictionBook = `<?xml version="1.0" encoding="UTF-8"?>
 <body>
 <section><title><p>The river</p></title><p><strong>Lantern light</strong> on the water.</p>${paragraphs}</section>
 <section><title><p>The bridge</p></title><p>Crossing the river <a type="note" l:href="#note">[1]</a></p></section>
+<section><title><p>The valley</p></title><p>Sunrise.</p></section>
 </body>
 <body name="notes"><section id="note"><p>The bridge was built in spring.</p></section></body>
 </FictionBook>`;
@@ -103,6 +104,22 @@ async function chapterLink(selector: string, text: string, click = true) {
           const doc = renderer?.getContents()[0]?.doc;
           const link = doc?.querySelector<HTMLElement>(target);
           if (link == null || doc?.body.innerText.includes(expected) !== true) return false;
+          if (target === '.abyss-note-back') {
+            const inner = doc.defaultView?.frameElement?.getBoundingClientRect();
+            const rect = link.getBoundingClientRect();
+            const x = rect.x + rect.width / 2;
+            const y = rect.y + rect.height / 2;
+            if (
+              inner === undefined ||
+              frame == null ||
+              rect.left + inner.left < 0 ||
+              rect.right + inner.left > frame.clientWidth ||
+              rect.top + inner.top < 0 ||
+              rect.bottom + inner.top > frame.clientHeight ||
+              doc.elementFromPoint(x, y) !== link
+            )
+              return false;
+          }
           if (activate) link.click();
           return true;
         },
@@ -149,7 +166,15 @@ describe('Reading an offline FB2 book', () => {
     const heading = browser.$('[data-outline-id="toc-1"] [data-outline-label]');
     await expect(heading).toHaveText('The bridge');
     await heading.click();
+    await chapterLink('[role=doc-noteref]', 'Crossing the river', false);
+    await browser.execute(() => {
+      const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+      frame?.style.setProperty('max-width', '390px', 'important');
+    });
+    const progress = await browser.$('[data-control=progress]').getText();
     await chapterLink('[role=doc-noteref]', 'Crossing the river');
+    await chapterLink('.abyss-note-back', 'The bridge was built in spring.', false);
+    await expect(browser.$('[data-control=progress]')).toHaveText(progress);
     await chapterLink('.abyss-note-back', 'The bridge was built in spring.');
     await chapterLink('[role=doc-noteref]', 'Crossing the river', false);
     await browser.executeObsidian(({ app }) => {

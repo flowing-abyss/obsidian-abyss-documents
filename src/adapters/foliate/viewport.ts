@@ -129,7 +129,7 @@ export class FoliateViewport implements DocumentViewport {
       if (!this.listeners.has(listener)) return;
       this.publishProgress();
       if (this.resumeLocation !== null)
-        listener({ type: 'reading-position', location: this.resumeLocation });
+        listener({ type: 'reading-position', location: this.readingPosition(this.resumeLocation) });
     });
     return () => this.listeners.delete(listener);
   }
@@ -212,16 +212,33 @@ export class FoliateViewport implements DocumentViewport {
       return;
     this.marks.positionComments();
     const location = this.location(index, this.fixed ? undefined : range);
-    const progress = this.nav.progress(index, this.endVisible() ? 1 : fraction, location.outlineId);
+    const progress = this.progressAt(location, fraction);
     const moved = this.moved(reason, index);
     if (moved) this.recordMotion(reason, location);
-    if (moved && this.navigation !== 'mark' && progress.fraction !== this.progress.fraction)
-      this.marks.dismissEditor();
+    if (moved && this.navigation !== 'mark') this.dismissOnMove(index, progress.fraction);
     this.progress = progress;
     this.resumeLocation = location;
     this.publishProgress();
     this.sampledScroll = false;
-    this.emit({ type: 'reading-position', location });
+    this.emit({ type: 'reading-position', location: this.readingPosition(location) });
+  }
+  private progressAt(
+    location: TextLocation,
+    fraction: number,
+  ): { fraction: number; chapter: string } {
+    if (this.isNote(location.section)) return this.progress;
+    return this.nav.progress(
+      location.section,
+      this.endVisible() ? 1 : fraction,
+      location.outlineId,
+    );
+  }
+  private dismissOnMove(index: number, fraction: number): void {
+    if (index !== this.resumeLocation?.section || fraction !== this.progress.fraction)
+      this.marks.dismissEditor();
+  }
+  private readingPosition(location: TextLocation): TextLocation {
+    return this.isNote(location.section) ? (this.anchor ?? location) : location;
   }
   private recordMotion(reason: string | undefined, location: TextLocation): void {
     // A trailing relocation refines the visible range, but isn't another user

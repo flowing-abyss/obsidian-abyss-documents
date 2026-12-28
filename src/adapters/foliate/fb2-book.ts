@@ -8,7 +8,7 @@ interface Chapter extends ChapterText {
   notes: boolean;
 }
 
-function chaptersOf(root: Element): Chapter[] {
+function chaptersOf(root: Element, projection: Fb2Projection): Chapter[] {
   const bodies = Array.from(root.children).filter(
     (el) => el.localName === 'body' && el.namespaceURI === root.namespaceURI,
   );
@@ -20,8 +20,12 @@ function chaptersOf(root: Element): Chapter[] {
       notes: b > 0 && body.hasAttribute('name'),
     })),
   );
-  if (!chapters.some((c) => !c.notes)) throw new Error('Missing FB2 body.');
-  return chapters;
+  // Assign XML paths before skipping standalone images with no usable binary.
+  const readable = chapters.filter(
+    ({ node }) => node.localName !== 'image' || projection.hasImage(node),
+  );
+  if (!readable.some((c) => !c.notes)) throw new Error('Missing FB2 body.');
+  return readable;
 }
 
 function titleLabel(node: Element): string {
@@ -109,12 +113,12 @@ function section(chapter: Chapter, projection: Fb2Projection): FoliateBook['sect
 }
 
 export function openFb2(root: Element): FoliateBook {
-  const chapters = chaptersOf(root);
   const contents = new Contents();
+  const projection = new Fb2Projection(root, contents.ids, contents.targets);
+  const chapters = chaptersOf(root, projection);
   chapters.forEach((chapter, index) => {
     contents.add(chapter, index);
   });
-  const projection = new Fb2Projection(root, contents.ids, contents.targets);
   const sections = chapters.map((chapter) => section(chapter, projection));
   return {
     dir: 'ltr',

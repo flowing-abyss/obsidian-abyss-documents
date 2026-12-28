@@ -20,3 +20,11 @@ it('releases the turn lock on errors and copies only a plain background color', 
   expect(bound).not.toContain('globalThis.visualViewport');
   expect(bound).not.toContain(': bodyStyle.background\n');
 });
+
+it('only renders loaded chapters and ignores deferred style updates after navigation', () => {
+  const source = readFileSync(new URL(import.meta.resolve('foliate-js/paginator.js')), 'utf8');
+  const bound = isolateRenderer(source);
+  expect(bound).toContain('if (!this.#styleMap.has(this.#view?.document)) return');
+  expect(bound).toContain('if (this.#view?.document === doc) this.#background.style.background');
+  expect(bound).toContain('if (this.#view?.document === doc) this.#view.expand()');
+});

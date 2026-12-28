@@ -36,6 +36,10 @@ const style = [
   'table{border-collapse:collapse}td,th{padding:.25em}',
   '[role="doc-noteref"]{font-size:.75em;vertical-align:super}',
   '[role="doc-footnote"] h2{text-align:start;font-size:1em}',
+  // Keep the return control inside the column even when the frame has no outer gutter.
+  '[role="doc-footnote"][data-abyss-note]{padding-inline-start:2.5em}',
+  '[role="doc-footnote"][data-abyss-note]>.abyss-note-back{inset-inline:0 auto;width:2.25em;height:2em}',
+  '[role="doc-footnote"]>.abyss-note-back::before{content:"↩"}',
 ].join('');
 
 function href(node: Element): string {
@@ -51,18 +55,23 @@ const raster = new Map([
   ['image/bmp', 'Qk'],
 ]);
 
-function imageSource(binary: Element): string | null {
+function imageData(binary: Element): { type: string; decoded: string } | null {
   const type = binary.getAttribute('content-type')?.toLowerCase() ?? '';
   const signature = raster.get(type);
   if (signature === undefined) return null;
   const data = binary.textContent.replace(/\s/gu, '');
   if (!data.startsWith(signature)) return null;
-  let decoded: string;
   try {
-    decoded = atob(data);
+    return { type, decoded: atob(data) };
   } catch {
     return null;
   }
+}
+
+function imageSource(binary: Element): string | null {
+  const data = imageData(binary);
+  if (data === null) return null;
+  const { type, decoded } = data;
   const bytes = new Uint8Array(decoded.length);
   for (let i = 0; i < bytes.length; i++) bytes[i] = decoded.charCodeAt(i);
   return URL.createObjectURL(new Blob([bytes], { type }));
@@ -88,7 +97,8 @@ function content(node: Element, doc: Document, notes: boolean): Element {
   const el = doc.createElementNS(xhtml, line ? 'span' : (tags.get(name) ?? 'span'));
   const className = line ? 'line' : classes.get(name);
   if (className !== undefined) el.className = className;
-  if (name === 'section' && notes) el.setAttribute('role', 'doc-footnote');
+  // A notes section can be a list of individually linked paragraphs.
+  if (notes && node.matches('section,p[id]')) el.setAttribute('role', 'doc-footnote');
   if (['td', 'th'].includes(name)) tableSpans(node, el);
   return el;
 }
@@ -116,6 +126,11 @@ export class Fb2Projection {
         this.images.set(key, this.images.has(key) ? null : node);
       }
     }
+  }
+
+  hasImage(node: Element): boolean {
+    const data = this.images.get(href(node));
+    return data != null && (typeof data === 'string' || imageData(data) !== null);
   }
 
   imageUrl(node: Element): string | null {

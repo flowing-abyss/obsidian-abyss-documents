@@ -95,11 +95,20 @@ export class Navigation {
   private collect(doc: Document, section: number, hits: SearchHit[]): void {
     const query = this.query,
       generation = this.generation;
-    const raw = Array.from(searchNodes(doc), (node) => node.nodeValue).join('');
+    const headings = this.bookOutline.searchHeadings(section, doc);
+    const starts: Array<{ offset: number; label: string }> = [];
+    let raw = '';
+    for (const node of searchNodes(doc)) {
+      const label = headings.get(node);
+      if (label !== undefined) starts.push({ offset: raw.length, label });
+      raw += node.nodeValue ?? '';
+    }
+    starts.reverse();
     const ranges = locate(raw, query);
     const preview = createSearchPreview(raw, ranges);
-    const { chapter } = this.progress(section, 0);
+    const fallback = this.progress(section, 0).chapter;
     for (const [matchIndex, range] of ranges.entries()) {
+      const chapter = starts.find((h) => h.offset <= range.start)?.label ?? fallback;
       const { text, matches } = preview(range);
       const id = [generation, section, matchIndex].join('-');
       hits.push({ id, chapter, matchIndex, preview: text, previewMatches: matches });

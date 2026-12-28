@@ -40,6 +40,34 @@ export function isolateRenderer(source) {
       'this.#side = side\n            this.#render(side)\n            this.#reportLocation(reason)\n            return',
     );
   } else {
+    // During chapter replacement the iframe exists before its document is ready.
+    // Resize and theme events must wait for afterLoad to register its styles.
+    for (const start of [
+      'render() {\n        ',
+      'this.#mediaQueryListener = () => {\n            ',
+    ]) {
+      bound = replaceOnce(
+        bound,
+        start + 'if (!this.#view) return',
+        start + 'if (!this.#styleMap.has(this.#view?.document)) return',
+      );
+    }
+    // A scheduled style refresh belongs to the document it was requested for.
+    bound = replaceOnce(
+      bound,
+      'const $$styles = this.#styleMap.get(this.#view?.document)',
+      'const doc = this.#view?.document\n        const $$styles = this.#styleMap.get(doc)',
+    );
+    bound = replaceOnce(
+      bound,
+      'requestAnimationFrame(() =>\n            this.#background.style.background = getBackground(this.#view.document))',
+      'requestAnimationFrame(() => { if (this.#view?.document === doc) this.#background.style.background = getBackground(doc) })',
+    );
+    bound = replaceOnce(
+      bound,
+      'this.#view?.document?.fonts?.ready?.then(() => this.#view.expand())',
+      'doc.fonts?.ready?.then(() => { if (this.#view?.document === doc) this.#view.expand() })',
+    );
     // A close/background checkpoint can precede the debounced scroll event.
     // Compare the actual offset so a manual scroll right after goTo isn't discarded.
     bound = replaceOnce(

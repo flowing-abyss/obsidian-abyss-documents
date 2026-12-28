@@ -1,7 +1,6 @@
 import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
-import { sampleBook } from '../../src/adapters/foliate/fixture.test-support.js';
 import { chooseCardAction } from './annotation-menu.js';
 import {
   captureAnnotationSaveBaseline,
@@ -11,6 +10,7 @@ import {
 } from './annotation-save-oracle.js';
 import { checkFixedPage, checkPublisherFont } from './epub-styles.js';
 import { waitForPdfPageReady } from './pdf-ready.js';
+import { bookFormats, twoChapters, type BookFormat } from './reflow-book.js';
 import { checkVirtualSearch } from './virtual-search.js';
 
 const pluginId = 'abyss-documents';
@@ -172,21 +172,36 @@ describe('EPUB gestures on Android', () => {
   it('sizes a fixed page from its first local image without viewport metadata', checkFixedPage);
 
   it('renders a publisher font from a linked stylesheet and a relative import', checkPublisherFont);
+});
+
+for (const format of bookFormats) {
+  describe(`${format} reading gestures on Android`, () => {
+    checkReadingGestures(format);
+  });
+}
+
+function checkReadingGestures(format: BookFormat) {
+  afterEach(closeReaderLeaves);
 
   async function openTouchBook() {
-    const bytes = sampleBook(
+    const bytes = twoChapters(
+      format,
       Array.from(
         { length: 140 },
         () => 'Morning sunlight reached the other side of the river.',
       ).join('</p><p>'),
     );
-    await browser.executeObsidian(async ({ app }, data) => {
-      const file = await app.vault.createBinary(
-        `Documents/Touch-${String(Date.now())}.epub`,
-        Uint8Array.from(data).buffer,
-      );
-      await app.workspace.getLeaf(false).openFile(file, { active: true });
-    }, Array.from(bytes));
+    await browser.executeObsidian(
+      async ({ app }, data, extension) => {
+        const file = await app.vault.createBinary(
+          `Documents/Touch-${String(Date.now())}.${extension}`,
+          Uint8Array.from(data).buffer,
+        );
+        await app.workspace.getLeaf(false).openFile(file, { active: true });
+      },
+      Array.from(bytes),
+      format,
+    );
     const page = async () =>
       browser.execute(() => {
         const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
@@ -340,7 +355,7 @@ describe('EPUB gestures on Android', () => {
     );
     expect(await page()).toBe(1);
   });
-});
+}
 
 describe('PDF reader foundation on Android', () => {
   afterEach(async () => {

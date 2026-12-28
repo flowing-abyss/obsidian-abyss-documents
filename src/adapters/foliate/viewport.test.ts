@@ -1048,8 +1048,18 @@ it('keeps the inline source reference on close while reading or scrolling an FB2
     .querySelector('iframe')
     ?.contentDocument?.querySelector<BookRenderer>('section');
   if (pane == null) throw new Error('Missing paginator');
+  const events: ViewportEvent[] = [];
+  view.onEvent((event) => events.push(event));
+  await Promise.resolve();
+  const lastProgress = () => events.filter((event) => event.type === 'reading-progress').pop();
+  const before = lastProgress();
+  expect(before).toMatchObject({ chapter: 'Section 2' });
   pane.getContents()[0]?.doc.querySelector('a')?.click();
   await expect.poll(() => view.resumeLocation?.section).toBe(2);
+  expect(lastProgress()).toEqual(before);
+  expect(events.filter((event) => event.type === 'reading-position').pop()).toMatchObject({
+    location: { section: 1 },
+  });
   const note = pane.getContents()[0]?.doc;
   if (note === undefined) throw new Error('Missing note');
   const range = note.createRange();
