@@ -120,7 +120,21 @@ it('reopens the actual vault bytes after create, edit and delete, keeping images
   const old = await setup(changed).open();
   expect(old.initialReadingPosition).toBeNull();
   expect(old.capabilities.has('position-write')).toBe(false);
+  expect(old.readingWarning).toContain('could not be located');
   await old.close();
+});
+it('keeps damaged reader metadata intact and warns before any edit', async () => {
+  const damaged = new MobiSource(fixture()).write(null, [mark]);
+  // Corrupt the JSON terminator without changing the last PalmDB record (EOF).
+  damaged[damaged.length - 5] = 0;
+  const f = setup(damaged);
+  const session = await f.open();
+  expect(session.readingWarning).toContain('cannot be saved');
+  expect(session.capabilities.has('position-write')).toBe(false);
+  expect(session.capabilities.has('annotation-write')).toBe(false);
+  expect(session.capabilities.has('text-search')).toBe(true);
+  await session.close();
+  expect(f.modifyBinary).not.toHaveBeenCalled();
 });
 it('preserves disjoint changes but refuses a conflicting delete or changed publication', async () => {
   const f = setup();
