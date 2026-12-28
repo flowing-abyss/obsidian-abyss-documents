@@ -24,6 +24,7 @@ const forbidden = new Set([
   'portal',
 ]);
 const htmlNamespace = 'http://www.w3.org/1999/xhtml';
+const svgNamespace = 'http://www.w3.org/2000/svg';
 
 function checkXml(source: string): string {
   if (/<!ENTITY\b|<\?xml-stylesheet\b/iu.test(source))
@@ -42,21 +43,44 @@ export function safeMarkup(source: string, navigation = false): string {
   for (const el of doc.querySelectorAll('*')) {
     const tag = el.localName.toLowerCase();
     if (removed(el, tag)) {
-      const marker = doc.createElementNS(htmlNamespace, 'span');
-      marker.setAttribute('hidden', '');
-      marker.textContent = el.textContent;
-      el.replaceWith(marker);
+      replaceWithMarker(el);
       continue;
     }
     cleanAttributes(el, tag, navigation);
   }
   if (head !== null) {
+    collectBodyStyles(doc, head);
     const csp = doc.createElementNS(htmlNamespace, 'meta');
     csp.setAttribute('http-equiv', 'Content-Security-Policy');
     csp.setAttribute('content', policy);
     head.prepend(csp);
   }
   return new XMLSerializer().serializeToString(doc.documentElement);
+}
+
+function replaceWithMarker(el: Element): void {
+  const marker =
+    el.namespaceURI === svgNamespace
+      ? el.ownerDocument.createElementNS(svgNamespace, 'metadata')
+      : el.ownerDocument.createElementNS(htmlNamespace, 'span');
+  marker.setAttribute('hidden', '');
+  marker.setAttribute('data-book-marker', el.localName);
+  marker.textContent = el.textContent;
+  el.replaceWith(marker);
+}
+
+// Keep CFI steps and quote offsets stable when Foliate rewrites URLs or a
+// stylesheet between paragraphs is inlined or missing.
+function collectBodyStyles(doc: Document, head: Element): void {
+  for (const sheet of doc.querySelectorAll('body link, body style')) {
+    replaceWithMarker(sheet);
+    head.append(sheet);
+  }
+  if (doc.querySelector('[data-book-marker]') !== null) {
+    const style = doc.createElementNS(htmlNamespace, 'style');
+    style.textContent = '[hidden][data-book-marker]{display:none!important}';
+    head.append(style);
+  }
 }
 
 export async function openPublication(archive: EpubArchive): Promise<EPUB> {

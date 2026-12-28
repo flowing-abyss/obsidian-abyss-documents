@@ -53,7 +53,8 @@ export class FoliateViewport implements DocumentViewport {
   private readonly listeners = new Set<(event: ViewportEvent) => void>();
   private layout: ReaderLayout = DEFAULT_TEXT_PREFERENCES.layout;
   private scale = 1;
-  private colors = 'background:#fff;color:#161616';
+  private paper = defaultPaper;
+  private appliedStyles = '';
   private progress = { fraction: 0, chapter: '' };
   private navigation: NavigationMode | null = null;
   private stopped = false;
@@ -137,7 +138,9 @@ export class FoliateViewport implements DocumentViewport {
     const module = this.fixed
       ? await import('foliate-js/fixed-layout.js')
       : await import('foliate-js/paginator.js');
-    const renderer = module.createRenderer(win, loadChapterFrame);
+    const renderer = module.createRenderer(win, (chapter, src) =>
+      loadChapterFrame(chapter, src, this.fixed),
+    );
     this.renderer = renderer;
     doc.body.append(renderer);
     // The paginator margins are outside the chapter iframe. Route both surfaces
@@ -471,10 +474,11 @@ export class FoliateViewport implements DocumentViewport {
   }
   setReadingColors(appearance: ReadingAppearance): void {
     const colors = 'pageColors' in appearance ? appearance.pageColors : appearance;
-    this.colors =
-      colors !== null
-        ? `background:${colors.background}!important;color:${colors.foreground}!important`
-        : 'background:#fff;color:#161616';
+    this.paper =
+      colors === null
+        ? defaultPaper
+        : `html,body{background:${colors.background}!important;color:${colors.foreground}!important}` +
+          `body :not(svg,svg *,img,picture,math,math *,button,[data-abyss-label]){color:${colors.foreground}!important;background-color:transparent!important}`;
     this.format();
   }
   private format(): void {
@@ -486,28 +490,19 @@ export class FoliateViewport implements DocumentViewport {
     this.applyTypography(renderer, frame.clientWidth, fontBase(frame));
   }
   private applyTypography(renderer: BookRenderer, width: number, base: number): void {
-    const { font, columns } = typography(
+    const metrics = typography(
       width,
       base,
       this.scale,
       this.layout.pages === 'facing' && this.layout.scrolling !== 'continuous',
     );
-    renderer.setAttribute('max-column-count', String(columns));
-    renderer.setAttribute('margin', width < 600 ? '16px' : '28px');
-    renderer.setAttribute('gap', width < 600 ? '5%' : '6%');
-    renderer.setAttribute('max-inline-size', `${String(font * 36)}px`);
-    renderer.setAttribute(
-      'flow',
-      this.layout.scrolling === 'continuous' ? 'scrolled' : 'paginated',
-    );
-    // WebView defaults to sans-serif when the book has no usable font rule.
-    renderer.setStyles?.([
-      ':where(html){font-family:serif}',
-      `html,body{font-size:var(--book-size)!important;--book-size:${String(font)}px!important;line-height:1.55;${
-        this.colors
-      }}body{overflow-wrap:anywhere} [data-book-href]{cursor:pointer;text-decoration:underline} ::highlight(book-search){background:#efaf3780}${noteStyles}`,
-    ]);
-    renderer.render?.();
+    const styles = `html,body{font-size:var(--book-size)!important;--book-size:${String(metrics.font)}px!important;line-height:1.55}${this.paper}body{overflow-wrap:anywhere} [data-book-href]{cursor:pointer;text-decoration:underline} ::highlight(book-search){background:#efaf3780}${noteStyles}`;
+    if (styles !== this.appliedStyles) {
+      // WebView defaults to sans-serif when the book has no usable font rule.
+      renderer.setStyles?.([':where(html){font-family:serif}', styles]);
+      this.appliedStyles = styles;
+    }
+    paginate(renderer, width, metrics, this.layout.scrolling === 'continuous');
   }
   search(query: string): void {
     void this.nav
@@ -596,6 +591,30 @@ function fixedZoom(scale: ReaderScale): string {
   if (typeof scale === 'number') return String(scale);
   return scale === 'page-width' ? 'fit-width' : 'fit-page';
 }
+const defaultPaper = 'html,body{background:#fff;color:#161616}';
+
+function paginate(
+  renderer: BookRenderer,
+  width: number,
+  { font, columns }: ReturnType<typeof typography>,
+  continuous: boolean,
+): void {
+  // Foliate renders synchronously on writes to max-inline-size and flow.
+  // Apply the other attributes first so that render sees the final layout.
+  const count = setLayoutAttribute(renderer, 'max-column-count', String(columns));
+  const margin = setLayoutAttribute(renderer, 'margin', width < 600 ? '16px' : '28px');
+  const gap = setLayoutAttribute(renderer, 'gap', width < 600 ? '5%' : '6%');
+  const size = setLayoutAttribute(renderer, 'max-inline-size', `${String(font * 36)}px`);
+  const flow = setLayoutAttribute(renderer, 'flow', continuous ? 'scrolled' : 'paginated');
+  if (!size && !flow && (count || margin || gap)) renderer.render?.();
+}
+
+function setLayoutAttribute(renderer: BookRenderer, name: string, value: string): boolean {
+  if (renderer.getAttribute(name) === value) return false;
+  renderer.setAttribute(name, value);
+  return true;
+}
+
 function fontBase(frame: HTMLIFrameElement): number {
   const win = frame.ownerDocument.defaultView;
   const size = parseFloat(win?.getComputedStyle(frame).getPropertyValue('--font-text-size') ?? '');
@@ -624,20 +643,22 @@ function frameStyles(doc: Document): void {
   doc.head.append(style);
 }
 
+const unitsPerRem = new Map([
+  ['px', 16],
+  ['pt', 12],
+  ['pc', 1],
+]);
 function relativeFont(style: CSSStyleDeclaration): void {
-  const match = /^([0-9.]+)(px|pt|pc)$/iu.exec(style.fontSize);
-  if (match === null) return;
-  const unit = match[2];
-  const base =
-    new Map([
-      ['px', 16],
-      ['pt', 12],
-    ]).get(unit ?? '') ?? 1;
-  style.setProperty(
-    'font-size',
-    `${String(Number(match[1]) / base)}rem`,
-    style.getPropertyPriority('font-size'),
-  );
+  for (const property of ['font-size', 'line-height']) {
+    const match = /^([0-9.]+)(px|pt|pc)$/iu.exec(style.getPropertyValue(property));
+    if (match === null) continue;
+    const base = unitsPerRem.get(match[2] ?? '') ?? 1;
+    style.setProperty(
+      property,
+      `${String(Number(match[1]) / base)}rem`,
+      style.getPropertyPriority(property),
+    );
+  }
 }
 function scaleRules(rules: CSSRuleList): void {
   for (const rule of Array.from(rules)) {

@@ -8,6 +8,7 @@ import {
   isVerifiedAnnotationSaveSettled,
   readAnnotationSaveLifecycleSnapshot,
 } from './annotation-save-oracle.js';
+import { checkFixedPage, checkPublisherFont } from './epub-styles.js';
 
 const path = 'Documents/Night.epub';
 
@@ -19,6 +20,10 @@ describe('Reading an offline book', () => {
       app.workspace.rightSplit.collapse();
     });
   });
+
+  it('sizes a fixed page from its first local image without viewport metadata', checkFixedPage);
+
+  it('renders a publisher font from a linked stylesheet and a relative import', checkPublisherFont);
 
   it('opens a generated book, changes type size and searches with a sandboxed chapter', async () => {
     const words = Array.from(

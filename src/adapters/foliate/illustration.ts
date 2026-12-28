@@ -12,6 +12,19 @@ function localImage(el: Element): string | null {
   return /^(blob:|data:image\/)/iu.test(src) ? src : null;
 }
 
+// A standalone preview cannot see the styles moved into the chapter head.
+function previewSvg(image: Element): Element {
+  const selector = 'metadata[data-book-marker="style"]';
+  if (image.querySelector(selector) === null) return image;
+  const copy = image.cloneNode(true) as Element;
+  for (const marker of copy.querySelectorAll(selector)) {
+    const style = image.ownerDocument.createElementNS(image.namespaceURI, 'style');
+    style.textContent = marker.textContent;
+    marker.replaceWith(style);
+  }
+  return copy;
+}
+
 function source(image: Element): string | null {
   if (image.localName === 'img') return localImage(image);
   const embedded = image.querySelector('image');
@@ -25,7 +38,7 @@ function source(image: Element): string | null {
   // Keep inline SVG in an image context, never insert publication markup into the host.
   const owner = image.ownerDocument.defaultView;
   if (owner === null) return null;
-  const svg = new owner.XMLSerializer().serializeToString(image);
+  const svg = new owner.XMLSerializer().serializeToString(previewSvg(image));
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 

@@ -9,6 +9,7 @@ import {
   readAnnotationSaveLifecycleSnapshot,
   type AnnotationSaveBaseline,
 } from './annotation-save-oracle.js';
+import { checkFixedPage, checkPublisherFont } from './epub-styles.js';
 import { waitForPdfPageReady } from './pdf-ready.js';
 import { checkVirtualSearch } from './virtual-search.js';
 
@@ -167,6 +168,11 @@ async function dismissSidebarFromDocument(): Promise<void> {
 
 describe('EPUB gestures on Android', () => {
   afterEach(closeReaderLeaves);
+
+  it('sizes a fixed page from its first local image without viewport metadata', checkFixedPage);
+
+  it('renders a publisher font from a linked stylesheet and a relative import', checkPublisherFont);
+
   async function openTouchBook() {
     const bytes = sampleBook(
       Array.from(

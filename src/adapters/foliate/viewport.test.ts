@@ -35,7 +35,7 @@ function renderer(owner: Window) {
     const win = frame.contentDocument?.defaultView;
     if (win == null) throw new Error('No chapter window');
     doc = win.document;
-    doc.body.replaceWith(doc.importNode(source.body, true));
+    doc.documentElement.replaceWith(doc.importNode(source.documentElement, true));
     for (const img of doc.querySelectorAll('img[src="map.png"]'))
       img.setAttribute('src', 'blob:book-map');
     for (const cover of doc.querySelectorAll('image[href="map.png"]'))
@@ -380,18 +380,67 @@ it('defaults to book type before publisher styles and leaves fixed layouts alone
   expect(family(fixed.chapter())).not.toBe('serif');
 });
 
+it('changes publisher text colors only on custom paper and preserves illustrations', async () => {
+  const { chapter, view } = await setup(
+    'reflowable',
+    '<style>p,span{color:#111;background:white} span{display:inline} text{color:red}</style><span>Ink</span><svg xmlns="http://www.w3.org/2000/svg"><text>Art</text></svg>',
+  );
+  const doc = chapter();
+  const style = (selector: string) =>
+    doc.defaultView?.getComputedStyle(doc.querySelector(selector) ?? doc.body);
+  const profile = { brightness: 1, contrast: 1, imageDim: 0 };
+  view.setReadingColors({ ...profile, background: '#151515', foreground: '#fefefe' });
+  expect(style('span[hidden]')?.display).toBe('none');
+  expect(style('span:not([hidden])')?.color).toBe('rgb(254, 254, 254)');
+  expect(style('p')?.backgroundColor).toBe('rgba(0, 0, 0, 0)');
+  expect(style('text')?.color).toBe('rgb(255, 0, 0)');
+  view.setReadingColors({ ...profile, pageColors: null });
+  expect(style('span:not([hidden])')?.color).toBe('rgb(17, 17, 17)');
+  expect(style('p')?.backgroundColor).toBe('rgb(255, 255, 255)');
+});
+
+it('avoids repeated style writes and pagination on unchanged or automatic layout updates', async () => {
+  const { view, pane, frame } = await setup();
+  const write = vi.spyOn(pane, 'setStyles');
+  const render = vi.fn();
+  pane.render = render;
+  const set = pane.setAttribute.bind(pane);
+  const update = vi.spyOn(pane, 'setAttribute').mockImplementation((name, value) => {
+    set(name, value);
+    // Foliate's attributeChangedCallback renders on every write, even of the same value.
+    if (name === 'flow' || name === 'max-inline-size') render();
+  });
+  view.setScale(1);
+  expect(update).not.toHaveBeenCalled();
+  expect(write).not.toHaveBeenCalled();
+  Object.defineProperty(frame, 'clientWidth', { value: 1200 });
+  view.stepScale(1);
+  expect(render).toHaveBeenCalledOnce();
+  expect(write).toHaveBeenCalledOnce();
+  view.setLayout({ pages: 'single', scrolling: 'page-by-page' });
+  expect(render).toHaveBeenCalledTimes(2);
+  view.setLayout({ pages: 'single', scrolling: 'continuous' });
+  view.setLayout({ pages: 'single', scrolling: 'continuous' });
+  expect(render).toHaveBeenCalledTimes(3);
+  expect(write).toHaveBeenCalledOnce();
+});
+
 it('makes absolute chapter font sizes respond to reader scaling and preserves relative styles', async () => {
   const { chapter } = await setup(
     'reflowable',
-    '<span style="font-size:12pt!important">Text</span><em style="font-size:1.2em">Large</em><style>p{font-size:12px}</style>',
+    '<span style="font-size:12pt!important">Text</span><em style="font-size:1.2em;line-height:1.4">Large</em><style id="publisher">p{font-size:12px;line-height:16px!important}</style>',
   );
   const doc = chapter();
   const inline = doc.querySelector('span')?.style;
   expect(inline?.fontSize).toBe('1rem');
   expect(inline?.getPropertyPriority('font-size')).toBe('important');
   expect(doc.querySelector('em')?.style.fontSize).toBe('1.2em');
-  const rule = doc.body.querySelector('style')?.sheet?.cssRules[0] as CSSStyleRule;
+  expect(doc.querySelector('em')?.style.lineHeight).toBe('1.4');
+  const rule = doc.querySelector<HTMLStyleElement>('#publisher')?.sheet
+    ?.cssRules[0] as CSSStyleRule;
   expect(rule.style.fontSize).toBe('0.75rem');
+  expect(rule.style.lineHeight).toBe('1rem');
+  expect(rule.style.getPropertyPriority('line-height')).toBe('important');
 });
 
 it('returns from a numbered note to the exact reference without changing book text', async () => {
@@ -588,7 +637,7 @@ it('handles arrows in the outer book frame and passes the close shortcut from ei
 it('enlarges a local illustration outside the chapter without a page turn or progress edit', async () => {
   const { view, chapter, frame, events, pane } = await setup(
     'reflowable',
-    '<img alt="Map" src="map.png"/><svg xmlns="http://www.w3.org/2000/svg"><title>Star</title><svg><path d="M1 0"/></svg></svg><svg xmlns="http://www.w3.org/2000/svg"><image href="map.png"/></svg>',
+    '<img alt="Map" src="map.png"/><svg xmlns="http://www.w3.org/2000/svg"><title>Star</title><style>path{fill:red}</style><svg><path d="M1 0"/></svg></svg><svg xmlns="http://www.w3.org/2000/svg"><image href="map.png"/></svg>',
   );
   const doc = chapter(),
     outer = frame.contentDocument;
@@ -632,6 +681,10 @@ it('enlarges a local illustration outside the chapter without a page turn or pro
   const preview = outer.querySelector('dialog img');
   expect(preview?.getAttribute('alt')).toBe('Star');
   expect(preview?.getAttribute('src')).toContain('data:image/svg+xml');
+  expect(decodeURIComponent(preview?.getAttribute('src') ?? '')).toContain(
+    '<style>path{fill:red}</style>',
+  );
+  expect(doc.querySelector('svg style')).toBeNull();
   preview?.dispatchEvent(new Event('error'));
   expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'reader-error' }));
   expect(outer.querySelector('dialog')).toBeNull();
@@ -948,12 +1001,13 @@ it('ignores a final resize while Obsidian saves a detached book before destroy',
   onTestFinished(() => {
     vi.unstubAllGlobals();
   });
-  const { host, pane } = await setup();
-  const render = vi.fn();
-  pane.render = render;
+  const { host, pane, frame } = await setup();
+  const write = vi.spyOn(pane, 'setStyles');
+  Object.defineProperty(frame, 'clientWidth', { value: 1200, configurable: true });
   resize?.();
-  expect(render).toHaveBeenCalledOnce();
+  expect(write).toHaveBeenCalledOnce();
   host.remove();
+  Object.defineProperty(frame, 'clientWidth', { value: 390 });
   resize?.();
-  expect(render).toHaveBeenCalledOnce();
+  expect(write).toHaveBeenCalledOnce();
 });
