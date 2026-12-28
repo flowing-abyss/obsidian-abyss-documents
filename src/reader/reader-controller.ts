@@ -107,6 +107,7 @@ import {
   type ReaderFeatures,
 } from './reader-features.js';
 import { ReaderShell, type ReaderShellIntent } from './reader-shell.js';
+import { ReadingPositionTimer } from './reading-position-timer.js';
 import {
   DEFAULT_CUSTOM_PROFILE,
   ReadingProfileService,
@@ -320,6 +321,17 @@ interface ReaderResumeState {
   readonly focused: boolean;
 }
 
+interface FileChange {
+  readonly path: string;
+  readonly token: BaseToken | undefined;
+  readonly inactive: boolean;
+  readonly anchor: DocumentLocation | null;
+}
+
+function metadataMatches(file: TFile, token: BaseToken | undefined): token is BaseToken {
+  return token?.mtime === file.stat.mtime && token.byteSize === file.stat.size;
+}
+
 interface CleanPeerReloadContext {
   readonly file: TFile;
   readonly host: HTMLElement;
@@ -446,6 +458,7 @@ export class ReaderController {
   private reloadingPositionFor: TFile | null = null;
   private positionCheckpointPending = false;
   private cancelPositionTimer: (() => void) | null = null;
+  private positionTimer: ReadingPositionTimer | null = null;
   private nativeSaveSession: NativeEditableSaveSession | null = null;
   private autosave: AutosaveScheduler | null = null;
   private ocrAbort?: AbortController;
@@ -471,6 +484,8 @@ export class ReaderController {
   );
   private readonly saveFailureOwner = {};
   private currentFile: TFile | null = null;
+  private readingActive = true;
+  private fileChange: FileChange | null = null;
   private refreshAfterEditor = false;
   private refreshWait: AbortController | null = null;
   private currentHost: HTMLElement | null = null;
@@ -920,7 +935,7 @@ export class ReaderController {
       viewport.setAnnotationDrag?.((target) => this.preparePageDrag(target, session, shell));
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
     this.activateTranslation(viewport, shell);
-    if (supportsNativeSave(session)) this.activateNativeSave(session);
+    if (supportsNativeSave(session)) this.activateNativeSave(session, shell);
     this.observeEditorClose(session, shell);
     return unsubscribeViewport;
   }
@@ -990,16 +1005,20 @@ export class ReaderController {
     this.lastAnnotationExportPreparationFailureKey = null;
   }
 
-  private activateNativeSave(session: DocumentSession): void {
+  private activateNativeSave(session: DocumentSession, shell: ReaderShell): void {
     if (this.saveCoordinator === undefined || !isNativeEditableSessionFactory(session)) return;
     let scheduler: AutosaveScheduler | null = null;
     const native = session.createNativeEditableSession((revision) => {
       scheduler?.markDirty(revision);
     });
     if (native === null) return;
+    const owner = shell.root.win;
+    if (session.readingPositionPolicy !== undefined)
+      this.positionTimer = new ReadingPositionTimer(session.readingPositionPolicy, owner);
     scheduler = new AutosaveScheduler(
       async (revision, reason) => this.saveNativeRevision(session, native, revision, reason),
       {
+        window: owner,
         onFailure: (cause, _generation, reason) => {
           if (cause instanceof SaveDiscardedError) return;
           this.reportSaveFailure(session.descriptor.path, cause, reason);
@@ -1018,24 +1037,28 @@ export class ReaderController {
     if (file === null || anchor == null) return false;
     if (this.observedAnchor !== anchor) {
       this.observedAnchor = anchor;
+      this.positionTimer?.moved();
       lastReadingView.set(file, this.readingView);
     }
     return lastReadingView.get(file) === this.readingView;
   }
 
-  private scheduleReadingPosition(shell: ReaderShell, delay = READING_POSITION_IDLE_MS): void {
+  private scheduleReadingPosition(shell: ReaderShell, delay?: number): void {
     if (
       this.nativeSaveSession?.queueReadingPosition === undefined ||
       this.lifecycleFlushActive ||
       !this.ownsReadingPosition()
     )
       return;
+    const wait =
+      delay ?? (this.positionTimer === null ? READING_POSITION_IDLE_MS : this.positionTimer.delay);
+    if (wait === null) return;
     this.cancelPositionTimer?.();
     const owner = shell.root.win;
     const timeout = owner.setTimeout(() => {
       this.cancelPositionTimer = null;
       this.checkpointReadingPosition();
-    }, delay);
+    }, wait);
     this.cancelPositionTimer = () => {
       owner.clearTimeout(timeout);
     };
@@ -1050,7 +1073,7 @@ export class ReaderController {
       return;
     }
     if (this.positionPausedForOcr !== null || this.automaticSaveBlocked()) {
-      if (this.shell !== null) this.scheduleReadingPosition(this.shell);
+      if (this.shell !== null) this.scheduleReadingPosition(this.shell, READING_POSITION_IDLE_MS);
       return;
     }
     this.queueReadingPosition();
@@ -1058,15 +1081,16 @@ export class ReaderController {
   }
 
   private queueReadingPosition(): void {
+    if (!this.ownsReadingPosition()) return;
     this.cancelPositionTimer?.();
     this.cancelPositionTimer = null;
-    if (!this.ownsReadingPosition()) return;
     const peer = this.busyPositionPeer();
     if (peer !== null) {
       this.deferPositionCheckpoint(peer);
       return;
     }
     this.positionCheckpointPending = false;
+    if (this.positionTimer?.take() === false) return;
     this.nativeSaveSession?.queueReadingPosition?.(this.observedAnchor ?? undefined);
   }
 
@@ -1320,6 +1344,8 @@ export class ReaderController {
     reason: SaveReason,
   ): Promise<void> {
     const finishSave = beginReaderTimedOperation('annotation-save');
+    const timer = this.positionWriteTimer(native, revision);
+    timer?.beginWrite();
     const abort = new AbortController();
     let verified = false;
     this.saveAbort = abort;
@@ -1337,7 +1363,24 @@ export class ReaderController {
     } finally {
       if (this.saveAbort === abort) this.saveAbort = null;
       finishSave(verified);
+      this.finishPositionWrite(timer, verified);
     }
+  }
+
+  private positionWriteTimer(
+    native: NativeEditableSaveSession,
+    revision: number,
+  ): ReadingPositionTimer | null {
+    if (this.positionTimer === null || native.isReadingPositionOnly?.(revision) !== true)
+      return null;
+    return this.positionTimer;
+  }
+
+  private finishPositionWrite(timer: ReadingPositionTimer | null, verified: boolean): void {
+    if (timer === null || this.positionTimer !== timer) return;
+    // Queue one fresh anchor before the scheduler decides whether it has drained.
+    if (timer.finishWrite(verified)) this.queueReadingPosition();
+    else if (timer.pending && this.shell !== null) this.scheduleReadingPosition(this.shell);
   }
 
   private positionFailure(
@@ -1814,30 +1857,64 @@ export class ReaderController {
     await this.reloadExternalFile(file, host);
   }
 
+  setReadingActive(active: boolean): void {
+    this.readingActive = active;
+  }
+
+  private inactiveReader(): boolean {
+    return !this.readingActive || this.currentHost?.doc.hidden === true;
+  }
+
+  private noteFileChange(file: TFile): FileChange {
+    this.fileChange = {
+      path: file.path,
+      token: this.nativeSaveSession?.baseToken,
+      inactive: this.inactiveReader(),
+      anchor: this.observedAnchor,
+    };
+    return this.fileChange;
+  }
+
+  // Capture activity and invalidate a previous read before the view debounces this event.
+  prepareFileRefresh(file: TFile): () => Promise<void> {
+    const change = this.noteFileChange(file);
+    return () => this.refreshChangedFile(file, change);
+  }
+
   // Wait outside the lifecycle queue. A writer may itself be waiting for
   // a verified peer reload on this queue.
-  async refreshChangedFile(file: TFile): Promise<void> {
+  async refreshChangedFile(file: TFile, change = this.noteFileChange(file)): Promise<void> {
     const generation = this.lifecycleRequestGeneration;
     await this.saveCoordinator?.whenIdle?.(file.path);
     await this.enqueue(async () => {
       if (generation !== this.lifecycleRequestGeneration || this.currentFile !== file) return;
       const host = this.currentHost;
-      if (host === null || !this.canRefreshFile(file)) return;
+      if (host === null || !this.canRefreshFile(file, change)) return;
       const abort = new AbortController();
       this.activeOpen = abort;
       try {
-        await this.replaceChangedFile(file, host, abort.signal);
+        await this.replaceChangedFile(file, host, abort.signal, change);
       } catch (cause) {
-        if (!abort.signal.aborted) this.reportExternalReloadFailure(file, host, cause);
+        if (!abort.signal.aborted && (this.fileChange === change || this.fileChange === null))
+          this.reportExternalReloadFailure(file, host, cause);
       } finally {
         if (this.activeOpen === abort) this.activeOpen = null;
       }
     });
+    if (this.fileChange === change) this.fileChange = null;
   }
 
-  private canRefreshFile(file: TFile): boolean {
+  private needsRefresh(file: TFile, change: FileChange): boolean {
+    if (this.fileChange !== change || change.path !== file.path) return false;
     const token = this.nativeSaveSession?.baseToken;
-    if (token?.mtime === file.stat.mtime && token.byteSize === file.stat.size) return false;
+    if (this.positionTimer === null) return !metadataMatches(file, token);
+    // An own write or peer broadcast can finish while this event is debouncing.
+    if (token !== change.token || change.anchor !== this.observedAnchor) return false;
+    return !this.positionTimer.pending || !this.ownsReadingPosition();
+  }
+
+  private canRefreshFile(file: TFile, change: FileChange): boolean {
+    if (!this.needsRefresh(file, change)) return false;
     if (this.shell?.annotationEditorOpen === true) {
       this.refreshAfterEditor = true;
       return false;
@@ -1876,10 +1953,36 @@ export class ReaderController {
     );
   }
 
+  private resumeAfterChange(state: ReaderResumeState, inactive: boolean): ReaderResumeState {
+    const incoming = this.session?.initialReadingPosition;
+    if (inactive && this.positionTimer !== null && incoming != null)
+      return { ...state, location: incoming };
+    return state;
+  }
+
+  private canAdoptChange(
+    file: TFile,
+    change: FileChange,
+    candidate: DocumentSession,
+    before: Pick<TFile['stat'], 'mtime' | 'size'>,
+  ): boolean {
+    if (
+      before.mtime !== file.stat.mtime ||
+      before.size !== file.stat.size ||
+      !this.needsRefresh(file, change)
+    )
+      return false;
+    return (
+      !metadataMatches(file, change.token) ||
+      candidate.descriptor.fingerprint !== change.token.sha256
+    );
+  }
+
   private async replaceChangedFile(
     file: TFile,
     host: HTMLElement,
     signal: AbortSignal,
+    change: FileChange,
   ): Promise<void> {
     // Parse the incoming copy while the last usable version is still mounted.
     // A sync provider can deliver a partial file or another revision mid-read.
@@ -1887,14 +1990,10 @@ export class ReaderController {
     const candidate = await this.registry.open(file, signal);
     let adopted = false;
     try {
-      if (
-        signal.aborted ||
-        mtime !== file.stat.mtime ||
-        size !== file.stat.size ||
-        !this.canRefreshFile(file)
-      )
-        return;
-      const state = this.captureResumeState();
+      if (signal.aborted || !this.canAdoptChange(file, change, candidate, { mtime, size })) return;
+      const previous = this.captureResumeState();
+      // Reading resumeLocation can itself capture a scroll before its DOM event.
+      if (!this.canRefreshFile(file, change)) return;
       this.throwIfCancelled(file, signal);
       const old = this.shell?.root;
       const dispose = this.detachCurrent();
@@ -1902,6 +2001,7 @@ export class ReaderController {
         const visible = retainVisibleReader(old);
         adopted = true;
         await this.mountCurrent(file, host, signal, candidate);
+        const state = this.resumeAfterChange(previous, change.inactive);
         this.restoreReader(state);
         if (visible && state.location.coordinateSpace !== 'text')
           await this.waitForReplacement(state.location.pageIndex, host, signal);
@@ -1974,12 +2074,26 @@ export class ReaderController {
       this.navigateToLocation(state.location, { passive: true });
   }
 
-  private resumePeerPosition(file: TFile, anchor: DocumentLocation | null, due: boolean): void {
+  private pendingPositionAnchor(): DocumentLocation | null {
+    const pending =
+      this.positionCheckpointPending ||
+      this.cancelPositionTimer !== null ||
+      this.positionTimer?.pending === true;
+    return pending && this.ownsReadingPosition() ? this.observedAnchor : null;
+  }
+
+  private resumePeerPosition(
+    file: TFile,
+    anchor: DocumentLocation | null,
+    due: boolean,
+    timer: ReadingPositionTimer | null = null,
+  ): void {
     // The new viewport restores passively. Only carry real motion across the
     // remount, and never take ownership back from a more recent reader.
     if (anchor === null || this.shell === null || lastReadingView.get(file) !== this.readingView)
       return;
     this.observedAnchor = anchor;
+    if (this.positionTimer !== null && timer !== null) this.positionTimer = timer;
     const checkpoint = due || this.positionCheckpointPending;
     this.positionCheckpointPending = false;
     if (checkpoint) this.deferPositionCheckpoint(file);
@@ -1996,6 +2110,7 @@ export class ReaderController {
     const host = this.currentHost;
     if (file === null || host === null) return;
     const context = { file, host, lifecycleGeneration, native, scheduler, session };
+    const inactive = this.fileChange?.inactive ?? this.inactiveReader();
     await this.enqueue(async () => {
       if (!this.isCleanPeerReloadCurrent(context)) return;
       const abortController = new AbortController();
@@ -2003,12 +2118,12 @@ export class ReaderController {
       try {
         const state = this.captureResumeState();
         const due = this.positionCheckpointPending;
-        const pending = due || this.cancelPositionTimer !== null;
-        const anchor = pending && this.ownsReadingPosition() ? this.observedAnchor : null;
+        const timer = this.positionTimer;
+        const anchor = this.pendingPositionAnchor();
         this.reloadingPositionFor = anchor === null ? null : file;
         await this.openOnce(file, host, abortController, true);
-        this.restoreReader(state);
-        this.resumePeerPosition(file, anchor, due);
+        this.restoreReader(this.resumeAfterChange(state, inactive && anchor === null));
+        this.resumePeerPosition(file, anchor, due, timer);
       } catch (cause) {
         if (
           this.lifecycleRequestGeneration !== lifecycleGeneration ||
@@ -2319,6 +2434,7 @@ export class ReaderController {
     this.currentAnnotationTool = 'select';
     this.refreshAfterEditor = false;
     this.currentFile = null;
+    this.fileChange = null;
     this.currentHost = null;
   }
 
@@ -2329,6 +2445,7 @@ export class ReaderController {
     this.unregisterAnnotationEditorClose = null;
     this.cancelPositionTimer?.();
     this.cancelPositionTimer = null;
+    this.positionTimer = null;
     this.autosave?.destroy();
     this.autosave = null;
     this.saveAbort?.abort(new DOMException('The PDF view was closed.', 'AbortError'));

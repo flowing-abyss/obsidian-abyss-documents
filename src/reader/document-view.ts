@@ -40,7 +40,8 @@ export interface ReaderViewController {
   annotationSaveLifecycleSnapshot(): AnnotationSaveLifecycleSnapshot | null;
   setAnnotationLoadTestFault?(fault: AnnotationLoadTestFault | null): void;
   open(file: TFile, host: HTMLElement): Promise<void>;
-  refreshChangedFile?(file: TFile): Promise<void>;
+  prepareFileRefresh?(file: TFile): () => Promise<void>;
+  setReadingActive?(active: boolean): void;
   fileRenamed?(file: TFile): void;
   close(): Promise<void>;
   supportsTab?(tab: 'outline' | 'search'): boolean;
@@ -241,11 +242,13 @@ export class AbyssDocumentView extends FileView {
   private watchTabChanges(): void {
     const workspace = this.app.workspace;
     let active = workspace.getMostRecentLeaf() === this.leaf;
+    this.controller.setReadingActive?.(active);
     this.controller.setTranslationActive?.(active);
     this.registerEvent(
       workspace.on('active-leaf-change', (leaf) => {
         const wasActive = active;
         active = leaf === this.leaf;
+        this.controller.setReadingActive?.(active);
         this.controller.setTranslationActive?.(active);
         if (active && !wasActive) this.focusDocument();
         if (wasActive && !active) {
@@ -281,11 +284,11 @@ export class AbyssDocumentView extends FileView {
         cancel?.();
         const generation = this.loadGeneration;
         const win = ownerWindow(this.contentEl);
+        const refresh = this.controller.prepareFileRefresh?.(file);
         const timer = win.setTimeout(() => {
           cancel = undefined;
           if (this.loadGeneration !== generation || this.file !== file) return;
-          const refresh = this.controller.refreshChangedFile?.(file);
-          refresh?.catch((cause: unknown) => {
+          refresh?.().catch((cause: unknown) => {
             console.error('[abyss-documents] Failed to process document update', {
               path: file.path,
               cause,

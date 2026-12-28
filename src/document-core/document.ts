@@ -219,12 +219,19 @@ export interface DocumentOcr {
   ): Promise<Uint8Array | null>;
 }
 
+export interface ReadingPositionPolicy {
+  readonly idleMs: number;
+  readonly maximumWaitMs: number;
+  repeatInterval(verifiedDurationMs: number): number;
+}
+
 export interface DocumentSession {
   readonly readingDirection?: 'rtl' | 'ltr';
   readonly liveAnnotations?: boolean;
   readonly readingWarning?: string;
   readonly ocr?: DocumentOcr;
   readonly initialReadingPosition?: DocumentLocation | null;
+  readonly readingPositionPolicy?: ReadingPositionPolicy;
   /** Revision of derived annotations. Reading preferences use the stable descriptor fingerprint. */
   readonly annotationCacheKey?: string;
   readonly annotationCapabilities?: {

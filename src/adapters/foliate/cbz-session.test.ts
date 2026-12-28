@@ -67,6 +67,20 @@ it('allows cancellation after one slow failure even in a tiny archive', async ()
   await expect(adapter.open(file, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
 });
 
+it.each([
+  [8 * 1024 ** 2 - 1, 10_000],
+  [8 * 1024 ** 2, 20_000],
+  [64 * 1024 ** 2, 30_000],
+  [128 * 1024 ** 2, 60_000],
+])('adapts the repeat interval for a %i byte book and caps long stalls', async (size, floor) => {
+  const { adapter, file } = fixture();
+  const session = await adapter.open(file, signal);
+  file.stat.size = size;
+  expect(session.readingPositionPolicy?.repeatInterval(1_000)).toBe(floor);
+  expect(session.readingPositionPolicy?.repeatInterval(60_000)).toBe(120_000);
+  await session.close();
+});
+
 it('opens ZIP by signature with only supported controls', async () => {
   const { adapter, file } = fixture('test.CBZ');
   expect(adapter.supports(file)).toBe(true);

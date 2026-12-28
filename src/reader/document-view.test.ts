@@ -1,4 +1,4 @@
-import { Menu } from 'obsidian';
+import { Menu, type TFile } from 'obsidian';
 import {
   App,
   FileView as MockFileView,
@@ -156,11 +156,12 @@ describe('AbyssDocumentView', () => {
     try {
       const fixture = controller();
       const refresh = vi.fn(async () => {});
+      const prepareFileRefresh = vi.fn((_file: TFile) => refresh);
       const fileRenamed = vi.fn();
       const { file, view } = viewFixture({
         ...fixture.reader,
         fileRenamed,
-        refreshChangedFile: refresh,
+        prepareFileRefresh,
       });
       view.load();
       await view.setState({ file: file.path }, { history: false });
@@ -172,8 +173,10 @@ describe('AbyssDocumentView', () => {
       expect(refresh).not.toHaveBeenCalled();
       vault.trigger('modify', file);
       vault.trigger('modify', file);
+      expect(prepareFileRefresh).toHaveBeenLastCalledWith(file);
+      expect(refresh).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(500);
-      expect(refresh).toHaveBeenCalledExactlyOnceWith(file);
+      expect(refresh).toHaveBeenCalledOnce();
       vault.trigger('modify', file);
       await view.onUnloadFile(file);
       await vi.advanceTimersByTimeAsync(500);

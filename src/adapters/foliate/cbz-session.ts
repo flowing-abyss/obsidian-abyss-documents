@@ -4,6 +4,7 @@ import type {
   DocumentCapability,
   DocumentSession,
   OutlineItem,
+  ReadingPositionPolicy,
 } from '../../document-core/document.js';
 import { DocumentOpenError } from '../../document-core/errors.js';
 import type { BaseToken } from '../../document-core/save-coordinator.js';
@@ -36,6 +37,23 @@ function warningFor(archive: CbzArchive, file: TFile): string | null {
   if (file.extension.toLowerCase() !== 'cbz')
     return 'This ZIP is read-only. Rename it to .cbz to save your reading position.';
   return archive.warning;
+}
+
+function minimumInterval(bytes: number): number {
+  if (bytes < 8 * MiB) return 10_000;
+  if (bytes < 64 * MiB) return 20_000;
+  if (bytes < 128 * MiB) return 30_000;
+  return 60_000;
+}
+
+function positionPolicy(file: TFile): ReadingPositionPolicy {
+  return {
+    idleMs: 5_000,
+    maximumWaitMs: 30_000,
+    repeatInterval(duration) {
+      return Math.min(120_000, Math.max(minimumInterval(file.stat.size), 3 * duration));
+    },
+  };
 }
 
 export class ComicAdapter implements DocumentAdapter {
@@ -99,7 +117,9 @@ export class ComicAdapter implements DocumentAdapter {
         return writable() ? capabilities : readOnly;
       },
       initialReadingPosition,
-      ...(warning === null ? {} : { readingWarning: warning }),
+      ...(warning === null
+        ? { readingPositionPolicy: positionPolicy(file) }
+        : { readingWarning: warning }),
       readingDirection: archive.rtl ? 'rtl' : 'ltr',
       descriptor: {
         get name() {
