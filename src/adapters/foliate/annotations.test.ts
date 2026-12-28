@@ -4,11 +4,12 @@ import type { ViewportEvent } from '../../document-core/document.js';
 import type { AnnotationEditorPopoverRequest } from '../../reader/annotation-editor-popover.js';
 import { AnnotationInteractionController } from '../../reader/annotation-interaction-controller.js';
 import { BookAnnotations, resolveMark } from './annotations.js';
+import { epubFormat } from './book-format.js';
 import { EpubArchive } from './epub-archive.js';
 import { type EpubMark, readState, writeState } from './epub-state.js';
 import { sampleBook } from './fixture.test-support.js';
 import { openPublication } from './publication.js';
-import { EpubSave } from './save.js';
+import { BookSave } from './save.js';
 
 const mark: EpubMark = {
   source: 'a.xhtml',
@@ -30,7 +31,7 @@ async function setup(marks: EpubMark[] = [], writable = true) {
   const book = await openPublication(archive);
   const events: ViewportEvent[] = [];
   const latest = vi.fn(async () => ({ archive, token }));
-  const save = new EpubSave(archive, token, latest, () => {
+  const save = new BookSave(epubFormat, { archive, token }, latest, () => {
     annotations.refresh();
   });
   const annotations = new BookAnnotations(book, save, writable, (event) => events.push(event));

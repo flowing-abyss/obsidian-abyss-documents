@@ -1,12 +1,14 @@
 import type { TextSelection } from '../../document-core/annotation-interaction.js';
+import { matchesSource } from './book.js';
 import { BookComments } from './comments.js';
 import type { EpubMark } from './epub-state.js';
 import { PenStroke } from './pen.js';
 import { offsets, textRange } from './publication.js';
 
-export function resolveMark(doc: Document, mark: EpubMark): Range | null {
+export function resolveMark(doc: Document, mark: EpubMark, strict = false): Range | null {
   const { start, end, prefix, exact, suffix } = mark;
   const text = doc.body.textContent;
+  if (strict) return matchesSource(text, mark) ? textRange(doc, start, end) : null;
   const context = prefix + exact + suffix;
   const match = text.indexOf(context);
   if (match < 0) {
@@ -20,7 +22,8 @@ export function resolveMark(doc: Document, mark: EpubMark): Range | null {
   if (end - start === length) {
     const from = start - Array.from(prefix).length;
     const to = end + Array.from(suffix).length;
-    if (from >= 0 && Array.from(text).slice(from, to).join('') === context) {
+    const characters = Array.from(text);
+    if (from >= 0 && characters.slice(from, to).join('') === context) {
       return textRange(doc, start, end);
     }
   }
@@ -35,6 +38,7 @@ function highlights(win: {
 
 interface Events {
   readonly writable: boolean;
+  readonly strict?: boolean;
   selection(value: TextSelection | null): void;
   focus(id: string | null, position: { x: number; y: number }, touch: boolean): boolean;
   error(cause: unknown): void;
@@ -368,7 +372,7 @@ export class ChapterMarks {
     const cached = this.ranges.get(mark.id);
     const name = `abyss-${mark.id}`;
     if (cached === undefined || !sameSelector(mark, cached.mark)) {
-      const range = resolveMark(this.doc, mark);
+      const range = resolveMark(this.doc, mark, this.events.strict);
       if (range === null) {
         return '';
       }

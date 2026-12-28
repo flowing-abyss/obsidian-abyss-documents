@@ -41,14 +41,37 @@ declare module 'foliate-js/epubcfi.js' {
   export function fromRange(range: Range): string;
 }
 declare module 'foliate-js/paginator.js' {
-  import type { BookTarget, EPUB } from 'foliate-js/epub.js';
+  import type { BookHeading, BookTarget } from 'foliate-js/epub.js';
+
+  // The Foliate paginator consumes sections. Only EPUB has a manifest and spine CFIs.
+  export interface FoliateBook {
+    dir: string;
+    rendition: { layout?: string; spread?: string };
+    toc?: BookHeading[];
+    sections: Array<{
+      id: string;
+      size: number;
+      linear?: string;
+      cfi?: string;
+      sourceText?: string;
+      resolveHref(href: string): string;
+      createDocument(): Promise<Document>;
+      load?(): string | Promise<string>;
+      unload?(): void;
+    }>;
+    resolveHref(href: string): BookTarget | null;
+    point?(index: number, visible?: Range): string;
+    resolveCFI?(address: string): { index: number; anchor: (doc: Document) => Range };
+    destroy(): void;
+  }
+
   export interface BookRenderer extends HTMLElement {
     readonly atEnd?: boolean;
     readonly scrolled?: boolean;
     readonly end: number;
     readonly viewSize: number;
     pendingScroll?(): { index: number; range: Range } | null;
-    open(book: EPUB): void;
+    open(book: FoliateBook): void;
     goTo(target: BookTarget): Promise<void>;
     prev(): Promise<void>;
     next(): Promise<void>;

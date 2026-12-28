@@ -1,4 +1,3 @@
-import type { EPUB } from 'foliate-js/epub.js';
 import type { TFile, Vault } from 'obsidian';
 import type {
   DocumentAdapter,
@@ -10,61 +9,87 @@ import { DocumentOpenError } from '../../document-core/errors.js';
 import type { BaseToken } from '../../document-core/save-coordinator.js';
 import { baseTokenFor } from '../binary-write-boundary.js';
 import { BookAnnotations } from './annotations.js';
-import { EpubArchive } from './epub-archive.js';
-import { readState } from './epub-state.js';
+import { epubFormat, fb2Format, type BookFormat } from './book-format.js';
+import { markSection, type FoliateBook } from './book.js';
+import type { EpubArchive } from './epub-archive.js';
+import type { EpubState } from './epub-state.js';
+import type { Fb2Source } from './fb2-source.js';
 import { Navigation } from './navigation.js';
-import { openPublication } from './publication.js';
-import { EpubSave, savedLocation } from './save.js';
+import { BookSave, savedLocation } from './save.js';
 import { FoliateViewport } from './viewport.js';
-type Source = { archive: EpubArchive; token: BaseToken };
+type Source<A> = { archive: A; token: BaseToken };
 
-interface BookSession extends DocumentSession {
-  createNativeEditableSession(onRevision: (revision: number) => void): EpubSave;
+interface BookSession<A> extends DocumentSession {
+  createNativeEditableSession(onRevision: (revision: number) => void): BookSave<A>;
 }
-export class EpubAdapter implements DocumentAdapter {
-  readonly id = 'epub';
+
+abstract class BookAdapter<A> implements DocumentAdapter {
+  abstract readonly id: string;
+  protected abstract readonly format: BookFormat<A>;
+  protected abstract readonly openError: string;
   constructor(private readonly vault: Pick<Vault, 'readBinary'>) {}
   supports(file: TFile): boolean {
-    return file.extension.toLowerCase() === 'epub';
+    return file.extension.toLowerCase() === this.id;
   }
-  async open(file: TFile, signal: AbortSignal): Promise<BookSession> {
-    const read = async (): Promise<Source> => {
+  async open(file: TFile, signal: AbortSignal): Promise<BookSession<A>> {
+    const read = async (): Promise<Source<A>> => {
       const bytes = new Uint8Array(await this.vault.readBinary(file));
       const token = await baseTokenFor(bytes, file.stat.mtime);
-      return { archive: new EpubArchive(bytes), token };
+      return { archive: this.format.parse(bytes), token };
     };
     signal.throwIfAborted();
     try {
       const { archive, token } = await read();
       signal.throwIfAborted();
-      const book = await openPublication(archive);
+      const book = await this.format.open(archive);
       try {
         signal.throwIfAborted();
-        return await createSession(book, file, { archive, token }, read);
+        return await createSession(
+          book,
+          file,
+          { format: this.format, archive, token, read },
+          signal,
+        );
       } catch (error) {
         book.destroy();
         throw error;
       }
     } catch (cause) {
       signal.throwIfAborted();
-      throw new DocumentOpenError(
-        file.path,
-        'Could not open EPUB. Check for damaged files, mixed layouts or copy protection.',
-        cause,
-      );
+      throw new DocumentOpenError(file.path, this.openError, cause);
     }
   }
 }
 
-async function createSession(
-  book: EPUB,
+export class EpubAdapter extends BookAdapter<EpubArchive> {
+  readonly id = 'epub';
+  protected readonly format = epubFormat;
+  protected readonly openError =
+    'Could not open EPUB. Check for damaged files, mixed layouts or copy protection.';
+}
+
+export class Fb2Adapter extends BookAdapter<Fb2Source> {
+  readonly id = 'fb2';
+  protected readonly format = fb2Format;
+  protected readonly openError =
+    'Could not open FB2. Check the XML structure and declared character encoding.';
+}
+
+async function createSession<A>(
+  book: FoliateBook,
   file: TFile,
-  { archive, token }: Source,
-  read: () => Promise<Source>,
-): Promise<BookSession> {
+  {
+    format,
+    archive,
+    token,
+    read,
+  }: Source<A> & { format: BookFormat<A>; read: () => Promise<Source<A>> },
+  signal: AbortSignal,
+): Promise<BookSession<A>> {
   const nav = new Navigation(book);
-  const state = readState(archive);
+  const state = format.state(archive);
   const initialReadingPosition = await savedLocation(book, state.position);
+  signal.throwIfAborted();
   const stale = state.position !== null && initialReadingPosition === null;
   const fixed = book.rendition.layout === 'pre-paginated';
   const writable = !fixed && state.marksWritable;
@@ -72,7 +97,7 @@ async function createSession(
   if (nav.outline.length > 0) capabilities.add('outline');
   if (state.positionWritable && !stale) capabilities.add('position-write');
   let viewport: FoliateViewport | undefined;
-  const save = new EpubSave(archive, token, read, () => {
+  const save = new BookSave(format, { archive, token }, read, () => {
     viewport?.clearReadingAnchor();
     marks.refresh();
   });
@@ -81,12 +106,11 @@ async function createSession(
   const marks: BookAnnotations = new BookAnnotations(book, save, writable, (event) =>
     viewport?.emit(event),
   );
+  const warning = readingWarning(book, state, stale);
   return {
     capabilities,
     liveAnnotations: true,
-    ...(stale
-      ? { readingWarning: 'The saved position could not be located. It will be preserved.' }
-      : {}),
+    ...(warning === null ? {} : { readingWarning: warning }),
     initialReadingPosition,
     descriptor: {
       get path() {
@@ -141,4 +165,12 @@ function bookCapabilities(fixed: boolean, writable: boolean): Set<DocumentCapabi
     if (writable) capabilities.add('annotation-write');
   }
   return capabilities;
+}
+
+function readingWarning(book: FoliateBook, state: EpubState, stale: boolean): string | null {
+  if (book.point !== undefined && !state.marksWritable)
+    return 'This book has unsupported metadata. Highlights and reading progress cannot be saved.';
+  if (book.point !== undefined && state.marks.some((mark) => markSection(book, mark) < 0))
+    return 'Some highlights no longer match the text. They will be preserved as read-only.';
+  return stale ? 'The saved position could not be located. It will be preserved.' : null;
 }

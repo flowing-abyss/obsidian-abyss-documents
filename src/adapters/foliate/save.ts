@@ -1,21 +1,25 @@
-import type { EPUB } from 'foliate-js/epub.js';
 import type { DocumentLocation, TextLocation } from '../../document-core/document.js';
 import type {
   BaseToken,
   NativeEditableSaveSession,
   PreparedNativeSave,
 } from '../../document-core/save-coordinator.js';
-import { EpubArchive } from './epub-archive.js';
-import { annotationVersions, readState, writeState, type EpubMark } from './epub-state.js';
+import type { BookFormat } from './book-format.js';
+import type { FoliateBook } from './book.js';
+import type { EpubMark } from './epub-state.js';
 import { resolveMark } from './marks-chapter.js';
-import { openPublication, point } from './publication.js';
+import { point } from './publication.js';
 
 export async function savedLocation(
-  book: EPUB,
+  book: FoliateBook,
   address: string | null,
 ): Promise<TextLocation | null> {
   if (address === null) return null;
   try {
+    if (book.resolveCFI === undefined) {
+      const target = address.startsWith('fb2:') ? book.resolveHref(address) : null;
+      return target === null ? null : { coordinateSpace: 'text', section: target.index, address };
+    }
     const { index, anchor } = book.resolveCFI(address);
     const section = book.sections[index];
     if (section === undefined) return null;
@@ -29,7 +33,7 @@ export async function savedLocation(
   return null;
 }
 async function validateChanges(
-  book: EPUB,
+  book: FoliateBook,
   marks: readonly EpubMark[],
   original: readonly EpubMark[],
   signal: AbortSignal,
@@ -42,29 +46,31 @@ async function validateChanges(
     const doc =
       chapters.get(mark.source) ??
       (await book.sections.find((s) => s.id === mark.source)?.createDocument());
-    if (doc === undefined || resolveMark(doc, mark) === null)
+    if (doc === undefined || resolveMark(doc, mark, book.point !== undefined) === null)
       throw new Error('Highlighted text could not be located.');
     chapters.set(mark.source, doc);
   }
 }
-export async function verifyPublication(
-  bytes: Uint8Array,
+async function verifyPublication<A>(
+  format: BookFormat<A>,
+  archive: A,
   signal: AbortSignal,
-  original?: EpubArchive,
+  original: A,
 ): Promise<void> {
   signal.throwIfAborted();
-  const archive = new EpubArchive(bytes);
-  const book = await openPublication(archive);
+  const book = await format.open(archive);
   try {
-    const before = original === undefined ? undefined : readState(original);
-    const state = readState(archive);
+    const before = format.state(original);
+    const state = format.state(archive);
+    if (book.point !== undefined && (!state.marksWritable || !format.same(original, archive)))
+      throw new Error('Book source or embedded data changed during save.');
     if (
       state.position !== null &&
-      state.position !== before?.position &&
+      state.position !== before.position &&
       (await savedLocation(book, state.position)) === null
     )
       throw new Error('Invalid reading position.');
-    await validateChanges(book, state.marks, before?.marks ?? [], signal);
+    await validateChanges(book, state.marks, before.marks, signal);
     signal.throwIfAborted();
   } finally {
     book.destroy();
@@ -75,8 +81,8 @@ interface Snapshot {
   position: string | null;
   onlyPosition: boolean;
 }
-type Source = { archive: EpubArchive; token: BaseToken };
-type MergePlan = Source & {
+type Source<A> = { archive: A; token: BaseToken };
+type MergePlan<A> = Source<A> & {
   revision: number;
   positionProtected: boolean;
   updates: ReadonlyArray<readonly [number, Snapshot]>;
@@ -101,25 +107,37 @@ function merge(
   }
   return [...merged.values()];
 }
-export class EpubSave implements NativeEditableSaveSession {
-  readonly verify = (bytes: Uint8Array, signal: AbortSignal): Promise<void> =>
-    verifyPublication(bytes, signal, this.archive);
+export interface BookEdits {
+  readonly marks: readonly EpubMark[];
+  edit(marks: readonly EpubMark[]): void;
+}
+
+export class BookSave<A> implements NativeEditableSaveSession {
+  readonly verify = async (bytes: Uint8Array, signal: AbortSignal): Promise<void> => {
+    signal.throwIfAborted();
+    await verifyPublication(this.format, this.format.parse(bytes), signal, this.archive);
+  };
   positionProtected = false;
   pendingRevision = 0;
   committedRevision = 0;
   onRevision: (revision: number) => void = () => {};
   private lastEdit = 0;
   private readonly changes = new Map<number, Snapshot>();
+  private readonly prepared = new WeakMap<PreparedNativeSave, A>();
   private lastPositionRevision = 0;
   private current: Snapshot;
   motion?: () => TextLocation | null;
+  private archive: A;
+  baseToken: BaseToken;
   constructor(
-    private archive: EpubArchive,
-    public baseToken: BaseToken,
-    private readonly latest: () => Promise<Source>,
+    private readonly format: BookFormat<A>,
+    source: Source<A>,
+    private readonly latest: () => Promise<Source<A>>,
     private readonly sync: (marks: readonly EpubMark[]) => void,
   ) {
-    const { position, marks } = readState(archive);
+    this.archive = source.archive;
+    this.baseToken = source.token;
+    const { position, marks } = this.format.state(this.archive);
     this.current = { position, marks, onlyPosition: false };
   }
   get isDirty(): boolean {
@@ -132,7 +150,7 @@ export class EpubSave implements NativeEditableSaveSession {
     this.lastEdit = this.pendingRevision + 1;
     const anchor = this.motion?.();
     const position =
-      anchor != null && !this.positionProtected && readState(this.archive).positionWritable
+      anchor != null && !this.positionProtected && this.format.state(this.archive).positionWritable
         ? anchor.address
         : this.current.position;
     this.push({ position, marks, onlyPosition: false });
@@ -142,7 +160,7 @@ export class EpubSave implements NativeEditableSaveSession {
       this.positionProtected ||
       location?.coordinateSpace !== 'text' ||
       this.current.position === location.address ||
-      !readState(this.archive).positionWritable
+      !this.format.state(this.archive).positionWritable
     )
       return;
     this.push({
@@ -161,7 +179,7 @@ export class EpubSave implements NativeEditableSaveSession {
   }
   discardReadingPosition(revision: number): void {
     if (revision !== this.pendingRevision || !this.isReadingPositionOnly(revision)) return;
-    this.current = { ...this.current, position: readState(this.archive).position };
+    this.current = { ...this.current, position: this.format.state(this.archive).position };
     this.committedRevision = revision;
     this.changes.clear();
   }
@@ -171,8 +189,9 @@ export class EpubSave implements NativeEditableSaveSession {
     if (snapshot === undefined) throw new Error('Unknown book revision.');
     const { position, marks } = snapshot;
     const baseToken = this.baseToken;
-    const bytes = writeState(this.archive, position, marks);
-    const saved = readState(new EpubArchive(bytes));
+    const bytes = this.format.write(this.archive, position, marks);
+    const reopened = this.format.parse(bytes);
+    const saved = this.format.state(reopened);
     const expected = new Map(marks.map((m) => [m.id, m]));
     if (
       saved.position !== position ||
@@ -180,11 +199,13 @@ export class EpubSave implements NativeEditableSaveSession {
       saved.marks.some((m) => !sameMark(m, expected.get(m.id)))
     )
       throw new Error('Book data did not round-trip.');
-    await this.verify(bytes, signal);
-    return { revision, baseToken, bytes };
+    await verifyPublication(this.format, reopened, signal, this.archive);
+    const prepared = { revision, baseToken, bytes };
+    this.prepared.set(prepared, reopened);
+    return prepared;
   }
   commit(prepared: PreparedNativeSave, token: BaseToken): void {
-    this.archive = new EpubArchive(prepared.bytes);
+    this.archive = this.prepared.get(prepared) ?? this.format.parse(prepared.bytes);
     this.baseToken = token;
     this.committedRevision = prepared.revision;
     if (this.isReadingPositionOnly(prepared.revision))
@@ -204,14 +225,14 @@ export class EpubSave implements NativeEditableSaveSession {
       return false;
     }
   }
-  private async planRebase(signal: AbortSignal): Promise<MergePlan> {
+  private async planRebase(signal: AbortSignal): Promise<MergePlan<A>> {
     const { archive, token } = await this.latest();
     signal.throwIfAborted();
-    const disk = readState(archive);
-    if (!disk.marksWritable || !this.archive.samePublication(archive))
+    const disk = this.format.state(archive);
+    if (!disk.marksWritable || !this.format.same(this.archive, archive))
       throw new Error('This book has incompatible changes.');
-    const original = readState(this.archive);
-    const book = await openPublication(archive);
+    const original = this.format.state(this.archive);
+    const book = await this.format.open(archive);
     const revision = this.pendingRevision;
     let positionProtected: boolean;
     try {
@@ -224,9 +245,9 @@ export class EpubSave implements NativeEditableSaveSession {
     signal.throwIfAborted();
     if (revision !== this.pendingRevision)
       throw new Error('A note changed while merging. Please retry.');
-    const previous = annotationVersions(this.archive);
-    const fresh = annotationVersions(archive);
-    const unchanged = (id: string): boolean => previous.get(id) === fresh.get(id);
+    const previous = this.format.versions?.(this.archive);
+    const fresh = this.format.versions?.(archive);
+    const unchanged = (id: string): boolean => previous?.get(id) === fresh?.get(id);
     const updates = Array.from(
       this.changes,
       ([rev, snapshot]) =>

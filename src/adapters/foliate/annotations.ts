@@ -1,4 +1,3 @@
-import type { EPUB } from 'foliate-js/epub.js';
 import { decodeAnnotationComment } from '../../annotation-tokens.js';
 import type {
   AnnotationActivationResult,
@@ -22,9 +21,10 @@ import {
 } from '../../document-core/annotations.js';
 import type { ViewportEvent } from '../../document-core/document.js';
 import { TypedEventSource } from '../../document-core/events.js';
+import { markSection, type FoliateBook } from './book.js';
 import type { EpubMark } from './epub-state.js';
 import { ChapterMarks } from './marks-chapter.js';
-import { sameMark, type EpubSave } from './save.js';
+import { sameMark, type BookEdits } from './save.js';
 
 export { resolveMark } from './marks-chapter.js';
 
@@ -62,8 +62,8 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
   private readonly focuses = new TypedEventSource<AnnotationFocus | null>();
 
   constructor(
-    private readonly book: EPUB,
-    private readonly save: EpubSave,
+    private readonly book: FoliateBook,
+    private readonly save: BookEdits,
     private readonly writable: boolean,
     private readonly emit: (event: ViewportEvent) => void,
   ) {}
@@ -75,13 +75,18 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
   private annotation(mark: EpubMark): DocumentAnnotation {
     const { id, created, color, comment, exact, prefix, suffix } = mark;
     const { tags, links } = decodeAnnotationComment(comment);
-    const section = this.book.sections.findIndex((item) => item.id === mark.source);
-    const editable: AnnotationCapability = this.writable
-      ? { available: true }
-      : {
-          available: false,
-          reason: { code: 'document-read-only', message: 'This book is read-only.' },
-        };
+    const section = markSection(this.book, mark);
+    const editable: AnnotationCapability =
+      this.writable && section >= 0
+        ? { available: true }
+        : {
+            available: false,
+            reason: {
+              code: 'document-read-only',
+              message:
+                section < 0 ? 'This highlight could not be located.' : 'This book is read-only.',
+            },
+          };
     return {
       identity: { kind: 'stable', id: asAnnotationId(id) },
       type: 'highlight',
@@ -131,6 +136,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     this.chapter?.destroy();
     this.chapter = new ChapterMarks(doc, section.id, outerFrame, {
       writable: this.writable,
+      strict: this.book.point !== undefined,
       selection: (selection) => {
         this.selections.emit(selection);
       },
@@ -254,11 +260,15 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
   }
 
   selectAnnotation(id: string): boolean {
-    if (this.destroyed || !this.save.marks.some((mark) => mark.id === id)) {
+    if (this.destroyed || this.locatedMark(id) === undefined) {
       return false;
     }
     this.indicate(id);
     return true;
+  }
+
+  private locatedMark(id: string): EpubMark | undefined {
+    return this.save.marks.find((mark) => mark.id === id && markSection(this.book, mark) >= 0);
   }
 
   private focusPoint(id: string): { x: number; y: number } | null {
@@ -273,7 +283,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     if (this.destroyed || source.signal?.aborted === true) {
       return 'cancelled';
     }
-    const mark = this.save.marks.find((item) => item.id === id);
+    const mark = this.locatedMark(id);
     if (mark === undefined) {
       return 'cancelled';
     }
@@ -327,7 +337,9 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     const ids = new Set<string | null>(
       annotations.map(({ identity }) => (identity.kind === 'stable' ? identity.id : null)),
     );
-    const marks = this.save.marks.filter((mark) => ids.has(mark.id));
+    const marks = this.save.marks.filter(
+      (mark) => ids.has(mark.id) && markSection(this.book, mark) >= 0,
+    );
     return marks.length === annotations.length ? marks : null;
   }
 
@@ -350,7 +362,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
   }
 
   canDeleteWithoutActivation(id: string): boolean {
-    return this.writable && !this.destroyed && this.save.marks.some((mark) => mark.id === id);
+    return this.writable && !this.destroyed && this.locatedMark(id) !== undefined;
   }
 
   deleteAnnotations(annotations: readonly DocumentAnnotation[]): boolean {

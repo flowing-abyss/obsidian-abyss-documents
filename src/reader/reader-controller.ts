@@ -2026,7 +2026,7 @@ export class ReaderController {
         });
       },
       label:
-        file.extension.toLowerCase() === 'epub'
+        file.extension.toLowerCase() !== 'pdf'
           ? 'Could not reload updated book'
           : 'Could not reload updated PDF',
     });
@@ -2086,7 +2086,7 @@ export class ReaderController {
       retryAction: () => {
         void this.restoreLastVerifiedCopy(recovery).catch(() => undefined);
       },
-      label: path.toLowerCase().endsWith('.epub')
+      label: !path.toLowerCase().endsWith('.pdf')
         ? 'Book save could not be verified'
         : 'PDF save could not be verified',
       actionLabel: 'Restore last verified copy',
@@ -4609,7 +4609,7 @@ function destinationFor(
   return { target, destination: { ...location, pageIndex: target } };
 }
 function saveLabel(path: string, reason: SaveReason): { label?: string } {
-  if (path.toLowerCase().endsWith('.epub')) return { label: 'Could not save changes in the book' };
+  if (!path.toLowerCase().endsWith('.pdf')) return { label: 'Could not save changes in the book' };
   return reason === 'manual' ? { label: 'Could not save PDF annotations' } : {};
 }
 

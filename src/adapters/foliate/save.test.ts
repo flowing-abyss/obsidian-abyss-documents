@@ -1,9 +1,10 @@
 import { expect, it, vi } from 'vitest';
+import { epubFormat } from './book-format.js';
 import { EpubArchive } from './epub-archive.js';
 import { readState, writeState } from './epub-state.js';
 import { sampleBook } from './fixture.test-support.js';
 import { openPublication, point } from './publication.js';
-import { EpubSave, verifyPublication } from './save.js';
+import { BookSave } from './save.js';
 
 const mark = {
   source: 'a.xhtml',
@@ -24,7 +25,7 @@ function setup() {
   const notify = vi.fn(),
     latest = vi.fn(async () => ({ archive, token })),
     sync = vi.fn();
-  const save = new EpubSave(archive, token, latest, sync);
+  const save = new BookSave(epubFormat, { archive, token }, latest, sync);
   save.onRevision = notify;
   return { archive, save, notify, latest, sync };
 }
@@ -64,7 +65,7 @@ it('refuses different publications on rebase and corrupt files on reopen', async
   latest.mockResolvedValue({ archive: new EpubArchive(sampleBook('different')), token });
   expect(await save.canRebase(signal)).toBe(false);
   await expect(save.rebase(signal)).rejects.toThrow();
-  await expect(verifyPublication(new Uint8Array([1]), signal)).rejects.toThrow();
+  await expect(save.verify(new Uint8Array([1]), signal)).rejects.toThrow();
 });
 it('keeps new annotations on disk when rebasing disjoint edits', async () => {
   const { archive, latest, save } = setup();

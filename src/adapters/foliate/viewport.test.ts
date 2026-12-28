@@ -1,22 +1,24 @@
-import type { BookTarget, EPUB } from 'foliate-js/epub.js';
+import type { BookTarget } from 'foliate-js/epub.js';
 import type { BookRenderer } from 'foliate-js/paginator.js';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { TextSelection } from '../../document-core/annotation-interaction.js';
 import type { ViewportEvent } from '../../document-core/document.js';
 import { BookAnnotations } from './annotations.js';
+import { epubFormat, fb2Format } from './book-format.js';
+import type { FoliateBook } from './book.js';
 import { EpubArchive } from './epub-archive.js';
 import { sampleBook } from './fixture.test-support.js';
 import { followReference } from './footnotes.js';
 import { Navigation } from './navigation.js';
 import { openPublication } from './publication.js';
-import { EpubSave } from './save.js';
+import { BookSave } from './save.js';
 import { FoliateViewport } from './viewport.js';
 
 vi.mock('foliate-js/paginator.js', () => ({ createRenderer: renderer }));
 vi.mock('foliate-js/fixed-layout.js', () => ({ createRenderer: renderer }));
 
 function renderer(owner: Window) {
-  let epub: EPUB,
+  let epub: FoliateBook,
     doc: Document,
     index = 0;
   const el = owner.document.createElement('section') as BookRenderer;
@@ -76,7 +78,12 @@ function renderer(owner: Window) {
 async function setup(layout = 'reflowable', text = 'hello 🌙 world', second?: string) {
   const archive = new EpubArchive(sampleBook(text, layout, second));
   const book = await openPublication(archive);
-  const save = new EpubSave(archive, { mtime: 0, sha256: 'a', byteSize: 1 }, vi.fn(), vi.fn());
+  const save = new BookSave(
+    epubFormat,
+    { archive, token: { mtime: 0, sha256: 'a', byteSize: 1 } },
+    vi.fn(),
+    vi.fn(),
+  );
   const events = vi.fn<(event: ViewportEvent) => void>();
   const writable = layout === 'reflowable';
   const marks = new BookAnnotations(book, save, writable, events);
@@ -1010,4 +1017,62 @@ it('ignores a final resize while Obsidian saves a detached book before destroy',
   Object.defineProperty(frame, 'clientWidth', { value: 390 });
   resize?.();
   expect(write).toHaveBeenCalledOnce();
+});
+it('keeps the inline source reference on close while reading or scrolling an FB2 note', async () => {
+  const xml =
+    '<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><description></description><body><section><p>First</p></section><section><p>See <a l:href="#note" type="note">[1]</a> here</p></section></body><body name="notes"><section id="note"><p>Details</p></section></body></FictionBook>';
+  const archive = fb2Format.parse(new TextEncoder().encode(xml));
+  const book = await fb2Format.open(archive);
+  const save = new BookSave(
+    fb2Format,
+    { archive, token: { mtime: 0, sha256: 'a', byteSize: 1 } },
+    vi.fn(),
+    vi.fn(),
+  );
+  const marks = new BookAnnotations(book, save, true, vi.fn());
+  const view = new FoliateViewport(book, new Navigation(book), marks, {
+    save,
+    writable: true,
+    start: null,
+  });
+  const host = document.body.createDiv();
+  onTestFinished(async () => {
+    await view.destroy();
+    save.destroy();
+    book.destroy();
+    host.remove();
+  });
+  await view.mount(host);
+  await view.turn(1);
+  const pane = host
+    .querySelector('iframe')
+    ?.contentDocument?.querySelector<BookRenderer>('section');
+  if (pane == null) throw new Error('Missing paginator');
+  pane.getContents()[0]?.doc.querySelector('a')?.click();
+  await expect.poll(() => view.resumeLocation?.section).toBe(2);
+  const note = pane.getContents()[0]?.doc;
+  if (note === undefined) throw new Error('Missing note');
+  const range = note.createRange();
+  range.selectNodeContents(note.body);
+  pane.pendingScroll = () => ({ index: 2, range });
+  expect(view.readingAnchor).toMatchObject({
+    section: 1,
+    address: 'fb2:["/body[1]/*[2]",4,"See ","[1] here"]',
+  });
+});
+
+it('ignores about:blank relocations and pending scroll before the requested chapter loads', async () => {
+  const { view, events, pane } = await setup();
+  const previous = view.resumeLocation;
+  events.mockClear();
+  const blank = document.implementation.createHTMLDocument();
+  const range = blank.createRange();
+  range.selectNodeContents(blank.body);
+  pane.dispatchEvent(
+    new CustomEvent('relocate', { detail: { index: 1, range, reason: 'anchor', fraction: 0 } }),
+  );
+  expect(view.resumeLocation).toBe(previous);
+  expect(events).not.toHaveBeenCalled();
+  pane.pendingScroll = () => ({ index: 1, range });
+  expect(view.readingAnchor).toBeNull();
 });

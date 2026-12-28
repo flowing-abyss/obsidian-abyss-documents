@@ -178,7 +178,7 @@ export class AbyssDocumentView extends FileView {
   override onPaneMenu(menu: Menu, source: string): void {
     super.onPaneMenu(menu, source);
     if (source !== 'more-options' || this.file === null) return;
-    const book = this.file.extension.toLowerCase() === 'epub';
+    const book = this.file.extension.toLowerCase() !== 'pdf';
     if (this.supportsTab('search'))
       menu.addItem((item) =>
         item

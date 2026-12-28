@@ -31,7 +31,7 @@ export const config: WebdriverIO.Config = {
 
   // Resolved relative to this config file's own directory (tests/e2e/), not the cwd
   // it's invoked from.
-  specs: ['./reader.mobile.e2e.ts'],
+  specs: ['./reader.mobile.e2e.ts', './fb2.e2e.ts'],
 
   maxInstances: 1, // Parallel tests don't work under Appium.
   hostname: env['APPIUM_HOST'] ?? 'localhost',

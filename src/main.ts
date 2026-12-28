@@ -10,7 +10,7 @@ import {
   type ViewState,
   type Workspace,
 } from 'obsidian';
-import { EpubAdapter } from './adapters/foliate/session.js';
+import { EpubAdapter, Fb2Adapter } from './adapters/foliate/session.js';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { installPdfEditorDocumentMetrics, PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
 import { createPdfDocumentViewport } from './adapters/pdf/pdf-viewport.js';
@@ -402,11 +402,14 @@ export default class AbyssDocumentsPlugin extends Plugin {
         services ??= this.createReaderServices();
         return new AbyssDocumentView(leaf, services);
       });
-      try {
-        this.registerExtensions(['epub'], DOCUMENT_VIEW_TYPE);
-      } catch (cause) {
-        console.error('[abyss-documents] Cannot register EPUB', cause);
-        new Notice('Could not register EPUB. Check for another reader handling these files.');
+      for (const extension of ['epub', 'fb2']) {
+        try {
+          this.registerExtensions([extension], DOCUMENT_VIEW_TYPE);
+        } catch (cause) {
+          const label = extension.toUpperCase();
+          console.error(`[abyss-documents] Cannot register ${label}`, cause);
+          new Notice(`Could not register ${label}. Check for another reader handling these files.`);
+        }
       }
       // Obsidian owns PDF registration, including pre-existing tabs.
       new CorePdfLeafHandoff(this).register();
@@ -414,6 +417,14 @@ export default class AbyssDocumentsPlugin extends Plugin {
     } finally {
       endPluginActivation();
     }
+  }
+
+  private createRegistry(pdfAdapter: PdfDocumentAdapter): DocumentAdapterRegistry {
+    return new DocumentAdapterRegistry([
+      pdfAdapter,
+      new EpubAdapter(this.app.vault),
+      new Fb2Adapter(this.app.vault),
+    ]);
   }
 
   private createReaderServices(): AbyssDocumentViewServices {
@@ -435,7 +446,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       createPdfDocumentViewport,
       { lazyPages: Platform.isMobile, desktop: Platform.isDesktopApp },
     );
-    const registry = new DocumentAdapterRegistry([pdfAdapter, new EpubAdapter(this.app.vault)]);
+    const registry = this.createRegistry(pdfAdapter);
     const saveBoundary = new PdfWriteBoundary(this.app.vault);
     const verify = pdfAdapter.verifySavedBytes.bind(pdfAdapter);
     const saveCoordinator = new DocumentSaveCoordinator(saveBoundary, verify);
@@ -570,7 +581,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
 
   private registerAnnotationCacheInvalidation(cache: AnnotationCache): void {
     const invalidate = (path: string): void => {
-      if (!/\.(?:pdf|epub)$/iu.test(path)) return;
+      if (!/\.(?:pdf|epub|fb2)$/iu.test(path)) return;
       void cache.invalidate(path).catch((cause: unknown) => {
         console.error('[abyss-documents] Failed to invalidate PDF annotation cache', {
           path,

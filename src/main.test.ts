@@ -436,7 +436,8 @@ describe('AbyssDocumentsPlugin', () => {
 
     await plugin.onload();
 
-    expect(registerExtensions).toHaveBeenCalledExactlyOnceWith(['epub'], DOCUMENT_VIEW_TYPE);
+    expect(registerExtensions).toHaveBeenCalledWith(['epub'], DOCUMENT_VIEW_TYPE);
+    expect(registerExtensions).toHaveBeenCalledWith(['fb2'], DOCUMENT_VIEW_TYPE);
     const registration = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE);
     expect(registration).toBeDefined();
     const creator = registration?.[1];
@@ -448,6 +449,19 @@ describe('AbyssDocumentsPlugin', () => {
     for (const [cleanup] of [...register.mock.calls].reverse()) cleanup();
     expect(disposeRuntime).toHaveBeenCalledOnce();
     expect(clearDrop).toHaveBeenCalledOnce();
+  });
+
+  it('registers FB2 even if another plugin already handles EPUB', async () => {
+    const app = App.createConfigured__();
+    const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const extensions = vi.spyOn(plugin, 'registerExtensions').mockImplementation((items) => {
+      if (items.includes('epub')) throw new Error('Already registered');
+    });
+    await plugin.onload();
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('EPUB'), expect.any(Error));
+    expect(extensions).toHaveBeenCalledWith(['fb2'], DOCUMENT_VIEW_TYPE);
+    plugin.onunload();
   });
 
   it('opens a PDF directly, preserves the caller state and releases routing on unload', async () => {

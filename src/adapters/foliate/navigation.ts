@@ -1,4 +1,4 @@
-import type { BookHeading, BookTarget, EPUB } from 'foliate-js/epub.js';
+import type { BookHeading, BookTarget } from 'foliate-js/epub.js';
 import type {
   OutlineItem,
   SearchHit,
@@ -6,6 +6,7 @@ import type {
   TextLocation,
 } from '../../document-core/document.js';
 import { createSearchPreview } from '../../document-core/search-preview.js';
+import type { FoliateBook } from './book.js';
 import { BookOutline } from './outline.js';
 
 export function typography(
@@ -33,7 +34,7 @@ export class Navigation {
   private readonly matches = new Map<string, Match>();
   private query = '';
   private generation = 0;
-  constructor(private readonly book: EPUB) {
+  constructor(private readonly book: FoliateBook) {
     const weights = book.sections.map((s) => (s.linear === 'no' ? 0 : Math.max(s.size, 1)));
     const total = weights.reduce((sum, n) => sum + n, 0);
     let count = 0;
@@ -110,7 +111,7 @@ export class Navigation {
     this.generation++;
   }
   private async readChapter(
-    item: EPUB['sections'][number],
+    item: FoliateBook['sections'][number],
     generation: number,
   ): Promise<Document | null> {
     try {

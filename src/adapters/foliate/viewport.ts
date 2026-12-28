@@ -1,4 +1,4 @@
-import type { BookTarget, EPUB } from 'foliate-js/epub.js';
+import type { BookTarget } from 'foliate-js/epub.js';
 import type { BookRenderer } from 'foliate-js/paginator.js';
 import type {
   DocumentLocation,
@@ -15,12 +15,13 @@ import {
   type ReadingAppearance,
 } from '../../document-core/reading.js';
 import { type BookAnnotations, resolveMark } from './annotations.js';
+import { type FoliateBook, markSection } from './book.js';
 import { loadChapterFrame } from './chapter-frame.js';
 import { followReference, noteStyles } from './footnotes.js';
 import { Illustrations, illustrationStyles } from './illustration.js';
 import { type Navigation, typography } from './navigation.js';
 import { point } from './publication.js';
-import type { EpubSave } from './save.js';
+import type { BookEdits } from './save.js';
 import { BookTap, ReadingTaps, viewportX } from './tap.js';
 
 type NavigationMode = 'passive' | 'mark' | 'jump';
@@ -74,10 +75,20 @@ export class FoliateViewport implements DocumentViewport {
     this.captureScroll();
     return this.anchor;
   }
+  private loadedRange(index: number, range?: Range): boolean {
+    // Foliate may emit a relocation for about:blank before the chapter's load event.
+    if (range === undefined) return true;
+    const doc = range.startContainer.ownerDocument;
+    return doc !== null && this.sections.get(doc) === index;
+  }
   private captureScroll(): void {
     if (this.navigation !== null || this.stopped) return;
     const pending = this.renderer?.pendingScroll?.();
-    if (pending != null) {
+    if (
+      pending != null &&
+      this.loadedRange(pending.index, pending.range) &&
+      !this.isNote(pending.index)
+    ) {
       const address = point(this.book, pending.index, pending.range);
       if (this.anchor?.address !== address)
         this.anchor = this.location(pending.index, pending.range, address);
@@ -89,13 +100,13 @@ export class FoliateViewport implements DocumentViewport {
     this.anchor = null;
   }
   private readonly start: TextLocation | null;
-  private readonly save: EpubSave;
+  private readonly save: BookEdits;
   constructor(
-    private readonly book: EPUB,
+    private readonly book: FoliateBook,
     private readonly nav: Navigation,
     private readonly marks: BookAnnotations,
 
-    options: { save: EpubSave; writable: boolean; start: TextLocation | null },
+    options: { save: BookEdits; writable: boolean; start: TextLocation | null },
   ) {
     this.save = options.save;
     this.start = options.start;
@@ -197,7 +208,8 @@ export class FoliateViewport implements DocumentViewport {
     };
   }
   private relocate({ index, range, fraction, reason }: Relocation): void {
-    if (this.stopped || this.book.sections[index] === undefined) return;
+    if (this.stopped || this.book.sections[index] === undefined || !this.loadedRange(index, range))
+      return;
     this.marks.positionComments();
     const location = this.location(index, this.fixed ? undefined : range);
     const progress = this.nav.progress(index, this.endVisible() ? 1 : fraction, location.outlineId);
@@ -218,7 +230,18 @@ export class FoliateViewport implements DocumentViewport {
     this.readingTaps.cancel();
     this.clearArrival?.();
     if (reason !== 'scroll') this.illustrations.close();
-    this.anchor = location;
+    if (!this.isNote(location.section)) this.anchor = location;
+  }
+  private isNote(index: number): boolean {
+    const section = this.book.sections[index];
+    return section?.sourceText !== undefined && section.linear === 'no';
+  }
+  private rememberReference(link: Element, from: number, to: number): void {
+    // A generated return button lives only in this frame. Reopen at the inline reference.
+    if (!this.isNote(to) || this.isNote(from)) return;
+    const range = link.ownerDocument.createRange();
+    range.selectNodeContents(link);
+    this.anchor = this.location(from, range);
   }
   private endVisible(): boolean {
     const r = this.renderer;
@@ -282,24 +305,25 @@ export class FoliateViewport implements DocumentViewport {
   private destination(location: DocumentLocation): BookTarget {
     if (location.coordinateSpace !== 'text') return { index: location.pageIndex };
     const { section: index, address } = location;
-    if (address.startsWith('mark:')) {
-      const mark = this.save.marks.find((m) => m.id === address.slice(5));
-      if (mark === undefined || this.book.sections[index]?.id !== mark.source)
-        throw new Error('Highlight no longer exists.');
-      return {
-        index,
-        anchor: (doc) => {
-          const range = resolveMark(doc, mark);
-          if (range === null) throw new Error('Highlight no longer matches.');
-          return range;
-        },
-      };
-    }
-    if (address.startsWith('epubcfi('))
+    if (address.startsWith('mark:')) return this.markTarget(index, address.slice(5));
+    if (this.book.resolveCFI !== undefined && address.startsWith('epubcfi('))
       return address.includes('!') ? this.book.resolveCFI(address) : { index };
     const target = this.book.resolveHref(address);
     if (target === null || target.index < 0) throw new Error('Invalid chapter link.');
     return target;
+  }
+  private markTarget(index: number, id: string): BookTarget {
+    const mark = this.save.marks.find((m) => m.id === id);
+    if (mark === undefined || markSection(this.book, mark) !== index)
+      throw new Error('Highlight no longer exists.');
+    return {
+      index,
+      anchor: (doc) => {
+        const range = resolveMark(doc, mark, this.book.point !== undefined);
+        if (range === null) throw new Error('Highlight no longer matches.');
+        return range;
+      },
+    };
   }
   private chapter({ doc, index }: Chapter, frame: HTMLIFrameElement): void {
     this.sections.set(doc, index);
@@ -418,6 +442,7 @@ export class FoliateViewport implements DocumentViewport {
         this.enqueue((renderer) => {
           const address = this.book.sections[index]?.resolveHref(href) ?? href;
           const to = this.destination({ coordinateSpace: 'text', section: index, address });
+          this.rememberReference(link, index, to.index);
           const target = followReference(to, link, index, (from) => {
             this.perform(this.enqueue((view) => view.goTo(from)));
           });

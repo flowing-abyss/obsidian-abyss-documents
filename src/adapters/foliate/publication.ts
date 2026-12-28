@@ -1,5 +1,6 @@
 import { EPUB } from 'foliate-js/epub.js';
 import { fromRange, joinIndir } from 'foliate-js/epubcfi.js';
+import type { FoliateBook } from './book.js';
 import { containerPath, type EpubArchive } from './epub-archive.js';
 
 const policy =
@@ -132,7 +133,8 @@ export async function openPublication(archive: EpubArchive): Promise<EPUB> {
   return book;
 }
 
-export function point(book: EPUB, index: number, visible?: Range): string {
+export function point(book: FoliateBook, index: number, visible?: Range): string {
+  if (book.point !== undefined) return book.point(index, visible);
   const base = book.sections[index]?.cfi;
   if (base === undefined) throw new Error('Unknown chapter.');
   if (visible === undefined) return base;

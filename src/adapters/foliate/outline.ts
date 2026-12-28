@@ -1,5 +1,5 @@
-import type { EPUB } from 'foliate-js/epub.js';
 import type { OutlineItem, TextLocation } from '../../document-core/document.js';
+import type { FoliateBook } from './book.js';
 
 type Heading = { id: string; label: string; target: TextLocation };
 type Entry = { heading: Heading; start: Text };
@@ -16,7 +16,7 @@ function firstText(doc: Document, target: Node): Text | null {
   return null;
 }
 
-function headingStart(book: EPUB, doc: Document, address: string): Text | null {
+function headingStart(book: FoliateBook, doc: Document, address: string): Text | null {
   const anchor = book.resolveHref(address)?.anchor;
   const target = typeof anchor === 'function' ? anchor(doc) : 0;
   if (target === 0) return firstText(doc, doc.body);
@@ -29,7 +29,7 @@ export class BookOutline {
   private readonly sections = new Map<number, Heading[]>();
   private readonly cache = new WeakMap<Document, Entry[]>();
   constructor(
-    private readonly book: EPUB,
+    private readonly book: FoliateBook,
     items: readonly OutlineItem[],
   ) {
     const visit = (item: OutlineItem): void => {

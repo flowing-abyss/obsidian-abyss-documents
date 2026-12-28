@@ -46,6 +46,7 @@ export const config: WebdriverIO.Config = {
   specs: [
     './smoke.e2e.ts',
     './epub.e2e.ts',
+    './fb2.e2e.ts',
     './runtime-compatibility.e2e.ts',
     './reader.e2e.ts',
     './reader-selection.e2e.ts',
