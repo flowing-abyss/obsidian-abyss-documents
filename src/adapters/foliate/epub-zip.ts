@@ -1,4 +1,5 @@
 import { Inflate } from 'fflate';
+import { checksum } from './crc32.js';
 
 const MiB = 1024 * 1024;
 const maxBytes = 512 * MiB;
@@ -21,21 +22,6 @@ export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
     }
   }
   return true;
-}
-
-const table = Uint32Array.from({ length: 256 }, (_, index) => {
-  let n = index;
-  for (let bit = 0; bit < 8; bit++) {
-    n = (n >>> 1) ^ ((n & 1) === 1 ? 0xedb88320 : 0);
-  }
-  return n;
-});
-function checksum(bytes: Uint8Array): number {
-  let crc = -1;
-  for (const byte of bytes) {
-    crc = (crc >>> 8) ^ (table[(crc ^ byte) & 255] ?? 0);
-  }
-  return (crc ^ -1) >>> 0;
 }
 
 class Header {

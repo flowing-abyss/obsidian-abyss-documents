@@ -124,7 +124,8 @@ export class Navigation {
     generation: number,
   ): Promise<Document | null> {
     try {
-      const doc = await item.createDocument();
+      if (generation !== this.generation) return null;
+      const doc = await item.createDocument('text');
       return generation === this.generation ? doc : null;
     } catch (cause) {
       if (generation === this.generation) throw cause;

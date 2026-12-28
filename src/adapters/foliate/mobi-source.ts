@@ -1,4 +1,5 @@
 import type { EpubMark, EpubState } from './epub-state.js';
+import { parseMobiPosition } from './mobi-position.js';
 import { decodeReaderState, encodeReaderState } from './reader-state.js';
 
 const encoder = new TextEncoder();
@@ -180,6 +181,14 @@ function insertionIndex(records: PalmRecord[]): number {
   return equal(last.data, eof) ? records.length - 1 : records.length;
 }
 
+function decodePayload(bytes: Uint8Array): Pick<EpubState, 'position' | 'marks'> {
+  if (bytes[0] !== 0x6d) return decodeReaderState(bytes);
+  check(bytes.length <= 64);
+  const position = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  check(parseMobiPosition(position) !== null);
+  return { position, marks: [] };
+}
+
 function readState({ header, records }: Database, last: number): EpubState {
   // A read-only/resource database, app or sort data offsets, and chained
   // directories require more than a reversible insertion in the record list.
@@ -197,7 +206,7 @@ function readState({ header, records }: Database, last: number): EpubState {
   const original = records.filter((item) => item !== record);
   const slot = insertionIndex(original);
   check(record === records[slot] && slot > last && record.tag === freeId(original));
-  const state = decodeReaderState(record.data.subarray(magic.length));
+  const state = decodePayload(record.data.subarray(magic.length));
   // Remove only after successful validation. Malformed data remains part of
   // the source when comparing publications.
   records.splice(slot, 1);
@@ -219,14 +228,33 @@ export class MobiSource {
     }
   }
 
+  // Both renditions address image records from the first MOBI header.
+  resource(index: number): Uint8Array | undefined {
+    if (!Number.isSafeInteger(index) || index < 0) return undefined;
+    const first = this.publication.records[0];
+    check(first !== undefined);
+    return this.publication.records[view(first.data).getUint32(108) + index]?.data;
+  }
+
+  // The decoder never sees the private record. Only a fully validated
+  // record was removed from the publication by readState.
+  publicationBytes(): Uint8Array {
+    return view(this.bytes).getUint16(76) === this.publication.records.length
+      ? this.bytes
+      : serialize(this.publication);
+  }
+
   write(position: string | null, marks: readonly EpubMark[]): Uint8Array {
     check(this.state.marksWritable);
     const records = this.publication.records.slice();
     if (position !== null || marks.length > 0) {
-      const json = encodeReaderState(position, marks);
-      const data = new Uint8Array(magic.length + json.length);
+      const payload =
+        position !== null && marks.length === 0 && parseMobiPosition(position) !== null
+          ? encoder.encode(position)
+          : encodeReaderState(position, marks);
+      const data = new Uint8Array(magic.length + payload.length);
       data.set(magic);
-      data.set(json, magic.length);
+      data.set(payload, magic.length);
       records.splice(insertionIndex(records), 0, { tag: freeId(records), data });
     }
     return serialize({ ...this.publication, records });

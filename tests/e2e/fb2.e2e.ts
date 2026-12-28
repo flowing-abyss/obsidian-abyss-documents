@@ -61,6 +61,41 @@ async function openSavedCopy(path: string): Promise<unknown> {
   return JSON.parse(Buffer.from(embedded, 'base64').toString('utf8')) as unknown;
 }
 
+async function checkQuietReopen(path: string) {
+  const saved = await browser.executeObsidian(async ({ app }, name) => {
+    const file = app.vault.getFileByPath(name);
+    if (file === null) throw new Error('Missing saved book');
+    const before = file.stat.mtime;
+    await app.workspace.getLeaf(false).openFile(file, { active: true });
+    return before;
+  }, path);
+  await browser.waitUntil(async () =>
+    browser.execute((text) => {
+      const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+      const renderer = frame?.contentDocument?.querySelector<Paginator>('foliate-paginator');
+      const doc = renderer?.getContents()[0]?.doc;
+      const inner = doc?.defaultView?.frameElement?.getBoundingClientRect();
+      const marker = doc?.querySelector('em');
+      if (frame === null || inner === undefined || marker?.textContent !== text) return false;
+      const rect = marker.getBoundingClientRect();
+      return (
+        rect.width > 0 &&
+        inner.left + rect.left >= 0 &&
+        inner.left + rect.right <= frame.clientWidth &&
+        inner.top + rect.top >= 0 &&
+        inner.top + rect.bottom <= frame.clientHeight
+      );
+    }, passage),
+  );
+  await closeBook();
+  expect(
+    await browser.executeObsidian(
+      ({ app }, name) => app.vault.getFileByPath(name)?.stat.mtime,
+      path,
+    ),
+  ).toBe(saved);
+}
+
 async function closeBook() {
   await browser.executeObsidian(async ({ app }) => {
     for (const leaf of app.workspace.getLeavesOfType('abyss-document-view'))
@@ -179,7 +214,9 @@ function checkReading(format: NightWalkFormat) {
       const reader = app.workspace.getMostRecentLeaf()?.view as unknown as Reader;
       reader.searchDocument();
     });
-    await browser.$('input[placeholder="Search document"]').setValue('Lantern');
+    const input = browser.$('input[placeholder="Search document"]');
+    await input.waitForDisplayed();
+    await input.setValue('Lantern');
     await expect(browser.$('.abyss-reader-search-page')).toHaveText('The river');
     await browser.$('[data-search-result]').click();
     await waitForHighlight('book-search', 'Lantern');
@@ -294,7 +331,13 @@ function checkReading(format: NightWalkFormat) {
     }, passage);
 
     expect(before.family).toContain('monospace');
-    expect(await openSavedCopy(path)).toMatchObject({ position: expect.stringContaining(passage) });
+    await checkQuietReopen(path);
+    expect(await openSavedCopy(path)).toMatchObject({
+      position:
+        format === 'mobi'
+          ? expect.stringMatching(/^mobi:1:f0:[1-9]\d*:[a-f0-9]{8}$/u)
+          : expect.stringContaining(passage),
+    });
     await browser.executeObsidian(({ app }, width) => {
       const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
       frame?.style.setProperty('width', `${String(Math.min(width - 48, 350))}px`, 'important');

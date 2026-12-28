@@ -55,7 +55,7 @@ declare module 'foliate-js/paginator.js' {
       cfi?: string;
       sourceText?: string;
       resolveHref(href: string): string;
-      createDocument(): Promise<Document>;
+      createDocument(mode?: 'text'): Promise<Document>;
       load?(): string | Promise<string>;
       unload?(): void;
     }>;
@@ -102,6 +102,5 @@ declare module 'foliate-js/mobi.js' {
     constructor(options: { unzlib: (bytes: Uint8Array) => Uint8Array });
     headers: { mobi: { version: number } };
     open(file: Blob): Promise<MobiPublication>;
-    loadResource(index: number): Promise<ArrayBuffer>;
   }
 }

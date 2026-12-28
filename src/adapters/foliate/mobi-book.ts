@@ -2,15 +2,16 @@ import type { BookHeading, BookTarget } from 'foliate-js/epub.js';
 import { MOBI, type MobiPublication } from 'foliate-js/mobi.js';
 import type { FoliateBook } from './book.js';
 import { chapterPoint, resolvePoint, type ChapterText } from './chapter-location.js';
-import { MobiProjection } from './mobi-projection.js';
+import { MobiProjection, type ChapterImages } from './mobi-projection.js';
 import type { MobiSource } from './mobi-source.js';
 
 interface Chapter extends ChapterText {
+  images: ChapterImages;
   ordinal: number;
   size: number;
 }
 
-function section({ node, id, text, size }: Chapter): FoliateBook['sections'][number] {
+function section({ node, id, text, size, images }: Chapter): FoliateBook['sections'][number] {
   let url: string | undefined;
   return {
     id,
@@ -18,9 +19,13 @@ function section({ node, id, text, size }: Chapter): FoliateBook['sections'][num
     sourceText: text,
     linear: node.getAttribute('role') === 'doc-footnote' ? 'no' : 'yes',
     resolveHref: (href) => href,
-    createDocument: async () => node.ownerDocument.cloneNode(true) as Document,
+    createDocument: async (mode) => {
+      if (mode !== 'text') images.load();
+      return node.ownerDocument.cloneNode(true) as Document;
+    },
     load() {
       if (url === undefined) {
+        images.load();
         const xml = new XMLSerializer()
           .serializeToString(node.ownerDocument.documentElement)
           .replaceAll('\r', '&#13;');
@@ -30,6 +35,7 @@ function section({ node, id, text, size }: Chapter): FoliateBook['sections'][num
     },
     unload() {
       if (url !== undefined) URL.revokeObjectURL(url);
+      images.unload();
       url = undefined;
     },
   };
@@ -61,11 +67,11 @@ async function chaptersOf(
     const id = kf8 ? `skel:${String(ordinal)}` : `filepos:${String(offset)}`;
     offset += entry.size;
     // KF8 shares a streaming decompressor between sections. Read in spine order.
-    const node = await projection.project(await entry.createDocument(), id);
+    const { node, images } = projection.project(await entry.createDocument(), id);
     dir = readingDirection(kf8, node.ownerDocument.body, ordinal, dir);
     const text = node.textContent;
     if (text.trim() === '' && node.querySelector('img') === null) continue;
-    chapters.push({ id, scheme: 'mobi', size: entry.size, node, text, ordinal });
+    chapters.push({ id, scheme: 'mobi', size: entry.size, node, images, text, ordinal });
   }
   if (chapters.length === 0) throw new Error('No readable MOBI chapters.');
   return { chapters, dir };
@@ -80,14 +86,12 @@ function headings(items: BookHeading[], links: Map<string, string>): BookHeading
 }
 
 // MOBI6 inserts an empty filepos anchor before the line. KF8 can target the line itself.
-function targetsLine(target: BookTarget, line: Element): boolean {
-  if (typeof target.anchor !== 'function') return false;
-  const anchor = target.anchor(line.ownerDocument);
+function targetsLine(anchor: Element, line: Element): boolean {
   const marker = line.previousElementSibling;
   return anchor === line || (marker?.localName === 'a' && anchor === marker);
 }
 
-function numberedNote(root: Element, label: string, target: BookTarget): boolean {
+function numberedNote(root: Element, label: string, target: Element): boolean {
   const first = root.querySelector('p');
   if (first === null || !targetsLine(target, first)) return false;
   const number = first.textContent.trim();
@@ -99,18 +103,62 @@ function numberedNote(root: Element, label: string, target: BookTarget): boolean
   return prefix.toString().trim() === '';
 }
 
-// Only take a dedicated, numbered note out of the reading progression.
-// Ordinary links into a longer section must leave that section in the spine.
-function identifyNotes(chapters: Chapter[], targets: Map<string, BookTarget>): void {
+type LinkPoint = { index: number; chapter: Element; element: Element };
+
+function identifyNote(link: Element, target: LinkPoint, points: Map<string, LinkPoint>): void {
+  const label = link.textContent.trim();
+  // Only a dedicated, numbered note can be removed from the reading progression.
+  if (numberedNote(target.chapter, label, target.element)) {
+    target.chapter.setAttribute('role', 'doc-footnote');
+    return;
+  }
+  // A KF8 note's own number can link to a span inside the original reference.
+  // Treating both directions as references would add a button inside that link.
+  const back = target.element.querySelector('[data-book-href]');
+  if (back?.textContent.trim() !== label) return;
+  const point = points.get(back.getAttribute('data-book-href') ?? '');
+  if (point !== undefined && link.contains(point.element))
+    back.setAttribute('role', 'doc-backlink');
+}
+
+function identifyLinks(chapters: Chapter[], points: Map<string, LinkPoint>): void {
   for (const [index, chapter] of chapters.entries()) {
-    for (const link of chapter.node.querySelectorAll('[role="doc-noteref"]')) {
-      const target = targets.get(link.getAttribute('data-book-href') ?? '');
-      if (target === undefined || target.index <= index) continue;
-      const dest = chapters[target.index]?.node;
-      if (dest !== undefined && numberedNote(dest, link.textContent.trim(), target))
-        dest.setAttribute('role', 'doc-footnote');
+    for (const link of chapter.node.querySelectorAll('[data-book-href]')) {
+      const target = points.get(link.getAttribute('data-book-href') ?? '');
+      if (target === undefined) {
+        link.removeAttribute('data-book-href');
+        link.removeAttribute('tabindex');
+        link.removeAttribute('role');
+        continue;
+      }
+      if (link.getAttribute('role') === 'doc-noteref' && target.index > index)
+        identifyNote(link, target, points);
     }
   }
+}
+
+async function linkTargets(
+  book: MobiPublication,
+  chapters: Chapter[],
+  links: Map<string, string>,
+  kf8: boolean,
+): Promise<Map<string, BookTarget>> {
+  const targets = new Map<string, BookTarget>();
+  const points = new Map<string, LinkPoint>();
+  for (const href of links.keys()) {
+    if (kf8 !== href.startsWith('kindle:pos:')) continue;
+    const target = await book.resolveHref(href);
+    const index = chapters.findIndex((c) => c.ordinal === target?.index);
+    const chapter = chapters[index];
+    if (chapter === undefined || typeof target?.anchor !== 'function') continue;
+    // A valid record offset can still land in markup omitted from the reading surface.
+    const element = target.anchor(chapter.node.ownerDocument);
+    if (element === null || typeof element === 'number' || !('localName' in element)) continue;
+    points.set(href, { index, chapter: chapter.node, element });
+    targets.set(href, { ...target, index });
+  }
+  identifyLinks(chapters, points);
+  return targets;
 }
 
 async function navigation(
@@ -120,15 +168,8 @@ async function navigation(
   kf8: boolean,
 ): Promise<{ toc: BookHeading[]; targets: Map<string, BookTarget> }> {
   const { links } = projection;
-  const targets = new Map<string, BookTarget>();
   const toc = headings(book.toc ?? [], links);
-  for (const href of links.keys()) {
-    if (kf8 !== href.startsWith('kindle:pos:')) continue;
-    const target = await book.resolveHref(href);
-    const index = chapters.findIndex((c) => c.ordinal === target?.index);
-    if (index >= 0) targets.set(href, { ...target, index });
-  }
-  identifyNotes(chapters, targets);
+  const targets = await linkTargets(book, chapters, links, kf8);
   if (toc.length === 0) {
     chapters.forEach(({ node }, index) => {
       for (const [i, h] of node.querySelectorAll('h1,h2,h3,h4,h5,h6').entries()) {
@@ -148,8 +189,8 @@ async function navigation(
 export async function openMobi(source: MobiSource): Promise<FoliateBook> {
   // Foliate uses unzlib only for FONT records. Never inflate a publisher font via an image link.
   const parser = new MOBI({ unzlib: () => new Uint8Array() });
-  const book = await parser.open(new Blob([Uint8Array.from(source.bytes)]));
-  const projection = new MobiProjection(parser);
+  const book = await parser.open(new Blob([Uint8Array.from(source.publicationBytes())]));
+  const projection = new MobiProjection(source);
   try {
     if (book.rendition?.layout === 'pre-paginated')
       throw new Error('Fixed-layout MOBI is unsupported.');
@@ -174,12 +215,8 @@ export async function openMobi(source: MobiSource): Promise<FoliateBook> {
       },
       destroy() {
         for (const entry of sections) entry.unload?.();
-        projection.destroy();
       },
     };
-  } catch (error) {
-    projection.destroy();
-    throw error;
   } finally {
     book.destroy();
   }

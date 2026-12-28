@@ -48,6 +48,8 @@ it('restores a CFI and preserves edits made during a write', async () => {
   save.edit([mark]);
   save.commit(prepared, token);
   expect(save.isReadingPositionOnly(1)).toBe(true);
+  expect(save.isReadingPositionOnly(2)).toBe(false);
+  save.discardReadingPosition(2);
   expect(save.isDirty).toBe(true);
   const next = await save.prepare(2, signal);
   expect(readState(new EpubArchive(next.bytes))).toMatchObject({
@@ -58,6 +60,19 @@ it('restores a CFI and preserves edits made during a write', async () => {
   expect(save.isDirty).toBe(false);
   save.destroy();
   book.destroy();
+});
+it('allows discarding a queued position once the in-flight highlight is saved', async () => {
+  const { save } = setup();
+  save.edit([mark]);
+  const highlight = await save.prepare(1, signal);
+  save.queueReadingPosition({ coordinateSpace: 'text', section: 1, address: 'epubcfi(/6/4)' });
+  expect(save.isReadingPositionOnly(2)).toBe(false);
+  save.commit(highlight, token);
+  expect(save.isReadingPositionOnly(1)).toBe(false);
+  expect(save.isReadingPositionOnly(2)).toBe(true);
+  save.discardReadingPosition(2);
+  expect(save.isDirty).toBe(false);
+  expect(save.marks).toEqual([mark]);
 });
 it('refuses different publications on rebase and corrupt files on reopen', async () => {
   const { latest, save } = setup();
@@ -116,6 +131,8 @@ it('discards only the latest position-only revision and keeps pending annotation
     position: second.address,
     marks: [mark],
   });
+  save.commit(prepared, replacement);
+  expect(save.isReadingPositionOnly(4)).toBe(false);
 });
 
 it('refuses to delete an externally edited highlight without losing the local revision', async () => {

@@ -109,7 +109,7 @@ async function createSession<A>(
   if (nav.outline.length > 0) capabilities.add('outline');
   if (state.positionWritable && !stale) capabilities.add('position-write');
   let viewport: FoliateViewport | undefined;
-  const save = new BookSave(format, { archive, token }, read, () => {
+  const save = new BookSave(format, { archive, token, book }, read, () => {
     viewport?.clearReadingAnchor();
     marks.refresh();
   });

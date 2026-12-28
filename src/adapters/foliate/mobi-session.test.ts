@@ -6,6 +6,7 @@ import {
 } from '../../document-core/save-coordinator.js';
 import { readerFeatures } from '../../reader/reader-features.js';
 import { BinaryWriteBoundary } from '../binary-write-boundary.js';
+import { mobiFormat } from './book-format.js';
 import { mobiFixture } from './mobi-fixture.test-support.js';
 import { MobiSource } from './mobi-source.js';
 import { MobiAdapter } from './session.js';
@@ -199,4 +200,28 @@ it.each(['write', 'readback', 'parser', 'external'])(
 
 beforeEach(() => {
   vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:${crypto.randomUUID()}`);
+});
+
+it('reparses each saved PalmDB without decoding every identical chapter again', async () => {
+  const open = vi.spyOn(mobiFormat, 'open');
+  const f = setup();
+  const { session, save, flush } = await f.editor();
+  const opened = open.mock.settledResults[0];
+  if (opened?.type !== 'fulfilled') throw new Error('Missing open book.');
+  const address = opened.value.point?.(0);
+  if (address === undefined) throw new Error('Missing start point.');
+  save.queueReadingPosition({ coordinateSpace: 'text', section: 0, address });
+  await flush();
+  expect(f.readBinary).toHaveBeenCalledTimes(3);
+  expect(f.bytes().length - fixture().length).toBe(35 + address.length);
+  save.queueReadingPosition({ coordinateSpace: 'text', section: 0, address });
+  expect(save.isDirty).toBe(false);
+  save.edit([mark]);
+  await flush();
+  expect(open).toHaveBeenCalledTimes(1);
+  await expect(save.verify(fixture('Dark'), signal)).rejects.toThrow(/changed/u);
+  await expect(
+    save.verify(new MobiSource(fixture()).write('mobi:1:f0:0:123456ab', []), signal),
+  ).rejects.toThrow(/position/u);
+  await session.close();
 });

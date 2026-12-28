@@ -324,3 +324,33 @@ describe('PalmDB and MOBI headers', () => {
     expect(() => new MobiSource(bytes)).toThrow();
   });
 });
+
+it('replaces one compact locator, even across adding and removing marks', () => {
+  const original = mobiFixture(text);
+  let bytes = original;
+  for (let i = 0; i < 100; i++) {
+    const address = `mobi:1:f0:${String(i)}:123456ab`;
+    bytes = new MobiSource(bytes).write(address, []);
+    expect(record(bytes, 2)).toEqual(utf8(magic + address));
+    expect(bytes).toHaveLength(original.length + 8 + magic.length + address.length);
+    const copy = new MobiSource(bytes);
+    expect(copy.state).toEqual({ position: address, marks: [], ...writable });
+    const marked = new MobiSource(copy.write(address, [mark]));
+    expect(marked.state).toEqual({ position: address, marks: [mark], ...writable });
+    expect(marked.write(address, [])).toEqual(bytes);
+  }
+  expect(new MobiSource(bytes).write(null, [])).toEqual(original);
+});
+
+it.each([
+  '2:f0:0:123456ab',
+  '1:f01:2:123456ab',
+  '1:s1:1:123456ab:top',
+  '1:f1:0:123456ab:0',
+  '1:s1:0:123456aZ',
+])('protects malformed or unknown compact positions (%s)', (suffix) => {
+  const bytes = new MobiSource(mobiFixture(text)).write('mobi:1:f0:0:123456ab', []);
+  const raw = palmDatabase([header(), utf8(text), utf8(`${magic}mobi:${suffix}`), eof]);
+  view(raw).setUint32(82 + 2 * 8, view(bytes).getUint32(82 + 2 * 8));
+  expectProtected(raw);
+});

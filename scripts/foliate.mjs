@@ -149,6 +149,26 @@ export function isolateRenderer(source) {
  }`;
 }
 
+// Keep the head left-aligned and the tail right-aligned. Foliate sees only
+// the populated bytes and copies them again only when capacity doubles.
+async function extendKf8(mobi, index, raw, prepend) {
+  const { numTextRecords } = mobi.headers.palmdoc;
+  if (index < 0 || index >= numTextRecords) throw new Error('Invalid KF8 text record');
+  const data = await mobi.loadText(index);
+  if (data.length === 0) return raw;
+  if (data.length > 65536) throw new Error('Oversized KF8 text record');
+  const size = raw.length + data.length;
+  let { buffer } = raw;
+  if (size > buffer.byteLength) {
+    const capacity = Math.max(size, buffer.byteLength * 2);
+    buffer = new ArrayBuffer(Math.min(capacity, numTextRecords * 65536));
+  }
+  const next = new Uint8Array(buffer, prepend ? buffer.byteLength - size : 0, size);
+  if (buffer !== raw.buffer) next.set(raw, prepend ? data.length : 0);
+  next.set(data, prepend ? 0 : raw.length);
+  return next;
+}
+
 // The pinned decoder trusts counts from the book and assumes every loop
 // consumes input. Fail the build if an upgrade changes these sites.
 export function guardMobi(source) {
@@ -170,7 +190,18 @@ export function guardMobi(source) {
   guard('if ((i += codeLength) > bitLength)', '!codeLength');
   guard('output = concatTypedArray(output, result)', 'output.length + result.length > 65536');
   guard('const buffer = record.slice(cdic.length)', 'n > (record.byteLength - cdic.length) / 2');
-  return bound;
+  const load = 'const data = await this.mobi.loadText(index)\n';
+  bound = replaceOnce(
+    bound,
+    load + '                this.#rawHead = concatTypedArray(this.#rawHead, data)',
+    'this.#rawHead = await extendKf8(this.mobi, index, this.#rawHead, false)',
+  );
+  bound = replaceOnce(
+    bound,
+    load + '            this.#rawTail = concatTypedArray(data, this.#rawTail)',
+    'this.#rawTail = await extendKf8(this.mobi, index, this.#rawTail, true)',
+  );
+  return `${extendKf8.toString()}\n${bound}`;
 }
 
 export function createFoliatePlugin() {

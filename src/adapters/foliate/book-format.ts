@@ -14,6 +14,8 @@ import { MobiSource } from './mobi-source.js';
 import { openPublication } from './publication.js';
 
 export interface BookFormat<A> {
+  // True only when same() guarantees byte-identical input to the decoder.
+  readonly projectsPublicationOnly?: true;
   parse(bytes: Uint8Array): A;
   open(archive: A): Promise<FoliateBook>;
   state(archive: A): EpubState;
@@ -40,6 +42,7 @@ export const fb2Format: BookFormat<Fb2Source> = {
 };
 
 export const mobiFormat: BookFormat<MobiSource> = {
+  projectsPublicationOnly: true,
   parse: (bytes) => new MobiSource(bytes),
   open: openMobi,
   state: (source) => source.state,

@@ -1,4 +1,5 @@
 import type { BookTarget } from 'foliate-js/epub.js';
+import { mobiPosition, parseMobiPosition } from './mobi-position.js';
 import { textRange } from './publication.js';
 
 export interface ChapterText {
@@ -23,7 +24,7 @@ type Boundary = number | 'top' | undefined;
 
 // DOM offsets count UTF-16 units. Only astral characters need an adjustment.
 // Keep the two 24-scalar contexts bounded even for single-section books.
-function address(
+function canonicalAddress(
   { id, text, scheme }: ChapterText,
   units: number,
   start: number,
@@ -38,6 +39,13 @@ function address(
   const fields = [id, start, before, after];
   if (boundary !== undefined) fields.push(boundary);
   return `${scheme}:${JSON.stringify(fields)}`;
+}
+
+function address(chapter: ChapterText, units: number, start: number, boundary?: Boundary): string {
+  const canonical = canonicalAddress(chapter, units, start, boundary);
+  return chapter.scheme === 'mobi'
+    ? mobiPosition(chapter.id, start, boundary, canonical)
+    : canonical;
 }
 
 const astral = /[\u{10000}-\u{10ffff}]/gu;
@@ -108,6 +116,7 @@ function isBoundary(value: unknown, start: number): value is Boundary {
 
 function decode(href: string): Point | null {
   if (href.length > 512) return null;
+  if (href.startsWith('mobi:1:')) return parseMobiPosition(href);
   try {
     const data: unknown = JSON.parse(href.slice(href.indexOf(':') + 1));
     if (!Array.isArray(data)) return null;
@@ -174,6 +183,15 @@ function resolve(
   return range;
 }
 
+function offsetUnits(text: string, start: number): number {
+  let units = start;
+  for (const match of text.matchAll(astral)) {
+    if (match.index >= units) break;
+    units++;
+  }
+  return units;
+}
+
 export function resolvePoint(
   chapters: readonly ChapterText[],
   href: string,
@@ -185,15 +203,13 @@ export function resolvePoint(
   const index = chapters.findIndex((c) => c.id === id);
   const chapter = chapters[index];
   if (chapter === undefined) return null;
-  let units = start;
-  for (const match of chapter.text.matchAll(astral)) {
-    if (match.index >= units) break;
-    units++;
-  }
-  if (units > chapter.text.length || address(chapter, units, start, boundary) !== href) return null;
+  const units = offsetUnits(chapter.text, start);
+  const encode = href.startsWith('mobi:[') ? canonicalAddress : address;
+  if (units > chapter.text.length || encode(chapter, units, start, boundary) !== href) return null;
   if (typeof boundary === 'number') {
     if (!validImage(chapter, boundary, units, hasImage)) return null;
-    return { index, anchor: (doc) => resolveImage(doc, chapter, boundary, href) };
+    const expected = address(chapter, units, start, boundary);
+    return { index, anchor: (doc) => resolveImage(doc, chapter, boundary, expected) };
   }
   if (chapter.text.length === 0) return { index, anchor: 0 };
   return {

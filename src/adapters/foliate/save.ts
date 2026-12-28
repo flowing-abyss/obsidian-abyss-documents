@@ -45,41 +45,16 @@ async function validateChanges(
     signal.throwIfAborted();
     const doc =
       chapters.get(mark.source) ??
-      (await book.sections.find((s) => s.id === mark.source)?.createDocument());
+      (await book.sections.find((s) => s.id === mark.source)?.createDocument('text'));
     if (doc === undefined || resolveMark(doc, mark, book.point !== undefined) === null)
       throw new Error('Highlighted text could not be located.');
     chapters.set(mark.source, doc);
   }
 }
-async function verifyPublication<A>(
-  format: BookFormat<A>,
-  archive: A,
-  signal: AbortSignal,
-  original: A,
-): Promise<void> {
-  signal.throwIfAborted();
-  const book = await format.open(archive);
-  try {
-    const before = format.state(original);
-    const state = format.state(archive);
-    if (book.point !== undefined && (!state.marksWritable || !format.same(original, archive)))
-      throw new Error('Book source or embedded data changed during save.');
-    if (
-      state.position !== null &&
-      state.position !== before.position &&
-      (await savedLocation(book, state.position)) === null
-    )
-      throw new Error('Invalid reading position.');
-    await validateChanges(book, state.marks, before.marks, signal);
-    signal.throwIfAborted();
-  } finally {
-    book.destroy();
-  }
-}
 interface Snapshot {
   marks: readonly EpubMark[];
   position: string | null;
-  onlyPosition: boolean;
+  editRevision: number;
 }
 type Source<A> = { archive: A; token: BaseToken };
 type MergePlan<A> = Source<A> & {
@@ -113,32 +88,57 @@ export interface BookEdits {
 }
 
 export class BookSave<A> implements NativeEditableSaveSession {
+  private async verifyPublication(archive: A, signal: AbortSignal): Promise<void> {
+    const { format, archive: original, projection } = this;
+    signal.throwIfAborted();
+    const book = projection ?? (await format.open(archive));
+    try {
+      const before = format.state(original);
+      const state = format.state(archive);
+      if (
+        (projection !== undefined || book.point !== undefined) &&
+        (!state.marksWritable || !format.same(original, archive))
+      )
+        throw new Error('Book source or embedded data changed during save.');
+      if (
+        state.position !== null &&
+        state.position !== before.position &&
+        (await savedLocation(book, state.position)) === null
+      )
+        throw new Error('Invalid reading position.');
+      await validateChanges(book, state.marks, before.marks, signal);
+      signal.throwIfAborted();
+    } finally {
+      if (projection === undefined) book.destroy();
+    }
+  }
   readonly verify = async (bytes: Uint8Array, signal: AbortSignal): Promise<void> => {
     signal.throwIfAborted();
-    await verifyPublication(this.format, this.format.parse(bytes), signal, this.archive);
+    await this.verifyPublication(this.format.parse(bytes), signal);
   };
   positionProtected = false;
   pendingRevision = 0;
   committedRevision = 0;
   onRevision: (revision: number) => void = () => {};
-  private lastEdit = 0;
   private readonly changes = new Map<number, Snapshot>();
   private readonly prepared = new WeakMap<PreparedNativeSave, A>();
   private lastPositionRevision = 0;
   private current: Snapshot;
   motion?: () => TextLocation | null;
   private archive: A;
+  private readonly projection: FoliateBook | undefined;
   baseToken: BaseToken;
   constructor(
     private readonly format: BookFormat<A>,
-    source: Source<A>,
+    source: Source<A> & { book?: FoliateBook },
     private readonly latest: () => Promise<Source<A>>,
     private readonly sync: (marks: readonly EpubMark[]) => void,
   ) {
     this.archive = source.archive;
+    this.projection = format.projectsPublicationOnly === true ? source.book : undefined;
     this.baseToken = source.token;
     const { position, marks } = this.format.state(this.archive);
-    this.current = { position, marks, onlyPosition: false };
+    this.current = { position, marks, editRevision: 0 };
   }
   get isDirty(): boolean {
     return this.pendingRevision > this.committedRevision;
@@ -147,13 +147,12 @@ export class BookSave<A> implements NativeEditableSaveSession {
     return this.current.marks;
   }
   edit(marks: readonly EpubMark[]): void {
-    this.lastEdit = this.pendingRevision + 1;
     const anchor = this.motion?.();
     const position =
       anchor != null && !this.positionProtected && this.format.state(this.archive).positionWritable
         ? anchor.address
         : this.current.position;
-    this.push({ position, marks, onlyPosition: false });
+    this.push({ position, marks, editRevision: this.pendingRevision + 1 });
   }
   queueReadingPosition(location?: DocumentLocation): void {
     if (
@@ -163,11 +162,7 @@ export class BookSave<A> implements NativeEditableSaveSession {
       !this.format.state(this.archive).positionWritable
     )
       return;
-    this.push({
-      ...this.current,
-      position: location.address,
-      onlyPosition: this.lastEdit <= this.committedRevision,
-    });
+    this.push({ ...this.current, position: location.address });
   }
   private push(snapshot: Snapshot): void {
     this.current = snapshot;
@@ -175,7 +170,11 @@ export class BookSave<A> implements NativeEditableSaveSession {
     this.onRevision(this.pendingRevision);
   }
   isReadingPositionOnly(revision: number): boolean {
-    return this.changes.get(revision)?.onlyPosition ?? revision === this.lastPositionRevision;
+    // A highlight may finish saving after a position is queued.
+    const snapshot = this.changes.get(revision);
+    return snapshot === undefined
+      ? revision === this.lastPositionRevision
+      : snapshot.editRevision <= this.committedRevision;
   }
   discardReadingPosition(revision: number): void {
     if (revision !== this.pendingRevision || !this.isReadingPositionOnly(revision)) return;
@@ -199,7 +198,7 @@ export class BookSave<A> implements NativeEditableSaveSession {
       saved.marks.some((m) => !sameMark(m, expected.get(m.id)))
     )
       throw new Error('Book data did not round-trip.');
-    await verifyPublication(this.format, reopened, signal, this.archive);
+    await this.verifyPublication(reopened, signal);
     const prepared = { revision, baseToken, bytes };
     this.prepared.set(prepared, reopened);
     return prepared;
@@ -207,9 +206,9 @@ export class BookSave<A> implements NativeEditableSaveSession {
   commit(prepared: PreparedNativeSave, token: BaseToken): void {
     this.archive = this.prepared.get(prepared) ?? this.format.parse(prepared.bytes);
     this.baseToken = token;
-    this.committedRevision = prepared.revision;
     if (this.isReadingPositionOnly(prepared.revision))
       this.lastPositionRevision = prepared.revision;
+    this.committedRevision = prepared.revision;
     for (const rev of this.changes.keys()) if (rev <= prepared.revision) this.changes.delete(rev);
   }
   acceptVerifiedReload(token: BaseToken): void {

@@ -1,4 +1,4 @@
-import type { MOBI } from 'foliate-js/mobi.js';
+import type { MobiSource } from './mobi-source.js';
 
 const xhtml = 'http://www.w3.org/1999/xhtml';
 const tags = new Set(
@@ -51,36 +51,57 @@ function imageType(bytes: Uint8Array): string | null {
   return null;
 }
 
+// Keep only views into the original PalmDB until a section is requested.
+// Repeated references in one chapter share a single object URL.
+export class ChapterImages {
+  private readonly images = new Map<number, { data: Uint8Array; type: string; nodes: Element[] }>();
+  private readonly urls = new Map<number, string>();
+
+  add(node: Element, index: number, source: MobiSource): boolean {
+    let image = this.images.get(index);
+    if (image === undefined) {
+      const data = source.resource(index);
+      if (data === undefined) return false;
+      const type = imageType(data);
+      if (type === null) return false;
+      image = { data, type, nodes: [] };
+      this.images.set(index, image);
+    }
+    image.nodes.push(node);
+    return true;
+  }
+
+  load(): void {
+    for (const [id, { data, type, nodes }] of this.images) {
+      if (this.urls.has(id)) continue;
+      const url = URL.createObjectURL(new Blob([Uint8Array.from(data)], { type }));
+      this.urls.set(id, url);
+      for (const node of nodes) node.setAttribute('src', url);
+    }
+  }
+
+  unload(): void {
+    for (const url of this.urls.values()) URL.revokeObjectURL(url);
+    this.urls.clear();
+  }
+}
+
 export class MobiProjection {
   readonly links = new Map<string, string>();
-  private readonly images = new Map<number, string | null>();
-  constructor(private readonly parser: MOBI) {}
-  private async image(index: number): Promise<string | null> {
-    if (!Number.isSafeInteger(index) || index < 0) return null;
-    const cached = this.images.get(index);
-    if (cached !== undefined) return cached;
-    let url = null;
-    try {
-      const raw = await this.parser.loadResource(index);
-      const type = imageType(new Uint8Array(raw));
-      if (type !== null) url = URL.createObjectURL(new Blob([raw], { type }));
-    } catch (error) {
-      if (!(error instanceof RangeError)) throw error;
-      // A missing illustration must not hide the rest of the chapter.
-    }
-    this.images.set(index, url);
-    return url;
-  }
+  constructor(private readonly source: MobiSource) {}
   private link(source: Element, dest: Element): void {
     const href = reference(source);
     if (href === null) return;
     dest.setAttribute('data-book-href', href);
     dest.setAttribute('tabindex', '0');
-    const note = source.closest('sup') !== null || /^\[\d{1,4}\]$/u.test(source.textContent.trim());
+    const note =
+      source.closest('sup') !== null ||
+      source.querySelector('sup') !== null ||
+      /^\[\d{1,4}\]$/u.test(source.textContent.trim());
     dest.setAttribute('role', note ? 'doc-noteref' : 'link');
     this.links.set(href, source.textContent.trim());
   }
-  private async copy(source: Element, parent: Element): Promise<void> {
+  private copy(source: Element, parent: Element, images: ChapterImages): void {
     const doc = parent.ownerDocument;
     for (const node of source.childNodes) {
       if (node.nodeType === 3 || node.nodeType === 4) {
@@ -89,21 +110,17 @@ export class MobiProjection {
       }
       if (node.nodeType !== 1) continue;
       const child = node as Element;
-      const el = await this.element(child, doc);
+      const el = this.element(child, doc, images);
       if (el === null) continue;
       parent.append(el);
-      await this.copy(child, el);
+      this.copy(child, el, images);
     }
   }
-  private async element(child: Element, doc: Document): Promise<Element | null> {
+  private element(child: Element, doc: Document, images: ChapterImages): Element | null {
     const name = child.localName.toLowerCase();
     if (omit.has(name)) return null;
     const el = doc.createElementNS(xhtml, tags.has(name) ? name : 'span');
-    if (name === 'img') {
-      const url = await this.image(resource(child));
-      if (url === null) return null;
-      el.setAttribute('src', url);
-    }
+    if (name === 'img' && !images.add(el, resource(child), this.source)) return null;
     if (name === 'a') this.link(child, el);
     // KF8 fragment selectors can use any of id, name and aid.
     for (const attr of ['id', 'name', 'aid', 'dir', 'lang', 'alt', 'colspan', 'rowspan', 'align']) {
@@ -112,7 +129,7 @@ export class MobiProjection {
     }
     return el;
   }
-  async project(source: Document, id: string): Promise<Element> {
+  project(source: Document, id: string): { node: Element; images: ChapterImages } {
     const body = source.querySelector('body');
     if (body === null) throw new Error('Invalid MOBI chapter.');
     const doc = source.implementation.createHTMLDocument('');
@@ -123,11 +140,8 @@ export class MobiProjection {
     doc.body.dir = body.getAttribute('dir') ?? source.documentElement.dir;
     const root = doc.createElement('section');
     doc.body.append(root);
-    await this.copy(body, root);
-    return root;
-  }
-  destroy(): void {
-    for (const url of this.images.values()) if (url !== null) URL.revokeObjectURL(url);
-    this.images.clear();
+    const images = new ChapterImages();
+    this.copy(body, root, images);
+    return { node: root, images };
   }
 }

@@ -5,6 +5,7 @@ import { followReference, noteStyles } from './footnotes.js';
 import { openMobi } from './mobi-book.js';
 import { mobiFixture } from './mobi-fixture.test-support.js';
 import { MobiSource } from './mobi-source.js';
+import { Navigation } from './navigation.js';
 import { point, textRange } from './publication.js';
 import { savedLocation } from './save.js';
 
@@ -73,7 +74,12 @@ it('matches filepos by decoded byte offset, preserves Unicode context and anchor
   expect(await savedLocation(book, address)).toMatchObject({ section: 1, address });
   expect(await savedLocation(book, `filepos:${id}`)).toBeNull();
   expect(book.resolveHref(address.replace('mobi:', 'fb2:'))).toBeNull();
-  expect(book.resolveHref(address.replace('Moon', 'Dark'))).toBeNull();
+  expect(address).toMatch(/^mobi:1:f\d+:11:[a-f0-9]{8}$/u);
+  const changed = await openMobi(
+    sample(`${first}<h2>Dark</h2><img recindex="1"><p>Notes 🌙 here</p>`),
+  );
+  expect(changed.resolveHref(address)).toBeNull();
+  changed.destroy();
   expect(book.resolveHref(point(book, 1))).toMatchObject({ index: 1 });
   const fresh = await openMobi(source);
   const other = await required(fresh.sections[1]).createDocument();
@@ -82,6 +88,16 @@ it('matches filepos by decoded byte offset, preserves Unicode context and anchor
   range.setStart(required(doc.querySelector('img')), 0);
   const image = point(book, 1, range);
   expect(anchor(fresh.resolveHref(image))(other)).toMatchObject({
+    startContainer: other.querySelector('img'),
+  });
+  const old = `mobi:${JSON.stringify([
+    book.sections[1]?.id,
+    4,
+    'Moon',
+    'Notes 🌙 here',
+    Number(image.split(':').pop()),
+  ])}`;
+  expect(anchor(fresh.resolveHref(old))(other)).toMatchObject({
     startContainer: other.querySelector('img'),
   });
   expect(book.toc?.[0]?.label).toBe('Moon');
@@ -207,4 +223,44 @@ it('does not skip chapters on self links, broken or nonnumeric references', asyn
   expect(book.sections[0]?.linear).toBe('yes');
   expect(book.resolveHref('filepos:9999999999')).toBeNull();
   book.destroy();
+});
+
+it('allocates local illustrations only for the requested chapter and releases them on unload', async () => {
+  const create = vi.spyOn(URL, 'createObjectURL');
+  const revoke = vi.spyOn(URL, 'revokeObjectURL');
+  const book = await openMobi(
+    sample('<p>First</p><mbp:pagebreak/><img recindex="1"><img recindex="1">'),
+  );
+  expect(create).not.toHaveBeenCalled();
+  const chapter = required(book.sections[1]);
+  const doc = await chapter.createDocument();
+  const url = required(doc.querySelector('img')).src;
+  expect(create).toHaveBeenCalledTimes(1);
+  expect(doc.querySelectorAll('img')[1]?.src).toBe(url);
+  await chapter.load?.();
+  expect(create).toHaveBeenCalledTimes(2);
+  chapter.unload?.();
+  expect(revoke).toHaveBeenCalledWith(url);
+  const next = await chapter.createDocument();
+  expect(next.querySelector('img')?.src).not.toBe(url);
+  book.destroy();
+  expect(revoke).toHaveBeenCalledTimes(3);
+});
+
+it('searches and cancels an illustrated book without loading any image resources', async () => {
+  const create = vi.spyOn(URL, 'createObjectURL');
+  const book = await openMobi(
+    sample(Array<string>(6).fill('<p>Word</p><img recindex="1">').join('<mbp:pagebreak/>')),
+  );
+  const nav = new Navigation(book);
+  await nav.search('Word', ({ hits, complete }) => {
+    if (complete) expect(hits).toHaveLength(6);
+  });
+  const last = vi.spyOn(required(book.sections[5]), 'createDocument');
+  await nav.search('Word', () => {
+    nav.cancel();
+    book.destroy();
+  });
+  expect(create).not.toHaveBeenCalled();
+  expect(last).not.toHaveBeenCalled();
 });
