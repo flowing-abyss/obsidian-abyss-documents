@@ -1714,18 +1714,19 @@ it('opens OCR from the invoking reader and targets its leaf for the result', asy
   plugin.unload();
 });
 
-async function comicReader() {
+async function comicReader(pageHeights = [800, 800], viewportHeight = 300) {
   const path = 'Books/Panels.cbz';
   const app = App.createConfigured__({ files: { [path]: '', 'Books/Panels (recovered).cbz': '' } });
   const file = pdfFile(app, path);
-  const page = comicImage.slice();
-  const dimensions = new DataView(page.buffer);
-  dimensions.setUint32(16, 400);
-  dimensions.setUint32(20, 800);
-  const original = comicZip([
-    { name: '1.png', data: page },
-    { name: '2.png', data: page },
-  ]);
+  const original = comicZip(
+    pageHeights.map((height, index) => {
+      const data = comicImage.slice();
+      const dimensions = new DataView(data.buffer);
+      dimensions.setUint32(16, 400);
+      dimensions.setUint32(20, height);
+      return { name: `${index + 1}.png`, data };
+    }),
+  );
   const state = {
     bytes: original.slice(),
     copy: new Uint8Array(),
@@ -1749,7 +1750,7 @@ async function comicReader() {
       return { ...file, path: name };
     });
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(viewportHeight);
   Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() });
   Object.assign(HTMLImageElement.prototype, { decode: vi.fn(async () => undefined) });
   Object.assign(HTMLCanvasElement.prototype, { getContext: () => ({ drawImage: vi.fn() }) });
@@ -1778,6 +1779,34 @@ async function comicReader() {
   };
   return { original, state, file, write, create, open, plugin };
 }
+
+it('turns from the scrolled page after navigating to a short comic page', async () => {
+  const { open, plugin } = await comicReader(
+    [800, 200, 800, 800, 800, 800, 800, 800, 800, 800],
+    600,
+  );
+  const reader = await open();
+  const controls = reader.view.contentEl;
+  const field = controls.querySelector<HTMLInputElement>('[data-control=page-field]');
+  const next = controls.querySelector<HTMLButtonElement>('[data-control=next-page]');
+  if (field === null || next === null) throw new Error('Missing page controls');
+  try {
+    field.value = '2';
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    const root = reader.root();
+    expect(root.scrollTop).toBe(808);
+    root.scrollTop = 5056;
+    root.dispatchEvent(new Event('scroll'));
+    expect(field.value).toBe('8');
+    next.click();
+    expect(field.value).toBe('9');
+    next.click();
+    expect(field.value).toBe('10');
+  } finally {
+    await reader.close();
+    plugin.unload();
+  }
+});
 
 it('opens and closes the registered comic reader with the real scheduler before scroll dispatch', async () => {
   const { state, write, open, plugin } = await comicReader();

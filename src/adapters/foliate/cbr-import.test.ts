@@ -4,6 +4,7 @@ import { DocumentImportOffer } from '../../document-core/errors.js';
 import { archive } from './cbr-fixture.test-support.js';
 import { convertRar, type RarPlan } from './cbr-worker.js';
 import { CbzArchive } from './cbz-archive.js';
+import { comicImage } from './cbz-fixture.test-support.js';
 import { ComicAdapter } from './cbz-session.js';
 
 function file(path: string) {
@@ -11,9 +12,8 @@ function file(path: string) {
   if (!(mock instanceof TFile)) throw new Error('test file missing');
   return mock.asOriginalType2__();
 }
-function fixture(path = 'book.cbr') {
+function fixture(path = 'book.cbr', bytes = archive()) {
   const source = file(path);
-  const bytes = archive();
   source.stat.size = bytes.length;
   const files = new Map([[path, source]]);
   const contents = new Map([[source, bytes.buffer]]);
@@ -52,7 +52,13 @@ function fixture(path = 'book.cbr') {
   };
   const terminate = vi.fn();
   const revoke = vi.fn();
-  Object.assign(URL, { createObjectURL: () => 'blob:worker', revokeObjectURL: revoke });
+  const decode = vi.fn(async () => undefined);
+  Object.assign(HTMLImageElement.prototype, { decode });
+  Object.assign(URL, {
+    createObjectURL: (blob: Blob) =>
+      blob.type === 'text/javascript' ? 'blob:worker' : 'blob:page',
+    revokeObjectURL: revoke,
+  });
   const post = vi.fn(async (worker: Worker, msg: { bytes: Uint8Array; plan: RarPlan }) => {
     const zip = await convertRar(msg.bytes, msg.plan, vi.fn());
     worker.onmessage?.(new MessageEvent('message', { data: zip }));
@@ -81,6 +87,7 @@ function fixture(path = 'book.cbr') {
     signal: abort.signal,
     terminate,
     revoke,
+    decode,
     post,
   };
 }
@@ -104,6 +111,76 @@ it.each([
   await result.trashOriginal(f.signal);
   expect(f.trash).toHaveBeenCalledExactlyOnceWith(f.source, false);
 });
+const truncated = { name: '1.png', data: comicImage.slice(0, 24) };
+it('keeps the original and refuses a CRC-valid archive when the only image cannot decode', async () => {
+  const f = fixture('book.cbr', archive([truncated]));
+  f.decode.mockRejectedValue(new Error('Truncated PNG'));
+  await expect((await f.offer()).run(f.signal)).rejects.toThrow(/no .*page.*decode/i);
+  expect(f.revoke).toHaveBeenCalledWith('blob:page');
+  expect(f.createBinary).not.toHaveBeenCalled();
+  expect(f.trash).not.toHaveBeenCalled();
+  expect(f.files.get('book.cbr')).toBe(f.source);
+});
+it('checks images in the initiating window until one decodes and keeps every page', async () => {
+  const f = fixture('book.cbr', archive([truncated, { name: '2.png' }, { name: '3.png' }]));
+  const frame = document.body.createEl('iframe');
+  try {
+    const owner = frame.contentWindow as Window & typeof globalThis;
+    Object.assign(owner, { Worker });
+    const released: string[] = [];
+    Object.assign(owner.URL, {
+      createObjectURL: (blob: Blob) => `blob:${blob.type}/${blob.size}`,
+      revokeObjectURL: (url: string) => released.push(url),
+    });
+    const checked: HTMLImageElement[] = [];
+    Object.assign(owner.HTMLImageElement.prototype, {
+      async decode(this: HTMLImageElement) {
+        checked.push(this);
+        if (this.src === 'blob:image/png/24') throw new Error('Truncated PNG');
+      },
+    });
+    const copy = await (await f.offer()).run(f.signal, owner);
+    expect(checked).toHaveLength(2);
+    expect(checked.every((image) => !image.hasAttribute('src'))).toBe(true);
+    expect(released.slice(1)).toEqual(['blob:image/png/24', `blob:image/png/${comicImage.length}`]);
+    const saved = new CbzArchive(new Uint8Array(f.content(copy.file)));
+    expect(saved.pages.map((page) => page.name)).toEqual(['1.png', '2.png', '3.png']);
+    saved.destroy();
+    await copy.trashOriginal(f.signal);
+    expect(f.trash).toHaveBeenCalledExactlyOnceWith(f.source, false);
+  } finally {
+    frame.remove();
+  }
+});
+it.each(['cancel', 'timeout'])(
+  'releases a stalled image on %s and leaves the source alone',
+  async (reason) => {
+    const f = fixture();
+    const offer = await f.offer();
+    let release!: () => void;
+    const decoding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.decode.mockImplementationOnce(() => {
+      release();
+      return new Promise(() => {});
+    });
+    vi.useFakeTimers();
+    try {
+      const running = offer.run(f.signal);
+      await Promise.race([decoding, running]);
+      if (reason === 'cancel') f.abort.abort();
+      else vi.advanceTimersByTime(120000);
+      await expect(running).rejects.toThrow(reason === 'cancel' ? /cancelled/ : /timed out/);
+      expect(f.revoke).toHaveBeenCalledWith('blob:page');
+      expect(f.decode).toHaveBeenCalledOnce();
+      expect(f.createBinary).not.toHaveBeenCalled();
+      expect(f.trash).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 it('refuses oversized sources before reading', async () => {
   const f = fixture();
   f.source.stat.size = 257 * 1024 ** 2;

@@ -9,6 +9,7 @@ import { baseTokenFor } from '../binary-write-boundary.js';
 import { inspectRar, type RarPlan } from './cbr-worker.js';
 import script from './cbr-worker.ts?raw';
 import { CbzArchive } from './cbz-archive.js';
+import { decodeComicImage } from './cbz-image.js';
 import { checksum } from './crc32.js';
 import { indexZip } from './epub-zip.js';
 
@@ -61,7 +62,7 @@ async function convert(
   }
 }
 
-function validate(zip: Uint8Array, plan: RarPlan): void {
+function verifyMembers(zip: Uint8Array, plan: RarPlan): void {
   if (zip.length !== plan.length) throw new Error('Incomplete ZIP output.');
   const { entries } = indexZip(zip, 'cbz');
   if (entries.size !== plan.members.length) throw new Error('Missing ZIP entries.');
@@ -75,7 +76,35 @@ function validate(zip: Uint8Array, plan: RarPlan): void {
     )
       throw new Error('ZIP member verification failed.');
   }
-  new CbzArchive(zip).destroy();
+}
+
+async function verifyReadablePage(
+  zip: Uint8Array,
+  owner: Window,
+  signal: AbortSignal,
+): Promise<void> {
+  const archive = new CbzArchive(zip);
+  const timeout = new AbortController();
+  const abort = AbortSignal.any([signal, timeout.signal]);
+  const timer = owner.setTimeout(() => {
+    timeout.abort(new Error('Comic image verification timed out.'));
+  }, 30000);
+  try {
+    let failure: unknown;
+    for (const index of archive.pages.keys()) {
+      try {
+        await decodeComicImage(await archive.blob(index), owner, abort);
+        return;
+      } catch (cause) {
+        abort.throwIfAborted();
+        failure = cause;
+      }
+    }
+    throw Object.assign(new Error('No comic page could be decoded.'), { cause: failure });
+  } finally {
+    owner.clearTimeout(timer);
+    archive.destroy();
+  }
 }
 
 function check(vault: ComicVault, signal: AbortSignal, snapshot: Snapshot): void {
@@ -183,7 +212,9 @@ async function create(request: Conversion, signal: AbortSignal): Promise<Documen
     const plan = inspectRar(bytes, limit);
     const zip = await convert(bytes, plan, signal, owner);
     guard();
-    validate(zip, plan);
+    verifyMembers(zip, plan);
+    await verifyReadablePage(zip, owner, signal);
+    guard();
     const token = await baseTokenFor(zip, 0);
     guard();
     await freshBytes(vault, source, guard);

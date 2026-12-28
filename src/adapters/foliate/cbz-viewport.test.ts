@@ -183,6 +183,20 @@ it('does not save a new position for same-page navigation with no movement', asy
   expect(viewport.readingAnchor).toBeNull();
   await viewport.destroy();
 });
+it('acknowledges a short destination while saving the largest visible image', async () => {
+  size.height = 600;
+  const { viewport, root, events } = await fixture();
+  await vi.waitFor(() => {
+    expect(root.querySelector('[data-page-index="1"][data-ready]')).not.toBeNull();
+  });
+  await viewport.goTo({ pageIndex: 1 });
+  expect(events.filter((e) => e.type === 'page-change').pop()?.pageIndex).toBe(1);
+  expect(viewport.readingAnchor).toMatchObject({ pageIndex: 2, x: 200, y: 196 });
+  root.scrollTop += 30;
+  root.dispatchEvent(new Event('scroll'));
+  expect(events.filter((e) => e.type === 'page-change').pop()?.pageIndex).toBe(2);
+  await viewport.destroy();
+});
 it('refits from a resize observer on the next frame and disconnects on unload', async () => {
   let resize = () => {};
   const disconnect = vi.fn();

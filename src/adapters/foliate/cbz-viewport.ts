@@ -11,6 +11,7 @@ import {
   type ReaderScale,
 } from '../../document-core/reading.js';
 import { type CbzArchive, ComicError } from './cbz-archive.js';
+import { decodeComicImage } from './cbz-image.js';
 import {
   type ComicAnchors,
   type ComicLayout,
@@ -42,39 +43,6 @@ function paint(
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
 }
 
-async function decode(
-  blob: Blob,
-  canvas: HTMLCanvasElement,
-  signal: AbortSignal,
-  draw: (image: HTMLImageElement) => void,
-): Promise<void> {
-  const urls = (canvas.win as Window & typeof globalThis).URL;
-  const image = canvas.doc.createElement('img');
-  const url = urls.createObjectURL(blob);
-  let cancel: () => void;
-  const cancelled = new Promise<void>((resolve) => {
-    cancel = resolve;
-  });
-  const release = (): void => {
-    image.removeAttribute('src');
-    urls.revokeObjectURL(url);
-  };
-  const stop = (): void => {
-    release();
-    cancel();
-  };
-  signal.addEventListener('abort', stop, { once: true });
-  try {
-    image.src = url;
-    await Promise.race([image.decode(), cancelled]);
-    signal.throwIfAborted();
-    draw(image);
-  } finally {
-    signal.removeEventListener('abort', stop);
-    if (!signal.aborted) release();
-  }
-}
-
 export class ComicRaster {
   private readonly queue: Array<() => void> = [];
   private readonly closed = new AbortController();
@@ -99,9 +67,8 @@ export class ComicRaster {
     try {
       abort.throwIfAborted();
       const blob = await this.archive.blob(index);
-      abort.throwIfAborted();
       const { width, height } = this.archive.pages[index] as { width: number; height: number };
-      await decode(blob, canvas, abort, (image) => {
+      await decodeComicImage(blob, canvas.win, abort, (image) => {
         paint(canvas, image, { width, height }, target);
       });
     } finally {
@@ -275,16 +242,16 @@ export class ComicViewport implements DocumentViewport {
     const point = visiblePoint(this.geometry, view, this.page);
     if (point !== null) this.publish(point, true);
   }
-  private publish(point: ComicPosition, changed: boolean): void {
+  private publish(point: ComicPosition, changed: boolean, page = point.pageIndex): void {
     const old = this.page;
-    this.page = point.pageIndex;
+    this.page = page;
     this.point = point;
-    this.current = this.anchors.location(point, this.archive.pages[this.page]);
+    this.current = this.anchors.location(point, this.archive.pages[point.pageIndex]);
     if (changed) this.anchor = this.current;
     if (this.page !== old) this.emit({ type: 'page-change', pageIndex: this.page });
     if (changed) this.emit({ type: 'reading-position', location: this.current });
   }
-  private refit(pin?: ComicPosition, changed = false): void {
+  private refit(pin?: ComicPosition, changed = false, destination?: number): void {
     const view = this.view();
     const root = this.root;
     if (pin === undefined) this.capture();
@@ -301,7 +268,8 @@ export class ComicViewport implements DocumentViewport {
     const after = this.view() ?? view;
     const moved = changed && this.moved(point, after);
     this.last = after;
-    this.publish(this.settledPoint(point, geometry, after), moved);
+    // A short destination can be fully visible while a neighbor owns the reading anchor.
+    this.publish(this.settledPoint(point, geometry, after), moved, destination);
     this.render();
   }
   private settledPoint(
@@ -366,7 +334,7 @@ export class ComicViewport implements DocumentViewport {
       scale: this.point.scale,
     };
     if (passive) this.anchor = null;
-    this.refit(point, !passive);
+    this.refit(point, !passive, point.pageIndex);
     this.emit({ type: 'scale-change', scale: point.scale });
   }
   setScale(scale: ReaderScale): void {
