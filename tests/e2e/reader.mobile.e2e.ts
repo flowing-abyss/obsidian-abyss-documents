@@ -500,10 +500,13 @@ describe('PDF reader foundation on Android', () => {
     };
     const tapPen = async (double = false) => {
       const { x, y } = await nativeCenter(viewport);
+      // The stroke spans x ± 130 native pixels. On a zoomed tablet the
+      // centre can hit that annotation instead of the page underneath.
+      const blankX = x + Math.min(240, Math.round(x / 2));
       const tap = () =>
         browser.execute('mobile: shell', {
           command: 'cmd',
-          args: ['input', 'stylus', 'tap', String(x), String(y)],
+          args: ['input', 'stylus', 'tap', String(blankX), String(y)],
         });
       await tap();
       if (double) await tap();
@@ -614,6 +617,19 @@ describe('PDF reader foundation on Android', () => {
     expect(compactToolbar.overflowButtonHeight).toBeGreaterThanOrEqual(44);
     expect(compactToolbar.overflowButtonWidth).toBeGreaterThanOrEqual(44);
 
+    // Wide tablets keep Fit in the toolbar. Phones put its choices in More.
+    const directFit = await $('[data-control="fit"]').isDisplayed();
+    if (directFit) {
+      await browser.execute('mobile: longClickGesture', {
+        ...(await nativeCenter('[data-control="fit"]')),
+        duration: 650,
+      });
+      await expect($('.menu')).toHaveText(expect.stringContaining('Fit page'));
+      await $(
+        '//*[contains(@class, "menu-item-title") and normalize-space(.)="Fit width"]',
+      ).click();
+      await expect($('.menu')).not.toBeDisplayed();
+    }
     await $('[data-control="overflow"]').click();
     await $('.menu').waitForDisplayed({ timeout: 3_000 });
     const compactTools = await browser.execute(() =>
@@ -627,7 +643,7 @@ describe('PDF reader foundation on Android', () => {
     expect(compactTools).toEqual(['Ink', 'Text', 'Area']);
     const moreMenu = await $('.menu').getText();
     expect(moreMenu).toContain('Layout');
-    expect(moreMenu).toContain('Fit page');
+    if (!directFit) expect(moreMenu).toContain('Fit page');
     expect(moreMenu).toContain('Two pages');
     expect(moreMenu).toContain('Appearance');
     expect(moreMenu).toContain('Default');
