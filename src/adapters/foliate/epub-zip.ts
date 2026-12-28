@@ -313,7 +313,7 @@ function normalized(name: string, policy: ZipPolicy): string {
   return path;
 }
 
-function checkPaths(names: Iterable<string>, policy: ZipPolicy): void {
+export function checkPaths(names: Iterable<string>, policy: ZipPolicy): void {
   // Include implicit directories. A/B and a/C must not disagree about their parent.
   const paths = new Map<string, string>();
   for (const name of names) {

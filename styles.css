@@ -8486,6 +8486,65 @@
   height: 100%;
 }
 
+.abyss-documents [data-reader-import] {
+  display: flex;
+  box-sizing: border-box;
+  block-size: 100%;
+  padding: var(--size-4-3);
+  overflow: auto;
+}
+
+.abyss-documents .abyss-conversion {
+  display: grid;
+  inline-size: min(100%, 28rem);
+  margin: auto;
+  padding: var(--size-4-5);
+  gap: var(--size-4-3);
+  overflow-wrap: anywhere;
+  color: var(--text-normal);
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-l);
+}
+
+.abyss-documents .abyss-conversion-path {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+
+.abyss-documents .abyss-conversion-file {
+  color: var(--text-normal);
+}
+
+.abyss-documents .abyss-conversion [role='status']:empty {
+  display: none;
+}
+
+.abyss-documents .abyss-conversion-title {
+  margin: 0;
+}
+
+.abyss-documents .abyss-conversion-trash,
+.abyss-documents .abyss-conversion-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-2);
+}
+
+.abyss-documents .abyss-conversion-trash [type='checkbox'] {
+  flex-shrink: 0;
+}
+
+.abyss-documents .abyss-conversion-trash,
+.abyss-documents .abyss-conversion-actions [data-action] {
+  min-block-size: 44px;
+}
+
+.abyss-documents .abyss-conversion-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
 .abyss-documents.menu.abyss-reader-menu .menu-scroll {
   max-height: min(50vh, calc(10 * var(--abyss-touch)));
   padding-inline: var(--abyss-space);

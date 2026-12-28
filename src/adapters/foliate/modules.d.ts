@@ -122,3 +122,7 @@ declare module 'foliate-js/comic-book.js' {
     file: { name: string },
   ): ComicBook;
 }
+declare module '*cbr-worker.ts?raw' {
+  const script: string;
+  export default script;
+}

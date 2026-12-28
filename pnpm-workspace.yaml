@@ -50,6 +50,8 @@ patchedDependencies:
   domutils@4.1.2: patches/domutils@4.1.2.patch
 
 allowBuilds:
+  # Only the prebuilt embedded decoder is used in the offline comic worker.
+  unrarit: false
   # webdriverio's Firefox/Edge driver managers — Obsidian is Electron/Chromium-only,
   # neither is ever invoked, and both would just try to download a browser driver.
   '@parcel/watcher': false

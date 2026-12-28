@@ -9,7 +9,12 @@ function fixture(path = 'test.cbz', bytes = comicZip()) {
   const file = App.createConfigured__({ files: { [path]: '' } }).vault.getFileByPath(path);
   if (!(file instanceof TFile)) throw new Error('test file missing');
   const readBinary = vi.fn(async () => bytes.buffer);
-  const adapter = new ComicAdapter({ readBinary });
+  const adapter = new ComicAdapter({
+    readBinary,
+    createBinary: vi.fn(),
+    getFileByPath: vi.fn(),
+    trash: vi.fn(),
+  });
   return { adapter, file: file.asOriginalType2__(), readBinary };
 }
 

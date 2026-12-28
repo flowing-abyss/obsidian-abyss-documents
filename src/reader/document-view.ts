@@ -1,4 +1,13 @@
-import { FileView, Notice, Scope, type Menu, type TFile, type WorkspaceLeaf } from 'obsidian';
+import {
+  Component,
+  FileView,
+  Notice,
+  Scope,
+  type Menu,
+  type TFile,
+  type WorkspaceLeaf,
+} from 'obsidian';
+import { DocumentImportError, DocumentImportOffer } from '../document-core/errors.js';
 import type { ReadingPreferences } from '../document-core/reading.js';
 import { createTextButton } from '../ui/text-button.js';
 import { parseAnnotationHref, type AnnotationHrefReference } from './annotation-transfer.js';
@@ -55,7 +64,27 @@ export interface AnnotationSaveLifecycleViewBoundary {
 // Peer refreshes bypass this barrier so they can finish inside a save broadcast.
 const closingFiles = new WeakMap<TFile, Set<Promise<void>>>();
 
+// The host can replace the FileView during openFile. Only the expected mount
+// in the initiating leaf can take over the final verification.
+interface OpeningCopy {
+  file: TFile;
+  operation: AbortController;
+  view?: AbyssDocumentView;
+  failure?: string;
+}
+interface ImportFailure {
+  offer: DocumentImportOffer;
+  pending: OpeningCopy | undefined;
+  stage: string;
+  status: HTMLElement;
+  cause: unknown;
+  aborted: boolean;
+}
+const openingCopies = new WeakMap<WorkspaceLeaf, OpeningCopy>();
+
 export class AbyssDocumentView extends FileView {
+  private importPanel: Component | null = null;
+  private importOperation: AbortController | null = null;
   private readonly controller: ReaderViewController;
   private loadGeneration = 0;
   private openedGeneration = -1;
@@ -75,6 +104,9 @@ export class AbyssDocumentView extends FileView {
         !owner.hidden && this.app.workspace.getActiveViewOfType(AbyssDocumentView) === this,
       );
       if (owner.hidden) this.controller.checkpointReadingPosition?.();
+    });
+    this.register(() => {
+      this.stopImport();
     });
     this.watchTabChanges();
     this.watchFileChanges();
@@ -122,6 +154,8 @@ export class AbyssDocumentView extends FileView {
         this.controller.setTranslationActive?.(active);
         if (active && !wasActive) this.focusDocument();
         if (wasActive && !active) {
+          this.importOperation?.abort();
+          openingCopies.get(this.leaf)?.operation.abort();
           this.controller.setReadingMode?.(false);
           this.controller.checkpointReadingPosition?.();
         }
@@ -179,7 +213,12 @@ export class AbyssDocumentView extends FileView {
   override onPaneMenu(menu: Menu, source: string): void {
     super.onPaneMenu(menu, source);
     if (source !== 'more-options' || this.file === null) return;
-    const book = this.file.extension.toLowerCase() !== 'pdf';
+    if (this.importPanel === null)
+      this.addReaderActions(menu, this.file.extension.toLowerCase() !== 'pdf');
+    this.app.workspace.trigger('file-menu', menu, this.file, source, this.leaf);
+  }
+
+  private addReaderActions(menu: Menu, book: boolean): void {
     if (this.supportsTab('search'))
       menu.addItem((item) =>
         item
@@ -218,7 +257,6 @@ export class AbyssDocumentView extends FileView {
           .setIcon('book-open')
           .onClick(() => this.controller.setReadingMode?.(true)),
       );
-    this.app.workspace.trigger('file-menu', menu, this.file, source, this.leaf);
   }
 
   override getDisplayText(): string {
@@ -226,6 +264,16 @@ export class AbyssDocumentView extends FileView {
   }
 
   override async onLoadFile(file: TFile): Promise<void> {
+    this.stopImport();
+    const pendingCopy = openingCopies.get(this.leaf);
+    if (pendingCopy !== undefined) {
+      if (pendingCopy.file !== file || pendingCopy.view !== undefined)
+        pendingCopy.operation.abort();
+      else {
+        pendingCopy.view = this;
+        this.importOperation = pendingCopy.operation;
+      }
+    }
     const generation = ++this.loadGeneration;
     await super.onLoadFile(file);
     const pending = closingFiles.get(file);
@@ -253,6 +301,7 @@ export class AbyssDocumentView extends FileView {
   }
 
   override async onUnloadFile(file: TFile): Promise<void> {
+    this.stopImport();
     ++this.loadGeneration;
     const closing = this.controller.close();
     const pending = closingFiles.get(file) ?? new Set<Promise<void>>();
@@ -318,20 +367,33 @@ export class AbyssDocumentView extends FileView {
       this.lastOpenFailureNoticeKey = null;
     } catch (cause) {
       if (generation !== this.loadGeneration || this.file !== file) return;
-      const reason = cause instanceof Error ? cause.message : 'Unknown failure.';
-      const noticeKey = `${file.path}\u0000${reason}`;
-      if (noticeKey !== this.lastOpenFailureNoticeKey) {
-        new Notice(`Could not open ${file.name}. ${reason}`);
-        this.lastOpenFailureNoticeKey = noticeKey;
-      }
-      console.error('[abyss-documents] Failed to open document', { path: file.path, cause });
-      this.renderOpenFailure(reason);
+      this.handleOpenFailure(file, cause);
       return;
     }
     if (generation !== this.loadGeneration) return;
     this.openedGeneration = generation;
     this.focusDocument();
     await this.resolvePendingAnnotation();
+  }
+
+  private handleOpenFailure(file: TFile, cause: unknown): void {
+    const reason = cause instanceof Error ? cause.message : 'Unknown failure.';
+    const pendingCopy = openingCopies.get(this.leaf);
+    if (pendingCopy?.file === file) {
+      pendingCopy.failure = reason;
+      return;
+    }
+    if (cause instanceof DocumentImportOffer) {
+      this.renderImport(cause);
+      return;
+    }
+    const noticeKey = `${file.path}\u0000${reason}`;
+    if (noticeKey !== this.lastOpenFailureNoticeKey) {
+      new Notice(`Could not open ${file.name}. ${reason}`);
+      this.lastOpenFailureNoticeKey = noticeKey;
+    }
+    console.error('[abyss-documents] Failed to open document', { path: file.path, cause });
+    this.renderOpenFailure(reason);
   }
 
   private captureAnnotationReference(state: unknown): void {
@@ -367,6 +429,143 @@ export class AbyssDocumentView extends FileView {
       detail: { path: file.path, subpath: pending.subpath },
     });
     this.contentEl.dispatchEvent(event);
+  }
+
+  private stopImport(): void {
+    this.importOperation?.abort();
+    this.importOperation = null;
+    if (this.importPanel !== null) this.removeChild(this.importPanel);
+    this.importPanel = null;
+  }
+
+  private renderImport(offer: DocumentImportOffer): void {
+    const panel = this.addChild(new Component());
+    this.importPanel = panel;
+    const host = this.contentEl.createDiv({ attr: { 'data-reader-import': '' } });
+    panel.register(() => {
+      host.remove();
+    });
+    const surface = host.createEl('section', { cls: 'abyss-conversion' });
+    surface.createEl('h3', { cls: 'abyss-conversion-title', text: offer.message });
+    surface.createDiv({ text: 'Create and open a verified copy in the same folder.' });
+    const destination = surface.createDiv({ cls: 'abyss-conversion-path' });
+    const folder = offer.destination.lastIndexOf('/') + 1;
+    destination.createSpan({ text: offer.destination.slice(0, folder) });
+    destination.createEl('strong', {
+      cls: 'abyss-conversion-file',
+      text: offer.destination.slice(folder),
+    });
+    const label = surface.createEl('label', { cls: 'abyss-conversion-trash' });
+    const trash = label.createEl('input', { type: 'checkbox' });
+    const original = offer.path.slice(offer.path.lastIndexOf('/') + 1);
+    label.createSpan({ text: `Move “${original}” to local trash after the copy opens` });
+    const status = surface.createDiv({ attr: { role: 'status' } });
+    const actions = surface.createDiv({ cls: 'abyss-conversion-actions' });
+    const convert = createTextButton(surface, 'convert', 'Convert');
+    convert.addClass('mod-cta');
+    const cancel = createTextButton(surface, 'cancel', 'Cancel');
+    actions.append(cancel, convert);
+    let operation: AbortController | null = null;
+    panel.registerDomEvent(cancel, 'click', () => {
+      if (operation === null) this.leaf.detach();
+      else operation.abort();
+    });
+    panel.registerDomEvent(convert, 'click', () => {
+      if (operation !== null) return;
+      operation = new AbortController();
+      this.importOperation = operation;
+      convert.disabled = trash.disabled = true;
+      surface.setAttribute('aria-busy', 'true');
+      status.textContent = 'Converting locally…';
+      this.runImport(offer, operation, trash.checked, status)
+        .finally(() => {
+          if (this.importOperation === operation) this.importOperation = null;
+          operation = null;
+          surface.removeAttribute('aria-busy');
+          convert.disabled = trash.disabled = trash.checked = false;
+        })
+        .catch((cause: unknown) => {
+          console.error('[abyss-documents] Failed to report conversion result', { cause });
+        });
+    });
+  }
+
+  private async runImport(
+    offer: DocumentImportOffer,
+    operation: AbortController,
+    trash: boolean,
+    status: HTMLElement,
+  ): Promise<void> {
+    let pending: OpeningCopy | undefined;
+    let stage = 'open the copy';
+    try {
+      const copy = await offer.run(operation.signal, ownerWindow(this.contentEl));
+      pending = { file: copy.file, operation };
+      operation.signal.throwIfAborted();
+      if (this.leaf.view !== this || this.file?.path !== offer.path)
+        throw new Error('The active document changed.');
+      this.importOperation = null;
+      openingCopies.set(this.leaf, pending);
+      await this.openCopy(pending);
+      if (trash) {
+        stage = 'move the original to local trash';
+        operation.signal.throwIfAborted();
+        await copy.trashOriginal(operation.signal);
+      }
+    } catch (cause) {
+      this.reportImport({
+        offer,
+        pending,
+        stage,
+        status,
+        cause,
+        aborted: operation.signal.aborted,
+      });
+    } finally {
+      if (pending?.view?.importOperation === operation) pending.view.importOperation = null;
+      if (openingCopies.get(this.leaf) === pending) openingCopies.delete(this.leaf);
+    }
+  }
+
+  private async openCopy(pending: OpeningCopy): Promise<void> {
+    await this.leaf.openFile(pending.file);
+    pending.operation.signal.throwIfAborted();
+    const view = pending.view;
+    if (
+      view === undefined ||
+      this.leaf.view !== view ||
+      view.file !== pending.file ||
+      view.openedGeneration !== view.loadGeneration
+    )
+      throw new Error(pending.failure ?? 'The new document did not open.');
+  }
+
+  private reportImport(error: ImportFailure): void {
+    const { offer, pending, status, cause, aborted } = error;
+    const { message, cancelled } = this.importMessage(error);
+    if (this.contentEl.contains(status)) status.textContent = message;
+    else if (!aborted && pending?.failure !== undefined) pending.view?.renderOpenFailure(message);
+    else if (!cancelled) new Notice(message);
+    if (!aborted)
+      console.error('[abyss-documents] Document conversion failed', {
+        path: offer.path,
+        destination: offer.destination,
+        cause,
+      });
+  }
+
+  private importMessage({ aborted, pending, offer, cause, stage }: ImportFailure): {
+    message: string;
+    cancelled: boolean;
+  } {
+    const reason = cause instanceof Error ? cause.message : 'Conversion failed.';
+    if (pending !== undefined)
+      return {
+        message: `Created ${offer.destination}. Kept ${offer.path}. Could not ${stage}. ${reason}`,
+        cancelled: false,
+      };
+    const cancelled = aborted && !(cause instanceof DocumentImportError && cause.creationStarted);
+    return { cancelled, message: cancelled ? `Conversion cancelled. Kept ${offer.path}.` : reason };
   }
 
   private renderOpenFailure(reason: string): void {

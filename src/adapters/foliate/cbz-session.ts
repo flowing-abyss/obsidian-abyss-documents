@@ -1,4 +1,4 @@
-import { Platform, type TFile, type Vault } from 'obsidian';
+import { Platform, type TFile } from 'obsidian';
 import type {
   DocumentAdapter,
   DocumentCapability,
@@ -8,6 +8,7 @@ import type {
 import { DocumentOpenError } from '../../document-core/errors.js';
 import type { BaseToken } from '../../document-core/save-coordinator.js';
 import { baseTokenFor } from '../binary-write-boundary.js';
+import { conversionOffer, localConversion, type ComicVault } from './cbr-import.js';
 import { CbzArchive, ComicError } from './cbz-archive.js';
 import { ComicAnchors } from './cbz-layout.js';
 import { CbzSave } from './cbz-save.js';
@@ -37,10 +38,16 @@ export function comicContainer(bytes: Uint8Array): 'zip' | 'rar4' | 'rar5' {
   throw new ComicError('Unknown comic format. Choose a ZIP or RAR archive.');
 }
 
-function checkSize(size: number): void {
-  const { read } = comicLimits();
+function checkSize(size: number, cbr = false): void {
+  const { read, import: limit } = comicLimits();
+  if (cbr && size > limit * MiB)
+    throw new ComicError(
+      `This archive exceeds the ${limit} MiB import limit. Extract it locally and split it into smaller .cbz files under ${read} MiB each.`,
+    );
   if (size > read * MiB)
-    throw new ComicError(`This comic exceeds the ${read} MiB reading limit on this device.`);
+    throw new ComicError(
+      `This comic exceeds the ${read} MiB reading limit. Split it locally into smaller .cbz files.`,
+    );
 }
 function warningFor(archive: CbzArchive, file: TFile): string | null {
   if (file.extension.toLowerCase() !== 'cbz')
@@ -55,26 +62,31 @@ export class ComicAdapter implements DocumentAdapter {
   static readonly extensions = ['cbz', 'cbr'];
   readonly id = 'cbz';
   private readonly anchors = new ComicAnchors();
-  constructor(private readonly vault: Pick<Vault, 'readBinary'>) {}
+  constructor(private readonly vault: ComicVault) {}
   supports(file: TFile): boolean {
     return ComicAdapter.extensions.includes(file.extension.toLowerCase());
   }
   async open(file: TFile, signal: AbortSignal): Promise<ComicSession> {
     signal.throwIfAborted();
     try {
-      checkSize(file.stat.size);
+      const path = file.path;
+      const mtime = file.stat.mtime;
+      checkSize(file.stat.size, file.extension.toLowerCase() === 'cbr');
       const bytes = new Uint8Array(await this.vault.readBinary(file));
       signal.throwIfAborted();
       checkSize(bytes.length);
-      if (comicContainer(bytes) !== 'zip')
-        throw new ComicError(
-          'RAR comic detected. Extract it locally and save the images as a ZIP with a .cbz extension.',
-        );
-      const token = await baseTokenFor(bytes, file.stat.mtime);
+      const container = comicContainer(bytes);
+      checkSize(bytes.length, container !== 'zip');
+      if (container === 'rar5')
+        throw new ComicError(`RAR5 import is unsupported. ${localConversion}`);
+      const token = await baseTokenFor(bytes, mtime);
       signal.throwIfAborted();
+      if (container === 'rar4')
+        throw conversionOffer(this.vault, { file, path, token }, comicLimits().import * MiB);
       return this.session(file, new CbzArchive(bytes, file.name), token);
     } catch (cause) {
       signal.throwIfAborted();
+      if (cause instanceof DocumentOpenError) throw cause;
       throw new DocumentOpenError(
         file.path,
         cause instanceof ComicError ? cause.message : 'Could not open the comic archive.',

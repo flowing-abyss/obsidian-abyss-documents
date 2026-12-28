@@ -9,7 +9,7 @@ import {
 } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
 import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
-import { DocumentOpenError } from '../document-core/errors.js';
+import { DocumentImportOffer, DocumentOpenError } from '../document-core/errors.js';
 import type { AnnotationHrefReference } from './annotation-transfer.js';
 import {
   ANNOTATION_LINK_RESOLVED_EVENT,
@@ -653,4 +653,198 @@ it('labels position-only saves and routes them to the same action as Mod+S', asy
   entries[0]?.click();
   expect(controls.saveDocument).toHaveBeenCalledOnce();
   view.unload();
+});
+
+describe('in-reader conversion', () => {
+  function control<T extends HTMLElement>(parent: HTMLElement, selector: string): T {
+    const found = parent.querySelector<T>(selector);
+    if (found === null) throw new Error(`Missing ${selector}`);
+    return found;
+  }
+  async function conversion() {
+    const source = 'Books/Source.cbr';
+    const target = 'Books/Source.cbz';
+    const controls = controller();
+    const { view, leaf, file } = viewFixture(controls.reader, source);
+    const copy = await view.app.vault.create(target, '');
+    const trashOriginal = vi.fn(async (_signal: AbortSignal) => {});
+    const run = vi.fn(async (_signal: AbortSignal) => ({ file: copy, trashOriginal }));
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    controls.open.mockRejectedValueOnce(
+      new DocumentImportOffer(source, target, 'Convert this archive', run),
+    );
+    Object.assign(leaf, { view });
+    const open = vi.spyOn(leaf, 'openFile').mockImplementation(async (next) => {
+      await view.setState({ file: next.path }, { history: false });
+    });
+    view.load();
+    await view.setState({ file: file.path }, { history: false });
+    const panel = control<HTMLElement>(view.contentEl, '[data-reader-import]');
+    const choice = control<HTMLInputElement>(panel, 'input');
+    const convert = control<HTMLButtonElement>(panel, '[data-action="convert"]');
+    const cancel = control<HTMLButtonElement>(panel, '[data-action="cancel"]');
+    return {
+      notice,
+      log,
+      open,
+      run,
+      trashOriginal,
+      copy,
+      view,
+      file,
+      panel,
+      choice,
+      convert,
+      cancel,
+      controls,
+    };
+  }
+
+  it('offers only conversion actions without an error, keeps by default and opens once', async () => {
+    const f = await conversion();
+    expect(f.notice).not.toHaveBeenCalled();
+    expect(f.log).not.toHaveBeenCalled();
+    expect(f.panel.textContent).toContain('Books/Source.cbz');
+    expect(f.choice.labels?.[0]?.textContent).toContain('Source.cbr');
+    expect(f.choice.checked).toBe(false);
+    f.convert.click();
+    f.convert.click();
+    expect(f.convert.disabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(f.view.file).toBe(f.copy);
+    });
+    expect(f.run).toHaveBeenCalledOnce();
+    expect(f.trashOriginal).not.toHaveBeenCalled();
+    f.view.unload();
+  });
+  it('moves an explicitly selected source to trash only after the new view mounts', async () => {
+    const f = await conversion();
+    const mount = deferred<void>();
+    f.controls.open.mockReturnValueOnce(mount.promise.then(() => undefined));
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.open).toHaveBeenCalledExactlyOnceWith(f.copy);
+    });
+    expect(f.trashOriginal).not.toHaveBeenCalled();
+    mount.resolve();
+    await vi.waitFor(() => {
+      expect(f.trashOriginal).toHaveBeenCalledOnce();
+    });
+    expect(f.notice).not.toHaveBeenCalled();
+    f.view.unload();
+  });
+  it.each(['cancel', 'close'])('aborts on %s and ignores a late worker result', async (action) => {
+    const f = await conversion();
+    f.choice.click();
+    f.convert.click();
+    if (action === 'cancel') f.cancel.click();
+    else await f.view.onUnloadFile(f.file);
+    await Promise.resolve();
+    expect(f.run.mock.calls[0]?.[0].aborted).toBe(true);
+    expect(f.open).not.toHaveBeenCalled();
+    expect(f.trashOriginal).not.toHaveBeenCalled();
+    f.view.unload();
+  });
+  it('keeps the original and reports a saved copy on failed open', async () => {
+    const f = await conversion();
+    f.open.mockRejectedValueOnce(new Error('Unavailable'));
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.log).toHaveBeenCalledOnce();
+    });
+    expect(f.trashOriginal).not.toHaveBeenCalled();
+    expect(f.panel.textContent).toMatch(/Source.cbz.*Source.cbr/);
+    f.view.unload();
+  });
+
+  it('keeps a failed mount actionable with one in-reader message and no trash or toast', async () => {
+    const f = await conversion();
+    f.controls.open.mockRejectedValueOnce(new Error('Cannot mount'));
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.log).toHaveBeenCalledOnce();
+    });
+    expect(f.trashOriginal).not.toHaveBeenCalled();
+    expect(f.notice).not.toHaveBeenCalled();
+    expect(f.view.contentEl.querySelector('[data-reader-error]')?.textContent).toMatch(
+      /Source.cbz.*Source.cbr.*Cannot mount/,
+    );
+    f.view.unload();
+  });
+  it('reports a failed local trash exactly once without an automatic retry', async () => {
+    const f = await conversion();
+    f.trashOriginal.mockRejectedValueOnce(new Error('Read only'));
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.log).toHaveBeenCalledOnce();
+    });
+    expect(f.trashOriginal).toHaveBeenCalledOnce();
+    expect(f.notice).toHaveBeenCalledOnce();
+    expect(f.notice.mock.calls[0]?.[0]).toMatch(/Source.cbz.*Source.cbr.*trash/);
+    f.view.unload();
+  });
+  it('cancels the final verification if navigation unloads the mounted copy', async () => {
+    const f = await conversion();
+    const checking = deferred<void>();
+    f.trashOriginal.mockReturnValueOnce(checking.promise);
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.trashOriginal).toHaveBeenCalledOnce();
+    });
+    await f.view.onUnloadFile(f.copy);
+    expect(f.trashOriginal.mock.calls[0]?.[0].aborted).toBe(true);
+    checking.resolve();
+    f.view.unload();
+  });
+  it('never trashes on a silent failed open or a different active document', async () => {
+    const f = await conversion();
+    f.open.mockResolvedValueOnce(undefined);
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.log).toHaveBeenCalledOnce();
+    });
+    expect(f.trashOriginal).not.toHaveBeenCalled();
+    expect(f.panel.textContent).toContain('did not open');
+    f.view.unload();
+  });
+  it('stops work on active leaf change, clears consent and reports a pre-creation failure inline', async () => {
+    const f = await conversion();
+    f.view.app.workspace.trigger('active-leaf-change', f.view.leaf);
+    f.run.mockRejectedValueOnce(new Error('Insufficient space'));
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.convert.disabled).toBe(false);
+    });
+    expect(f.choice.checked).toBe(false);
+    expect(f.panel.textContent).toContain('Insufficient space');
+    expect(f.notice).not.toHaveBeenCalled();
+    f.run.mockRejectedValueOnce(new Error('stale'));
+    f.convert.click();
+    f.view.app.workspace.trigger('active-leaf-change', null);
+    await vi.waitFor(() => {
+      expect(f.panel.textContent).toContain('cancelled');
+    });
+    expect(f.open).not.toHaveBeenCalled();
+    f.view.unload();
+  });
+  it('suppresses unavailable actions and lets the user dismiss conversion before it starts', async () => {
+    const f = await conversion();
+    vi.spyOn(MockFileView.prototype, 'onPaneMenu').mockImplementation(() => undefined);
+    const entries = captureMenuItems();
+    f.view.onPaneMenu(new Menu(), 'more-options');
+    expect(entries).toEqual([]);
+    const detach = vi.spyOn(f.view.leaf, 'detach').mockImplementation(() => {});
+    f.cancel.click();
+    expect(detach).toHaveBeenCalledOnce();
+    expect(f.run).not.toHaveBeenCalled();
+    f.view.unload();
+  });
 });

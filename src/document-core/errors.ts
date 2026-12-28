@@ -1,3 +1,5 @@
+import type { TFile } from 'obsidian';
+
 export class DocumentOpenError extends Error {
   constructor(
     readonly path: string,
@@ -6,6 +8,32 @@ export class DocumentOpenError extends Error {
   ) {
     super(message);
     this.name = new.target.name;
+  }
+}
+
+export interface DocumentImportResult {
+  file: TFile;
+  trashOriginal(signal: AbortSignal): Promise<void>;
+}
+
+export class DocumentImportOffer extends DocumentOpenError {
+  constructor(
+    path: string,
+    readonly destination: string,
+    message: string,
+    readonly run: (signal: AbortSignal, owner?: Window) => Promise<DocumentImportResult>,
+  ) {
+    super(path, message);
+  }
+}
+
+export class DocumentImportError extends Error {
+  constructor(
+    message: string,
+    readonly creationStarted: boolean,
+    readonly cause: unknown,
+  ) {
+    super(message);
   }
 }
 
