@@ -35,25 +35,40 @@ function section({ node, id, text, size }: Chapter): FoliateBook['sections'][num
   };
 }
 
+// MOBI6 is one HTML document split at page breaks. Only the first
+// fragment retains the outer direction, even if it has no visible text.
+function readingDirection(
+  kf8: boolean,
+  body: HTMLElement,
+  ordinal: number,
+  inherited: string,
+): string {
+  if (kf8) return inherited;
+  if (body.dir === '') body.dir = inherited;
+  return ordinal === 0 ? body.dir : inherited;
+}
+
 async function chaptersOf(
   book: MobiPublication,
   projection: MobiProjection,
   kf8: boolean,
-): Promise<Chapter[]> {
+): Promise<{ chapters: Chapter[]; dir: string }> {
   const chapters: Chapter[] = [];
   let offset = 0;
+  let dir = book.dir ?? 'ltr';
   for (const [ordinal, entry] of book.sections.entries()) {
     if (!('createDocument' in entry)) continue;
     const id = kf8 ? `skel:${String(ordinal)}` : `filepos:${String(offset)}`;
     offset += entry.size;
     // KF8 shares a streaming decompressor between sections. Read in spine order.
     const node = await projection.project(await entry.createDocument(), id);
+    dir = readingDirection(kf8, node.ownerDocument.body, ordinal, dir);
     const text = node.textContent;
     if (text.trim() === '' && node.querySelector('img') === null) continue;
     chapters.push({ id, scheme: 'mobi', size: entry.size, node, text, ordinal });
   }
   if (chapters.length === 0) throw new Error('No readable MOBI chapters.');
-  return chapters;
+  return { chapters, dir };
 }
 
 function headings(items: BookHeading[], links: Map<string, string>): BookHeading[] {
@@ -139,11 +154,11 @@ export async function openMobi(source: MobiSource): Promise<FoliateBook> {
     if (book.rendition?.layout === 'pre-paginated')
       throw new Error('Fixed-layout MOBI is unsupported.');
     const kf8 = parser.headers.mobi.version >= 8;
-    const chapters = await chaptersOf(book, projection, kf8);
+    const { chapters, dir } = await chaptersOf(book, projection, kf8);
     const { toc, targets } = await navigation(book, chapters, projection, kf8);
     const sections = chapters.map(section);
     return {
-      dir: book.dir ?? 'ltr',
+      dir,
       rendition: {},
       toc,
       sections,

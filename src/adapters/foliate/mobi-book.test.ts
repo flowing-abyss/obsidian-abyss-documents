@@ -43,6 +43,18 @@ it('isolates markup, resolves local resources and revokes URLs', async () => {
   expect(revoke).toHaveBeenCalledWith(doc.querySelector('img')?.src);
 });
 
+it('keeps MOBI6 reading direction across page breaks and an empty preface', async () => {
+  const book = await openMobi(
+    sample(
+      '<html dir="rtl"><body><mbp:pagebreak/><p>א</p><mbp:pagebreak/><body dir="ltr"><p>Text</p><mbp:pagebreak/><p>ב</p></body></html>',
+    ),
+  );
+  expect(book.dir).toBe('rtl');
+  const documents = await Promise.all(book.sections.map((entry) => entry.createDocument()));
+  expect(documents.map((doc) => doc.body.dir)).toEqual(['rtl', 'ltr', 'rtl']);
+  book.destroy();
+});
+
 it('matches filepos by decoded byte offset, preserves Unicode context and anchors images', async () => {
   const prefix = '<p>Книга 🌙</p><a filepos="0000000000">[1]</a><mbp:pagebreak/>';
   const id = String(new TextEncoder().encode(prefix).length).padStart(10, '0');
