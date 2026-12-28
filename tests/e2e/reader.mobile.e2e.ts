@@ -41,9 +41,8 @@ async function openPdf(path: string): Promise<void> {
 }
 
 async function waitForFirstPage(): Promise<void> {
-  await $('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)').waitForExist({
-    timeout: 20_000,
-  });
+  // On large Android screens PDF.js can paint an extra, unclassed detail
+  // canvas. Wait for the active page to finish rendering and settle instead.
   try {
     await waitForPdfPageReady();
   } catch (cause) {
@@ -451,7 +450,7 @@ describe('PDF reader foundation on Android', () => {
   it('opens a raster-heavy PDF without a Node runtime dependency', async () => {
     await openPdf('Documents/raster-heavy-24-pages.pdf');
 
-    await expect($('[data-page-number="1"] .canvasWrapper > canvas:not(.detailView)')).toExist();
+    await waitForFirstPage();
     const pluginUsesNodeGlobals = await browser.execute(() =>
       Boolean(
         document.querySelector('[data-abyss-document]')?.getAttribute('data-runtime-node-api'),
