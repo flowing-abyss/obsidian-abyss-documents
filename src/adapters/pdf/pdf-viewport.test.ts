@@ -688,6 +688,19 @@ describe('PdfDocumentViewport', () => {
     expect(viewer.currentScale).toBeCloseTo(0.6);
   });
 
+  it('keeps a native pinch on its original canvas while PDF.js repaints', async () => {
+    const { page, viewer, updateScale } = await pinchViewport();
+    const canvas = page.div.createEl('canvas');
+    touch(canvas, 'touchstart', [10, 10], [210, 10]);
+    touch(canvas, 'touchmove', [10, 10], [190, 10]);
+    expect(updateScale).toHaveBeenCalledTimes(1);
+    canvas.replaceWith(page.div.ownerDocument.createElement('canvas'));
+    expect(touch(canvas, 'touchmove', [10, 10], [110, 10]).defaultPrevented).toBe(true);
+    expect(viewer.currentScale).toBe(0.5);
+    touch(canvas, 'touchend');
+    expect(touch(canvas, 'touchmove', [10, 10], [90, 10]).defaultPrevented).toBe(false);
+  });
+
   it('lets a pinch reverse immediately at either zoom limit', async () => {
     const { viewport, root, viewer } = await pinchViewport();
     viewport.setScale(20);

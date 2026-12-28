@@ -95,22 +95,32 @@ export function bindPdfPinch(
       const zoom = beginPinch(root, viewer, start);
       gesture = new Component();
       gesture.load();
-      gesture.registerDomEvent(
-        root,
-        'touchmove',
-        (move) => {
-          const next = touchPair(move);
-          if (next === null || !enabled()) {
-            cancel();
-            return;
-          }
-          move.preventDefault();
-          zoom(next);
-        },
-        { passive: false },
-      );
-      gesture.registerDomEvent(root, 'touchend', cancel);
-      gesture.registerDomEvent(root, 'touchcancel', cancel);
+      // A repaint may detach the canvas under a finger. Touch events stay
+      // targeted at that canvas and then no longer bubble to the viewport.
+      const owner = root.win as Window & typeof globalThis;
+      const surfaces = new Set([root]);
+      for (const { target } of Array.from(event.touches)) {
+        if (target instanceof owner.HTMLElement) surfaces.add(target);
+      }
+      for (const surface of surfaces) {
+        gesture.registerDomEvent(
+          surface,
+          'touchmove',
+          (move) => {
+            if (surface !== root && (move.target !== surface || root.contains(surface))) return;
+            const next = touchPair(move);
+            if (next === null || !enabled()) {
+              cancel();
+              return;
+            }
+            move.preventDefault();
+            zoom(next);
+          },
+          { passive: false },
+        );
+        gesture.registerDomEvent(surface, 'touchend', cancel);
+        gesture.registerDomEvent(surface, 'touchcancel', cancel);
+      }
       gesture.registerDomEvent(root.win, 'blur', cancel);
     },
     { passive: false },
