@@ -17,6 +17,8 @@ function fixture(path = 'test.cbz', bytes = comicZip()) {
     createBinary: vi.fn(),
     getFileByPath: () => file.asOriginalType2__(),
     trash: vi.fn(),
+    on: vi.fn(),
+    offref: vi.fn(),
   });
   return { adapter, file: file.asOriginalType2__(), readBinary };
 }

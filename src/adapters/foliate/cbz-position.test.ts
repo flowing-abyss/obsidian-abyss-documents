@@ -1,9 +1,12 @@
 import { strToU8, unzipSync } from 'fflate';
+import { crc32 } from 'node:zlib';
+import { Platform } from 'obsidian';
 import { expect, it } from 'vitest';
 import { CbzArchive } from './cbz-archive.js';
 import { comicImage, comicZip } from './cbz-fixture.test-support.js';
 import type { ComicPosition } from './cbz-position.js';
 import { checksum } from './crc32.js';
+import { indexZip } from './epub-zip.js';
 
 const position: ComicPosition = {
   pageIndex: 1,
@@ -157,4 +160,58 @@ it('guards the full central header at 65,535 bytes with the marker included', ()
   const saved = book(boundary).write(position);
   expect(new CbzArchive(saved).writable).toBe(true);
   expect(book(boundary + 1).writable).toBe(false);
+});
+
+// Leave the two zero-filled Store attachments sparse so this boundary test
+// does not need multiple fully materialized mobile-size buffers.
+function padded(length: number, marked: boolean): CbzArchive {
+  const zip = comicZip([
+    { name: '1.png' },
+    { name: '2.png' },
+    { name: 'a', data: new Uint8Array() },
+    { name: 'b', data: new Uint8Array() },
+  ]);
+  const small = marked ? new CbzArchive(zip).write(position) : zip;
+  const { entries, trailer } = indexZip(small, 'cbz');
+  const bytes = new Uint8Array(length);
+  const view = new DataView(bytes.buffer);
+  const padding = length - small.length;
+  const half = Math.floor(padding / 2);
+  for (const entry of entries.values()) {
+    const local = entry.offset + (entry.name === 'b' ? half : 0);
+    const central = entry.central.byteOffset + padding;
+    bytes.set(entry.local, local);
+    bytes.set(entry.central, central);
+    view.setUint32(central + 42, local, true);
+    if (entry.size !== 0) continue;
+    const size = entry.name === 'a' ? half : padding - half;
+    const at = local + entry.local.length;
+    const crc = crc32(bytes.subarray(at, at + size));
+    for (const pos of [local + 14, central + 16]) {
+      view.setUint32(pos, crc, true);
+      view.setUint32(pos + 4, size, true);
+      view.setUint32(pos + 8, size, true);
+    }
+  }
+  bytes.set(trailer, length - trailer.length);
+  const offset = length - trailer.length + 16;
+  view.setUint32(offset, view.getUint32(offset, true) + padding, true);
+  return new CbzArchive(bytes);
+}
+it('charges the 32-byte marker exactly once at the mobile write ceiling', () => {
+  const { isMobile, isAndroidApp } = Platform;
+  Object.assign(Platform, { isMobile: true, isAndroidApp: false });
+  try {
+    const max = 128 * 1024 ** 2;
+    expect(padded(max - 32, false).writable).toBe(true);
+    const tooBig = padded(max - 31, false);
+    expect(tooBig.warning).toContain('128 MiB');
+    expect(() => tooBig.write(position)).toThrow();
+    const marked = padded(max, true);
+    expect(marked.position?.pageIndex).toBe(1);
+    expect(marked.writable).toBe(true);
+    expect(padded(max + 1, true).writable).toBe(false);
+  } finally {
+    Object.assign(Platform, { isMobile, isAndroidApp });
+  }
 });

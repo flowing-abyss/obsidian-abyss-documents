@@ -44,6 +44,8 @@ function local() {
     getFileByPath: () => file.asOriginalType2__(),
     createBinary: vi.fn(),
     trash: vi.fn(),
+    on: vi.fn(),
+    offref: vi.fn(),
   };
   const open = () => new ComicAdapter(vault).open(file.asOriginalType2__(), cancel.signal);
   return { bytes, vault, fs, handle, open, afterRead, cancel, stats, file };

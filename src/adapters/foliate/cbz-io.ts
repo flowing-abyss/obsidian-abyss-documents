@@ -57,8 +57,8 @@ interface Desktop {
   fs: typeof fs;
   hash: crypto.Hash;
 }
-function desktop(size: number): Desktop | null {
-  const load = size >= large && Platform.isDesktopApp ? window.require : undefined;
+function desktop(): Desktop | null {
+  const load = Platform.isDesktopApp ? window.require : undefined;
   if (load === undefined) return null;
   try {
     return {
@@ -83,6 +83,28 @@ function sameFile(a: Stats, b: Stats): boolean {
     a.mtimeMs === b.mtimeMs &&
     a.ctimeMs === b.ctimeMs
   );
+}
+
+export async function captureLocalFiles(
+  vault: ComicReader,
+  files: TFile[],
+): Promise<() => Promise<void>> {
+  const { adapter } = vault;
+  const native = desktop();
+  if (native === null || !(adapter instanceof FileSystemAdapter)) return async () => {};
+  const snapshots = await Promise.all(
+    files.map(async (file) => {
+      const path = adapter.getFullPath(file.path);
+      return { path, stat: await native.fs.stat(path) };
+    }),
+  );
+  return async () => {
+    await Promise.all(
+      snapshots.map(async ({ path, stat }) => {
+        unchanged(sameFile(stat, await native.fs.stat(path)));
+      }),
+    );
+  };
 }
 
 interface LocalRead extends Desktop {
@@ -133,7 +155,7 @@ export async function hashComic(
   signal: AbortSignal,
 ): Promise<Snapshot> {
   signal.throwIfAborted();
-  const native = desktop(bytes.length);
+  const native = bytes.length >= large ? desktop() : null;
   if (native === null) {
     if (bytes.length >= large) {
       const result = await workerDigest(bytes, mtime, signal);
@@ -232,7 +254,7 @@ export async function readComic(
   };
   checkSize(size, cbr);
   check();
-  const native = desktop(size);
+  const native = size >= large ? desktop() : null;
   let snapshot: Snapshot;
   if (native !== null && vault.adapter instanceof FileSystemAdapter) {
     snapshot = await localRead({

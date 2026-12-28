@@ -1,5 +1,7 @@
+import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
-import { App, TFile } from 'obsidian-test-mocks/obsidian';
+import { Platform } from 'obsidian';
+import { App, FileSystemAdapter, TFile } from 'obsidian-test-mocks/obsidian';
 import { expect, it, vi } from 'vitest';
 import { DocumentImportOffer, type DocumentImportProgress } from '../../document-core/errors.js';
 import { archive } from './cbr-fixture.test-support.js';
@@ -34,7 +36,11 @@ function fixture(path = 'book.cbr', bytes = archive()) {
   const trash = vi.fn(async () => {
     files.delete(path);
   });
+  const events = App.createConfigured__({ files: {} }).vault.asOriginalType2__();
+  const offref = vi.spyOn(events, 'offref');
   const vault = {
+    on: events.on.bind(events),
+    offref: events.offref.bind(events),
     createBinary,
     readBinary,
     getFileByPath: (name: string) => files.get(name) ?? null,
@@ -78,6 +84,9 @@ function fixture(path = 'book.cbr', bytes = archive()) {
     },
   );
   return {
+    events,
+    offref,
+    vault,
     offer,
     source,
     files,
@@ -413,4 +422,71 @@ it('services cancellation while checking a large worker output before creating a
   await expect(result).rejects.toThrow(/cancel/);
   expect(f.decode).not.toHaveBeenCalled();
   expect(f.createBinary).not.toHaveBeenCalled();
+});
+it('protects the original when the destination bytes change without a stat or event during the source read', async () => {
+  const f = fixture();
+  const copy = await (await f.offer()).run(f.signal);
+  f.readBinary.mockImplementation(async (file) => {
+    if (file === f.source) new Uint8Array(f.content(copy.file))[1] = 0;
+    return f.content(file).slice(0);
+  });
+  await expect(copy.trashOriginal(f.signal)).rejects.toThrow(/changed/);
+  expect(f.trash).not.toHaveBeenCalled();
+});
+it.each(['modify', 'rename', 'delete'])(
+  'invalidates final verification on a transient %s and removes observers',
+  async (event) => {
+    const f = fixture();
+    const copy = await (await f.offer()).run(f.signal);
+    f.readBinary.mockImplementation(async (entry) => {
+      const snapshot = f.content(entry).slice(0);
+      if (entry === f.source) {
+        new Uint8Array(f.content(f.source))[1] = 0;
+        f.events.trigger(event, f.source, f.source.path);
+      }
+      return snapshot;
+    });
+    await expect(copy.trashOriginal(f.signal)).rejects.toThrow(/changed/);
+    expect(f.trash).not.toHaveBeenCalled();
+    expect(f.offref).toHaveBeenCalledTimes(3);
+  },
+);
+it('ignores unrelated vault notifications and removes observers on successful trash', async () => {
+  const f = fixture();
+  const copy = await (await f.offer()).run(f.signal);
+  f.readBinary.mockImplementationOnce(async (entry) => {
+    f.events.trigger('modify', file('other.cbr'));
+    return f.content(entry).slice(0);
+  });
+  await copy.trashOriginal(f.signal);
+  expect(f.offref).toHaveBeenCalledTimes(3);
+  expect(f.trash).toHaveBeenCalledOnce();
+});
+it('detects native replacement between scans even if the vault sees no change', async () => {
+  const f = fixture();
+  const copy = await (await f.offer()).run(f.signal);
+  const { isDesktopApp } = Platform;
+  let ino = 1;
+  const fs = {
+    stat: async (path: string) => ({
+      ino: path.endsWith('.cbr') ? ino : 3,
+      dev: 1,
+      size: 1,
+      mtimeMs: 0,
+      ctimeMs: 0,
+    }),
+  };
+  vi.stubGlobal('require', (module: string) => (module === 'crypto' ? { createHash } : fs));
+  Object.assign(f.vault, { adapter: FileSystemAdapter.create__('/vault').asOriginalType__() });
+  Object.assign(Platform, { isDesktopApp: true });
+  try {
+    f.readBinary.mockImplementation(async (entry) => {
+      if (entry === f.source) ino++;
+      return f.content(entry).slice(0);
+    });
+    await expect(copy.trashOriginal(f.signal)).rejects.toThrow(/changed/);
+    expect(f.trash).not.toHaveBeenCalled();
+  } finally {
+    Object.assign(Platform, { isDesktopApp });
+  }
 });

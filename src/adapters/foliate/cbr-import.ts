@@ -1,4 +1,4 @@
-import type { TFile, Vault } from 'obsidian';
+import type { EventRef, TAbstractFile, TFile, Vault } from 'obsidian';
 import {
   DocumentImportError,
   DocumentImportOffer,
@@ -10,11 +10,18 @@ import { inspectRar, type RarPlan } from './cbr-worker.js';
 import script from './cbr-worker.ts?raw';
 import { CbzArchive } from './cbz-archive.js';
 import { decodeComicImage } from './cbz-image.js';
-import { chunkSize, comicBreaks, hashComic, readComic, type ComicReader } from './cbz-io.js';
+import {
+  captureLocalFiles,
+  chunkSize,
+  comicBreaks,
+  hashComic,
+  readComic,
+  type ComicReader,
+} from './cbz-io.js';
 import { checksum } from './crc32.js';
 import { indexZip } from './epub-zip.js';
 
-export type ComicVault = ComicReader & Pick<Vault, 'createBinary' | 'trash'>;
+export type ComicVault = ComicReader & Pick<Vault, 'createBinary' | 'trash' | 'on' | 'offref'>;
 export const localConversion =
   'Extract it locally and save the files as a ZIP with a .cbz extension.';
 interface Snapshot {
@@ -162,6 +169,48 @@ async function freshBytes(
   return bytes;
 }
 
+async function trashVerifiedSource(
+  vault: ComicVault,
+  source: Snapshot,
+  copy: Snapshot,
+  operation: AbortSignal,
+): Promise<void> {
+  const changed = new AbortController();
+  const signal = AbortSignal.any([operation, changed.signal]);
+  const guard = (): void => {
+    check(vault, signal, copy);
+    check(vault, signal, source);
+  };
+  const invalidate = (file: TAbstractFile, oldPath?: string): void => {
+    if (
+      [source, copy].some(
+        (item) => item.file === file || item.path === file.path || item.path === oldPath,
+      )
+    )
+      changed.abort(new Error('The comic files changed. Kept the original.'));
+  };
+  const refs: EventRef[] = [];
+  try {
+    refs.push(vault.on('modify', invalidate));
+    refs.push(vault.on('rename', invalidate));
+    refs.push(vault.on('delete', invalidate));
+    guard();
+    const recheck = await captureLocalFiles(vault, [copy.file, source.file]);
+    // The source read can take seconds. Check the surviving copy again even
+    // if a same-size in-place edit did not produce a vault event.
+    for (const snapshot of [copy, source, copy]) {
+      guard();
+      await freshBytes(vault, snapshot, signal, true);
+    }
+    guard();
+    await recheck();
+  } finally {
+    for (const ref of refs) vault.offref(ref);
+  }
+  guard();
+  await vault.trash(source.file, false);
+}
+
 function verifiedCopy(
   vault: ComicVault,
   source: Snapshot,
@@ -174,18 +223,7 @@ function verifiedCopy(
     async trashOriginal(signal) {
       if (used) throw new Error('This trash request has ended.');
       used = true;
-      const guard = (): void => {
-        operation.throwIfAborted();
-        check(vault, signal, copy);
-        check(vault, signal, source);
-      };
-      guard();
-      const abort = AbortSignal.any([operation, signal]);
-      await freshBytes(vault, copy, abort, true);
-      guard();
-      await freshBytes(vault, source, abort, true);
-      guard();
-      await vault.trash(source.file, false);
+      await trashVerifiedSource(vault, source, copy, AbortSignal.any([operation, signal]));
     },
   };
 }

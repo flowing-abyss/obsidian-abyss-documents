@@ -19,9 +19,10 @@ type SaveFailureStage =
 interface SaveRecoveryAuthority {
   readonly preimage: Uint8Array | null;
   readonly preparedBytes: Uint8Array;
+  readonly preparedToken?: BaseToken | undefined;
 }
 
-const recoveryAuthority = new WeakMap<SaveVerificationError, SaveRecoveryAuthority>();
+const recoveryAuthority = new WeakMap<NativeSaveRecoveryFailure, SaveRecoveryAuthority>();
 const recoveryResult = new WeakMap<SaveVerificationError, SaveRecoveryResult>();
 
 interface SaveRecoveryResult {
@@ -40,6 +41,7 @@ export class SaveVerificationError extends Error {
     readonly stage: SaveFailureStage;
     readonly preimage?: Uint8Array | null;
     readonly preparedBytes: Uint8Array;
+    readonly preparedToken?: BaseToken | undefined;
     readonly cause?: unknown;
     readonly restored?: boolean;
     readonly restoreCause?: unknown;
@@ -52,7 +54,14 @@ export class SaveVerificationError extends Error {
     this.cause = details.cause;
     recoveryAuthority.set(this, {
       preimage: details.preimage == null ? null : Uint8Array.from(details.preimage),
-      preparedBytes: Uint8Array.from(details.preparedBytes),
+      preparedBytes:
+        details.preparedBytes.byteLength === 0
+          ? new Uint8Array()
+          : Uint8Array.from(details.preparedBytes),
+      preparedToken:
+        details.preparedToken === undefined
+          ? undefined
+          : Object.freeze({ ...details.preparedToken }),
     });
     recoveryResult.set(this, {
       restored: details.restored ?? false,
@@ -83,6 +92,32 @@ export class SaveVerificationError extends Error {
     const token = resultFor(this).restoredToken;
     return token === null ? null : Object.freeze({ ...token });
   }
+}
+
+function saveFailure(
+  request: PdfWriteRequest,
+  stage: SaveFailureStage,
+  preimage: Uint8Array | null,
+  cause: unknown,
+): SaveVerificationError {
+  return new SaveVerificationError({
+    path: request.path,
+    stage,
+    preimage,
+    preparedBytes: request.bytes,
+    preparedToken: request.binary?.token,
+    cause,
+  });
+}
+
+async function confirmCorruption(
+  request: PdfWriteRequest,
+  readback: BaseToken,
+): Promise<BaseToken | undefined> {
+  if (request.binary === undefined) return;
+  const attempted = await baseTokenFor(request.bytes, readback.mtime);
+  if (contentTokensEqual(attempted, readback)) return readback;
+  return undefined;
 }
 
 export class BinaryWriteBoundary implements NativePdfWriteBoundary {
@@ -129,20 +164,23 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
   protected permitsRecoveryOverwrite(_path: string): boolean {
     return false;
   }
-  private async checkRecoveryBytes(
+  private async recoveryToken(
     failure: NativeSaveRecoveryFailure,
     current: Uint8Array,
     mtime: number,
-  ): Promise<void> {
-    if (this.permitsRecoveryOverwrite(failure.path)) return;
-    const attempted = failure.preparedBytes;
-    if (!identicalBytes(current, attempted)) {
-      throw new SaveConflictError(
-        failure.path,
-        await baseTokenFor(attempted, mtime),
-        await baseTokenFor(current, mtime),
-      );
+  ): Promise<BaseToken> {
+    const actual = await baseTokenFor(current, mtime);
+    if (this.permitsRecoveryOverwrite(failure.path)) return actual;
+    const sealed = recoveryAuthority.get(failure)?.preparedToken;
+    if (sealed !== undefined) {
+      if (!contentTokensEqual(sealed, actual))
+        throw new SaveConflictError(failure.path, sealed, actual);
+    } else {
+      const attempted = failure.preparedBytes;
+      if (!identicalBytes(current, attempted))
+        throw new SaveConflictError(failure.path, await baseTokenFor(attempted, mtime), actual);
     }
+    return actual;
   }
 
   async inspectRecovery(
@@ -153,8 +191,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     this.requireRecoverable(failure);
     const file = this.requireFile(failure.path);
     const current = new Uint8Array(await this.vault.readBinary(file));
-    await this.checkRecoveryBytes(failure, current, file.stat.mtime);
-    return baseTokenFor(current, file.stat.mtime);
+    return this.recoveryToken(failure, current, file.stat.mtime);
   }
 
   async recover(
@@ -167,13 +204,12 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     const preimage = this.requireRecoverable(failure);
     const file = this.requireFile(failure.path);
     const current = new Uint8Array(await this.vault.readBinary(file));
-    await this.checkRecoveryBytes(failure, current, file.stat.mtime);
-    const actualCurrent = await baseTokenFor(current, file.stat.mtime);
+    const actualCurrent = await this.recoveryToken(failure, current, file.stat.mtime);
     if (!tokensEqual(actualCurrent, acknowledgedCurrent)) {
       throw new SaveConflictError(failure.path, acknowledgedCurrent, actualCurrent);
     }
     throwIfAborted(signal);
-    await this.vault.modifyBinary(file, exactArrayBuffer(preimage));
+    await this.vault.modifyBinary(file, restoreBuffer(preimage, failure));
     const readback = new Uint8Array(await this.vault.readBinary(file));
     const expected = await baseTokenFor(preimage, file.stat.mtime);
     const actual = await baseTokenFor(readback, file.stat.mtime);
@@ -183,6 +219,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
         stage: 'readback',
         preimage,
         preparedBytes: failure.preparedBytes,
+        preparedToken: recoveryAuthority.get(failure)?.preparedToken,
         cause: new Error('The explicitly restored PDF differs from the last verified copy.'),
       });
     }
@@ -206,12 +243,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
         return await request.binary.read(this.vault, file, request.signal);
       return { bytes: new Uint8Array(await this.vault.readBinary(file)) };
     } catch (cause) {
-      throw new SaveVerificationError({
-        path: request.path,
-        stage: 'pre-read',
-        preparedBytes: request.bytes,
-        cause,
-      });
+      throw saveFailure(request, 'pre-read', null, cause);
     }
   }
 
@@ -225,13 +257,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     try {
       before = token ?? (await baseTokenFor(preimage, file.stat.mtime));
     } catch (cause) {
-      throw new SaveVerificationError({
-        path: request.path,
-        stage: 'pre-write',
-        preimage,
-        preparedBytes: request.bytes,
-        cause,
-      });
+      throw saveFailure(request, 'pre-write', preimage, cause);
     }
     if (!request.overwrite && !tokensEqual(before, request.expected)) {
       throw new SaveConflictError(request.path, request.expected, before);
@@ -245,13 +271,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     try {
       throwIfAborted(request.signal);
     } catch (cause) {
-      throw new SaveVerificationError({
-        path: request.path,
-        stage: 'pre-write',
-        preimage,
-        preparedBytes: request.bytes,
-        cause,
-      });
+      throw saveFailure(request, 'pre-write', preimage, cause);
     }
   }
 
@@ -267,13 +287,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
       await this.failAfterPossibleMutation(
         file,
         request,
-        new SaveVerificationError({
-          path: request.path,
-          stage: 'write',
-          preimage,
-          preparedBytes: request.bytes,
-          cause,
-        }),
+        saveFailure(request, 'write', preimage, cause),
       );
     } finally {
       finishWrite();
@@ -304,41 +318,26 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
       await this.failAfterPossibleMutation(
         file,
         request,
-        new SaveVerificationError({
-          path: request.path,
-          stage: 'readback',
-          preimage,
-          preparedBytes: request.bytes,
-          cause,
-        }),
+        saveFailure(request, 'readback', preimage, cause),
       );
       throw new Error('Unreachable PDF readback recovery path.');
     }
     let expectedWritten: BaseToken;
     let actualWritten: BaseToken;
-    let mutated = false;
+    let corruption: BaseToken | undefined;
     try {
       expectedWritten =
         request.binary?.token ?? (await baseTokenFor(request.bytes, file.stat.mtime));
       actualWritten = token ?? (await baseTokenFor(readback, file.stat.mtime));
       // Classify a vault-mutated buffer just as the independent parser would.
       // Its digest must never authorize the commit.
-      if (request.binary !== undefined && !contentTokensEqual(expectedWritten, actualWritten))
-        mutated = contentTokensEqual(
-          await baseTokenFor(request.bytes, file.stat.mtime),
-          actualWritten,
-        );
+      if (!contentTokensEqual(expectedWritten, actualWritten))
+        corruption = await confirmCorruption(request, actualWritten);
     } catch (cause) {
       await this.failAfterPossibleMutation(
         file,
         request,
-        new SaveVerificationError({
-          path: request.path,
-          stage: 'readback',
-          preimage,
-          preparedBytes: request.bytes,
-          cause,
-        }),
+        saveFailure(request, 'readback', preimage, cause),
       );
       throw new Error('Unreachable PDF token recovery path.');
     }
@@ -346,13 +345,13 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
       await this.failAfterPossibleMutation(
         file,
         request,
-        new SaveVerificationError({
-          path: request.path,
-          stage: mutated ? 'parser-reopen' : 'readback',
+        saveFailure(
+          request,
+          corruption !== undefined ? 'parser-reopen' : 'readback',
           preimage,
-          preparedBytes: request.bytes,
-          cause: new Error('The bytes read back from the vault differ from the prepared PDF.'),
-        }),
+          new Error('The bytes read back from the vault differ from the prepared PDF.'),
+        ),
+        corruption,
       );
     }
     return { readback, token: actualWritten };
@@ -373,13 +372,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
       await this.failAfterPossibleMutation(
         file,
         request,
-        new SaveVerificationError({
-          path: request.path,
-          stage: 'parser-reopen',
-          preimage,
-          preparedBytes: request.bytes,
-          cause,
-        }),
+        saveFailure(request, 'parser-reopen', preimage, cause),
       );
     }
   }
@@ -388,6 +381,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     file: TFile,
     request: PdfWriteRequest,
     failure: SaveVerificationError,
+    confirmedCorruption?: BaseToken,
   ): Promise<never> {
     const recoverySignal = new AbortController().signal;
     const authority = authorityFor(failure);
@@ -403,15 +397,17 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
         await request.verifyPdf(current, recoverySignal);
         throw new RestoredPreimage(currentToken);
       }
-      const attemptedToken = await baseTokenFor(
-        request.binary === undefined ? request.bytes : authority.preparedBytes,
-        file.stat.mtime,
-      );
+      // A rejected write has no proof of publication beyond the sealed candidate.
+      // Corruption is recoverable only after a successful write and matching readback.
+      const attemptedToken =
+        confirmedCorruption ??
+        authority.preparedToken ??
+        (await baseTokenFor(request.bytes, file.stat.mtime));
       if (!contentTokensEqual(currentToken, attemptedToken)) {
         throw new SaveConflictError(failure.path, attemptedToken, currentToken);
       }
       this.checkFile(file, request, currentToken);
-      await this.vault.modifyBinary(file, exactArrayBuffer(authority.preimage));
+      await this.vault.modifyBinary(file, restoreBuffer(authority.preimage, failure));
       const readback = new Uint8Array(await this.vault.readBinary(file));
       const expected = await baseTokenFor(authority.preimage, file.stat.mtime);
       const actual = await baseTokenFor(readback, file.stat.mtime);
@@ -491,6 +487,12 @@ function digestInput(bytes: Uint8Array): ArrayBuffer {
     bytes.byteLength === bytes.buffer.byteLength
     ? bytes.buffer
     : exactArrayBuffer(bytes);
+}
+
+function restoreBuffer(preimage: Uint8Array, failure: NativeSaveRecoveryFailure): ArrayBuffer {
+  return recoveryAuthority.get(failure)?.preparedToken === undefined
+    ? exactArrayBuffer(preimage)
+    : Uint8Array.from(preimage).buffer;
 }
 
 function exactArrayBuffer(bytes: Uint8Array): ArrayBuffer {

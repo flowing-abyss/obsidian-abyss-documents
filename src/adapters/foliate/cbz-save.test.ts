@@ -388,3 +388,70 @@ it('rechecks size after the final peer callback even if mtime did not change', a
   ).rejects.toBeInstanceOf(SaveConflictError);
   expect(state.writes).toBe(0);
 });
+it.each(['clear', 'detach'])(
+  'restores a stored candidate after the vault rejects and chooses to %s its input',
+  async (mode) => {
+    const original = comicZip();
+    const { state, f, queue, save, source } = await setup(original);
+    queue();
+    state.onWrite = (input) => {
+      if (state.writes !== 1) return;
+      state.bytes = input.slice();
+      f.stat.size = state.bytes.length;
+      if (mode === 'clear') input.fill(0);
+      else structuredClone(input, { transfer: [input.buffer] });
+      throw new Error('Rejected after storing');
+    };
+    await expect(save()).rejects.toMatchObject({ stage: 'write', restored: true });
+    expect(state.bytes).toEqual(original);
+    expect(state.writes).toBe(2);
+    expect(source.isDirty).toBe(true);
+  },
+);
+it('keeps sealed candidate authority for manual recovery if both writes detach and reject', async () => {
+  const original = comicZip();
+  const { state, f, queue, save, coordinator } = await setup(original);
+  queue();
+  state.onWrite = (input) => {
+    if (state.writes > 2) return;
+    if (state.writes === 1) {
+      state.bytes = input.slice();
+      f.stat.size = state.bytes.length;
+    }
+    structuredClone(input, { transfer: [input.buffer] });
+    throw new Error('Rejected by vault');
+  };
+  const error = await save().catch((e: unknown) => e);
+  if (!isNativeSaveRecoveryFailure(error)) throw new Error('Missing recovery authority');
+  expect(error.restored).toBe(false);
+  expect(error.preimage).toEqual(original);
+  const acknowledged = await coordinator.inspectRecovery(error, signal);
+  const saved = state.bytes.slice();
+  state.bytes.fill(0);
+  await expect(coordinator.recover(error, acknowledged, signal)).rejects.toBeInstanceOf(
+    SaveConflictError,
+  );
+  state.bytes.set(saved);
+  await coordinator.recover(error, acknowledged, signal);
+  expect(state.bytes).toEqual(original);
+});
+it('never accepts a rejected, overwritten input as permission to roll back a third version', async () => {
+  const { state, f, queue, save, coordinator } = await setup();
+  queue();
+  const foreign = new CbzArchive(comicZip()).write({ ...position, pageIndex: 0 });
+  state.onWrite = (input) => {
+    if (state.writes !== 1) return;
+    state.bytes = foreign.slice();
+    f.stat.size = state.bytes.length;
+    input.set(foreign);
+    throw new Error('External write');
+  };
+  const error = await save().catch((e: unknown) => e);
+  if (!isNativeSaveRecoveryFailure(error)) throw new Error('Missing recovery authority');
+  expect(error.restored).toBe(false);
+  expect(error.restoreCause).toBeInstanceOf(SaveConflictError);
+  await expect(coordinator.inspectRecovery(error, signal)).rejects.toBeInstanceOf(
+    SaveConflictError,
+  );
+  expect(state.bytes).toEqual(foreign);
+});
