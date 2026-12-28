@@ -834,6 +834,10 @@ describe('in-reader conversion', () => {
     await vi.waitFor(() => {
       expect(f.panel.textContent).toContain('cancelled');
     });
+    expect(f.panel.textContent).not.toContain(f.file.path);
+    expect(f.panel.querySelector('[role=status]')?.textContent).toBe(
+      'Conversion cancelled. Original kept.',
+    );
     expect(f.choice.value).toBe('keep');
     f.convert.click();
     stale?.({ stage: 'saving' });

@@ -676,7 +676,7 @@ export class AbyssDocumentView extends FileView {
         cancelled: false,
       };
     const cancelled = aborted && !(cause instanceof DocumentImportError && cause.creationStarted);
-    return { cancelled, message: cancelled ? `Conversion cancelled. Kept ${offer.path}.` : reason };
+    return { cancelled, message: cancelled ? 'Conversion cancelled. Original kept.' : reason };
   }
 
   private renderOpenFailure(reason: string): void {
