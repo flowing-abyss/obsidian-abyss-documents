@@ -1732,6 +1732,7 @@ async function comicReader(pageHeights = [800, 800], viewportHeight = 300) {
     copy: new Uint8Array(),
     afterWrite: (_data: ArrayBuffer) => {},
   };
+  Object.defineProperty(file.stat, 'size', { get: () => state.bytes.byteLength });
   const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
   const registered = vi.spyOn(plugin, 'registerView');
   vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
@@ -1747,7 +1748,7 @@ async function comicReader(pageHeights = [800, 800], viewportHeight = 300) {
     .spyOn(plugin.app.vault, 'createBinary')
     .mockImplementation(async (name, data) => {
       state.copy = new Uint8Array(data).slice();
-      return { ...file, path: name };
+      return { ...file, path: name, stat: { ...file.stat, size: state.copy.byteLength } };
     });
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
   vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(viewportHeight);
