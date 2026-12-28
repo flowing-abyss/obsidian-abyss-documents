@@ -6,15 +6,15 @@ import {
   type DocumentImportResult,
 } from '../../document-core/errors.js';
 import type { BaseToken } from '../../document-core/save-coordinator.js';
-import { baseTokenFor } from '../binary-write-boundary.js';
 import { inspectRar, type RarPlan } from './cbr-worker.js';
 import script from './cbr-worker.ts?raw';
 import { CbzArchive } from './cbz-archive.js';
 import { decodeComicImage } from './cbz-image.js';
+import { chunkSize, comicBreaks, hashComic, readComic, type ComicReader } from './cbz-io.js';
 import { checksum } from './crc32.js';
 import { indexZip } from './epub-zip.js';
 
-export type ComicVault = Pick<Vault, 'createBinary' | 'getFileByPath' | 'readBinary' | 'trash'>;
+export type ComicVault = ComicReader & Pick<Vault, 'createBinary' | 'trash'>;
 export const localConversion =
   'Extract it locally and save the files as a ZIP with a .cbz extension.';
 interface Snapshot {
@@ -22,7 +22,7 @@ interface Snapshot {
   path: string;
   token: BaseToken;
 }
-const running = new WeakMap<ComicVault, Set<string>>();
+const running = new Set<string>();
 
 async function convert(
   bytes: Uint8Array<ArrayBuffer>,
@@ -72,19 +72,39 @@ async function convert(
   }
 }
 
-function verifyMembers(zip: Uint8Array, plan: RarPlan): void {
-  if (zip.length !== plan.length) throw new Error('Incomplete ZIP output.');
+async function verifyCrc(
+  data: Uint8Array,
+  expected: number,
+  pause: () => Promise<void>,
+  pending: number,
+): Promise<number> {
+  let crc = 0;
+  let processed = pending;
+  for (let at = 0; at < data.length; at += chunkSize) {
+    const chunk = data.subarray(at, at + chunkSize);
+    crc = checksum(chunk, crc);
+    processed += chunk.length;
+    if (processed >= chunkSize) {
+      await pause();
+      processed = 0;
+    }
+  }
+  if (crc !== expected) throw new Error('ZIP member CRC verification failed.');
+  return processed;
+}
+
+async function verifyMembers(zip: Uint8Array, plan: RarPlan, signal: AbortSignal): Promise<void> {
+  if (zip.byteLength !== zip.buffer.byteLength || zip.length !== plan.length)
+    throw new Error('Incomplete ZIP output.');
   const { entries } = indexZip(zip, 'cbz');
   if (entries.size !== plan.members.length) throw new Error('Missing ZIP entries.');
+  const pause = comicBreaks(signal);
+  let processed = 0;
   for (const member of plan.members) {
     const entry = entries.get(member.name);
-    if (
-      entry?.method !== 0 ||
-      entry.size !== member.uncompressedSize ||
-      entry.crc !== member.crc ||
-      checksum(entry.data) !== member.crc
-    )
+    if (entry?.method !== 0 || entry.size !== member.uncompressedSize || entry.crc !== member.crc)
       throw new Error('ZIP member verification failed.');
+    processed = await verifyCrc(entry.data, member.crc, pause, processed);
   }
 }
 
@@ -131,17 +151,14 @@ function check(vault: ComicVault, signal: AbortSignal, snapshot: Snapshot): void
 async function freshBytes(
   vault: ComicVault,
   snapshot: Snapshot,
-  guard: () => void,
+  signal: AbortSignal,
+  tokenOnly = false,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  guard();
-  const bytes = new Uint8Array(await vault.readBinary(snapshot.file));
-  guard();
-  if (
-    bytes.length !== snapshot.token.byteSize ||
-    (await baseTokenFor(bytes, snapshot.token.mtime)).sha256 !== snapshot.token.sha256
-  )
+  check(vault, signal, snapshot);
+  const { bytes, token } = await readComic(vault, snapshot.file, signal, tokenOnly);
+  check(vault, signal, snapshot);
+  if (token.byteSize !== snapshot.token.byteSize || token.sha256 !== snapshot.token.sha256)
     throw new Error(`${snapshot.path} changed.`);
-  guard();
   return bytes;
 }
 
@@ -162,7 +179,11 @@ function verifiedCopy(
         check(vault, signal, copy);
         check(vault, signal, source);
       };
-      await Promise.all([freshBytes(vault, copy, guard), freshBytes(vault, source, guard)]);
+      guard();
+      const abort = AbortSignal.any([operation, signal]);
+      await freshBytes(vault, copy, abort, true);
+      guard();
+      await freshBytes(vault, source, abort, true);
       guard();
       await vault.trash(source.file, false);
     },
@@ -204,8 +225,26 @@ function failure(
   );
 }
 
+async function validate(
+  request: Conversion,
+  bytes: Uint8Array<ArrayBuffer>,
+  signal: AbortSignal,
+  guard: () => void,
+): Promise<{ token: BaseToken; bytes: Uint8Array<ArrayBuffer> }> {
+  const plan = inspectRar(bytes, request.limit);
+  const zip = await convert(bytes, plan, signal, request);
+  guard();
+  request.onProgress?.({ stage: 'verifying' });
+  guard();
+  await verifyMembers(zip, plan, signal);
+  guard();
+  await verifyReadablePage(zip, request.owner, signal);
+  guard();
+  return hashComic(zip, 0, signal);
+}
+
 async function create(request: Conversion, signal: AbortSignal): Promise<DocumentImportResult> {
-  const { vault, source, destination, limit, owner, onProgress } = request;
+  const { vault, source, destination, onProgress } = request;
   const guard = (): void => {
     check(vault, signal, source);
     if (vault.getFileByPath(destination) !== null)
@@ -217,23 +256,18 @@ async function create(request: Conversion, signal: AbortSignal): Promise<Documen
   };
   let stage: Stage = 'read';
   try {
-    const bytes = await freshBytes(vault, source, guard);
+    guard();
+    const bytes = await freshBytes(vault, source, signal);
     guard();
     stage = 'convert';
-    const plan = inspectRar(bytes, limit);
-    const zip = await convert(bytes, plan, signal, request);
+    const { token, bytes: output } = await validate(request, bytes, signal, guard);
     guard();
-    onProgress?.({ stage: 'verifying' });
-    verifyMembers(zip, plan);
-    await verifyReadablePage(zip, owner, signal);
+    await freshBytes(vault, source, signal, true);
     guard();
-    const token = await baseTokenFor(zip, 0);
-    guard();
-    await freshBytes(vault, source, guard);
     onProgress?.({ stage: 'saving' });
     guard();
     stage = 'create';
-    const file = await vault.createBinary(destination, zip.buffer);
+    const file = await vault.createBinary(destination, output.buffer);
     stage = 'verify';
     onProgress?.({ stage: 'verifying' });
     const copy = { file, path: destination, token: { ...token, mtime: file.stat.mtime } };
@@ -241,7 +275,8 @@ async function create(request: Conversion, signal: AbortSignal): Promise<Documen
       check(vault, signal, source);
       check(vault, signal, copy);
     };
-    const saved = await freshBytes(vault, copy, checkBoth);
+    checkBoth();
+    const saved = await freshBytes(vault, copy, signal);
     checkBoth();
     new CbzArchive(saved).destroy();
     return verifiedCopy(vault, source, copy, signal);
@@ -266,15 +301,13 @@ export function conversionOffer(
       description: 'Abyss Documents reads CBZ files. Convert this comic to start reading.',
     },
     async (signal, owner = activeWindow, onProgress) => {
-      const active = running.get(vault) ?? new Set<string>();
-      if (active.has(destination))
-        throw new Error(`Conversion to ${destination} is already running.`);
-      active.add(destination);
-      running.set(vault, active);
+      if (running.size > 0)
+        throw new Error('A comic conversion is already running. Try again when it finishes.');
+      running.add(destination);
       try {
         return await create({ vault, source, destination, limit, owner, onProgress }, signal);
       } finally {
-        active.delete(destination);
+        running.delete(destination);
       }
     },
   );

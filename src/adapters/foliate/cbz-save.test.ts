@@ -27,6 +27,7 @@ async function setup(bytes: Uint8Array = comicZip()) {
   const file = app.vault.getFileByPath(path);
   if (!(file instanceof TFile)) throw new Error('Missing fixture');
   const f = file.asOriginalType2__();
+  f.stat.size = bytes.byteLength;
   const state = {
     bytes: bytes.slice(),
     current: { ...position },
@@ -49,6 +50,7 @@ async function setup(bytes: Uint8Array = comicZip()) {
       const attempt = new Uint8Array(data);
       state.onWrite(attempt);
       state.bytes = attempt.slice();
+      f.stat.size = state.bytes.byteLength;
     },
   };
   const revisions: number[] = [];
@@ -298,4 +300,91 @@ it('round trips half-step fractions on the page and viewport grids without reque
   reopened.queue();
   expect(reopened.source.isDirty).toBe(false);
   expect(source.isDirty).toBe(false);
+});
+
+it('services cancellation before preparing a large positional update without detaching the live book', async () => {
+  const bytes = comicZip([
+    { name: '1.png' },
+    { name: '2.png' },
+    { name: '3.bin', data: new Uint8Array(8 * 1024 ** 2) },
+  ]);
+  const { queue, source, state } = await setup(bytes);
+  const cancel = new AbortController();
+  queue();
+  const reason = new Error('cancel during copy');
+  globalThis.setTimeout(() => {
+    cancel.abort(reason);
+  }, 0);
+  await expect(source.prepare(1, cancel.signal)).rejects.toBe(reason);
+  expect(source.recoveryBytes.byteLength).toBeGreaterThan(8 * 1024 ** 2);
+  expect(state.writes).toBe(0);
+});
+it('keeps the original and the verified readback isolated from a retained vault write buffer', async () => {
+  const original = comicZip();
+  const { source, state, queue, save } = await setup(original);
+  let input: Uint8Array | undefined;
+  state.onWrite = (attempt) => {
+    input = attempt;
+  };
+  queue();
+  await save();
+  input?.fill(0);
+  expect(source.recoveryBytes).toEqual(state.bytes);
+  expect(new CbzArchive(source.recoveryBytes).position?.pageIndex).toBe(1);
+  state.current.x = 0.1;
+  queue();
+  await save();
+  expect(new CbzArchive(state.bytes).position?.x).toBeCloseTo(0.1);
+});
+it('refuses writes when another file replaces the vault path before publication', async () => {
+  const { source, state, queue, f, coordinator } = await setup();
+  queue();
+  await expect(
+    coordinator.save(
+      {
+        source,
+        path: f.path,
+        revision: 1,
+        baseToken: source.baseToken,
+        beforeWrite: () => {
+          f.path = 'other.cbz';
+        },
+      },
+      signal,
+    ),
+  ).rejects.toThrow();
+  expect(state.writes).toBe(0);
+});
+it('rejects changed source data while copying a large archive, including unrendered entries', async () => {
+  const bytes = comicZip([
+    { name: '1.png' },
+    { name: '2.png' },
+    { name: '3.bin', data: new Uint8Array(12 * 1024 ** 2) },
+  ]);
+  const { queue, source, state } = await setup(bytes);
+  queue();
+  globalThis.setTimeout(() => {
+    bytes[10 * 1024 ** 2] = 1;
+  }, 0);
+  await expect(source.prepare(1, signal)).rejects.toThrow(/source/);
+  expect(state.writes).toBe(0);
+});
+it('rechecks size after the final peer callback even if mtime did not change', async () => {
+  const { source, state, queue, f, coordinator } = await setup();
+  queue();
+  await expect(
+    coordinator.save(
+      {
+        source,
+        path: f.path,
+        revision: 1,
+        baseToken: source.baseToken,
+        beforeWrite: () => {
+          f.stat.size++;
+        },
+      },
+      signal,
+    ),
+  ).rejects.toBeInstanceOf(SaveConflictError);
+  expect(state.writes).toBe(0);
 });

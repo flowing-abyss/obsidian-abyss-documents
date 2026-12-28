@@ -26,7 +26,7 @@ import type { ComicPosition } from './cbz-position.js';
 
 function paint(
   canvas: HTMLCanvasElement,
-  image: HTMLImageElement,
+  image: HTMLImageElement | HTMLCanvasElement,
   { width, height }: { width: number; height: number },
   target?: RasterTarget,
 ): void {
@@ -44,12 +44,50 @@ function paint(
 }
 
 export class ComicRaster {
-  private readonly queue: Array<() => void> = [];
+  private readonly painted = new Map<number, HTMLCanvasElement>();
+  private readonly foreground: Array<() => void> = [];
+  private readonly previews: Array<() => void> = [];
   private readonly closed = new AbortController();
   private active = 0;
   constructor(private readonly archive: CbzArchive) {}
   stop(): void {
     this.closed.abort();
+    this.painted.clear();
+  }
+  private wait(abort: AbortSignal, queue: Array<() => void>): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      const cancel = (): void => {
+        queue.splice(queue.indexOf(start), 1);
+        reject(
+          abort.reason instanceof Error
+            ? abort.reason
+            : new DOMException('Drawing aborted', 'AbortError'),
+        );
+      };
+      const start = (): void => {
+        abort.removeEventListener('abort', cancel);
+        resolve();
+      };
+      abort.addEventListener('abort', cancel, { once: true });
+      queue.push(start);
+    });
+  }
+  private preview(index: number, canvas: HTMLCanvasElement): boolean {
+    const page = this.painted.get(index);
+    if (page === undefined || page === canvas) return false;
+    paint(canvas, page, page);
+    return true;
+  }
+  private remember(index: number, canvas: HTMLCanvasElement, abort: AbortSignal): void {
+    if (this.painted.get(index) === canvas) return;
+    this.painted.set(index, canvas);
+    abort.addEventListener(
+      'abort',
+      () => {
+        if (this.painted.get(index) === canvas) this.painted.delete(index);
+      },
+      { once: true },
+    );
   }
   async draw(
     index: number,
@@ -59,22 +97,27 @@ export class ComicRaster {
   ): Promise<void> {
     const abort = AbortSignal.any([signal, this.closed.signal]);
     abort.throwIfAborted();
+    if (target === undefined && this.preview(index, canvas)) return;
     if (this.active >= (Platform.isMobile ? 1 : 2))
-      await new Promise<void>((resolve) => {
-        this.queue.push(resolve);
-      });
-    this.active++;
+      await this.wait(abort, target === undefined ? this.previews : this.foreground);
+    else this.active++;
     try {
       abort.throwIfAborted();
+      if (target === undefined && this.preview(index, canvas)) return;
       const blob = await this.archive.blob(index);
       const { width, height } = this.archive.pages[index] as { width: number; height: number };
       await decodeComicImage(blob, canvas.win, abort, (image) => {
         paint(canvas, image, { width, height }, target);
+        if (target !== undefined) this.remember(index, canvas, abort);
       });
     } finally {
-      this.active--;
-      this.queue.shift()?.();
+      this.release();
     }
+  }
+  private release(): void {
+    const next = this.foreground.shift() ?? this.previews.shift();
+    if (next !== undefined) next();
+    else this.active--;
   }
 }
 
@@ -420,8 +463,12 @@ export class ComicViewport implements DocumentViewport {
         this.emit({ type: 'render-error', pageIndex: index, cause });
       });
   }
-  private needsPaint({ ratio, painted }: Tile): boolean {
-    return painted === null || ratio > painted * 1.1 || ratio < painted * 0.9;
+  private needsPaint({ ratio, painted, canvas, pixels }: Tile): boolean {
+    return (
+      painted === null ||
+      ratio > painted * 1.1 ||
+      (ratio < painted && canvas.width * canvas.height > pixels)
+    );
   }
   private remove(index: number, { abort, node, canvas }: Tile): void {
     abort.abort();

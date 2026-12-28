@@ -1,4 +1,4 @@
-import { Platform, type TFile } from 'obsidian';
+import type { TFile } from 'obsidian';
 import type {
   DocumentAdapter,
   DocumentCapability,
@@ -7,12 +7,13 @@ import type {
 } from '../../document-core/document.js';
 import { DocumentOpenError } from '../../document-core/errors.js';
 import type { BaseToken } from '../../document-core/save-coordinator.js';
-import { baseTokenFor } from '../binary-write-boundary.js';
 import { conversionOffer, localConversion, type ComicVault } from './cbr-import.js';
 import { CbzArchive, ComicError } from './cbz-archive.js';
+import { checkSize, comicLimits, MiB, readComic } from './cbz-io.js';
 import { ComicAnchors } from './cbz-layout.js';
 import { CbzSave } from './cbz-save.js';
 import { ComicRaster, ComicViewport } from './cbz-viewport.js';
+export { comicLimits } from './cbz-io.js';
 
 interface ComicSession extends DocumentSession {
   getOutline(): Promise<readonly OutlineItem[]>;
@@ -23,13 +24,6 @@ interface ComicSession extends DocumentSession {
   ): Promise<void>;
   createNativeEditableSession(onRevision: (revision: number) => void): CbzSave | null;
 }
-const MiB = 1024 ** 2;
-export function comicLimits(): { read: number; write: number; import: number } {
-  return Platform.isMobile
-    ? { read: 128, write: 80, import: 80 }
-    : { read: 512, write: 256, import: 256 };
-}
-
 export function comicContainer(bytes: Uint8Array): 'zip' | 'rar4' | 'rar5' {
   const starts = (...prefix: number[]): boolean => prefix.every((value, i) => value === bytes[i]);
   if (starts(80, 75, 3, 4) || starts(80, 75, 5, 6)) return 'zip';
@@ -38,23 +32,9 @@ export function comicContainer(bytes: Uint8Array): 'zip' | 'rar4' | 'rar5' {
   throw new ComicError('Unknown comic format. Choose a ZIP or RAR archive.');
 }
 
-function checkSize(size: number, cbr = false): void {
-  const { read, import: limit } = comicLimits();
-  if (cbr && size > limit * MiB)
-    throw new ComicError(
-      `This archive exceeds the ${limit} MiB import limit. Extract it locally and split it into smaller .cbz files under ${read} MiB each.`,
-    );
-  if (size > read * MiB)
-    throw new ComicError(
-      `This comic exceeds the ${read} MiB reading limit. Split it locally into smaller .cbz files.`,
-    );
-}
 function warningFor(archive: CbzArchive, file: TFile): string | null {
   if (file.extension.toLowerCase() !== 'cbz')
     return 'This ZIP is read-only. Rename it to .cbz to save your reading position.';
-  const { write } = comicLimits();
-  if (archive.bytes.length + (archive.position === null ? 32 : 0) > write * MiB)
-    return `This comic exceeds the ${write} MiB limit for saving reading positions.`;
   return archive.warning;
 }
 
@@ -70,17 +50,12 @@ export class ComicAdapter implements DocumentAdapter {
     signal.throwIfAborted();
     try {
       const path = file.path;
-      const mtime = file.stat.mtime;
-      checkSize(file.stat.size, file.extension.toLowerCase() === 'cbr');
-      const bytes = new Uint8Array(await this.vault.readBinary(file));
+      const { bytes, token } = await readComic(this.vault, file, signal);
       signal.throwIfAborted();
-      checkSize(bytes.length);
       const container = comicContainer(bytes);
       checkSize(bytes.length, container !== 'zip');
       if (container === 'rar5')
         throw new ComicError(`RAR5 import is unsupported. ${localConversion}`);
-      const token = await baseTokenFor(bytes, mtime);
-      signal.throwIfAborted();
       if (container === 'rar4')
         throw conversionOffer(this.vault, { file, path, token }, comicLimits().import * MiB);
       return this.session(file, new CbzArchive(bytes, file.name), token);

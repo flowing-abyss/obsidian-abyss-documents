@@ -1,5 +1,6 @@
 import type { ReaderScale } from '../../document-core/reading.js';
 import { ComicError, type ComicPage } from './cbz-book.js';
+import { comicLimits, MiB, snapshotComic } from './cbz-io.js';
 import { checksum } from './crc32.js';
 import { equalBytes, type Entry, type indexZip } from './epub-zip.js';
 
@@ -19,7 +20,6 @@ const signature = 0x41425944;
 const fits = ['page-width', 'page-fit', 'page-height'] as const;
 const maxWord = 65535;
 const maxInt = 0xffffffff;
-const writeLimit = 256 * 1024 * 1024;
 
 interface Marker {
   entry: Entry;
@@ -132,22 +132,25 @@ function header(entry: Entry, marker: Marker | null, field?: Uint8Array): Uint8A
 
 export class ComicProgress {
   private readonly marker: Marker | null = null;
+  private readonly directory: number;
   readonly warning: string | null = null;
   constructor(
-    private readonly bytes: Uint8Array,
+    readonly bytes: Uint8Array,
     private readonly index: Index,
     private readonly pages: readonly ComicPage[],
   ) {
+    this.directory = view(index.trailer).getUint32(16, true);
     try {
       this.marker = scan(index, pages);
     } catch {
       this.warning = 'The ZIP has a conflicting or damaged reading position. Saving is disabled.';
       return;
     }
+    const { write } = comicLimits();
     if (index.zip64 || pages.some((p) => this.oversized(p.name))) {
       this.warning = 'This ZIP layout does not support saving reading positions.';
-    } else if (bytes.length + (this.marker === null ? width : 0) > writeLimit) {
-      this.warning = 'This comic exceeds the 256 MiB limit for saving reading positions.';
+    } else if (bytes.length + (this.marker === null ? width : 0) > write * MiB) {
+      this.warning = `This comic exceeds the ${write} MiB limit for saving reading positions.`;
     }
   }
   private oversized(name: string): boolean {
@@ -157,15 +160,29 @@ export class ComicProgress {
   get position(): ComicPosition | null {
     return this.marker?.position ?? null;
   }
-  write(position: ComicPosition): Uint8Array {
+  snapshot(signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+    valid(this.warning === null);
+    return snapshotComic(
+      this.bytes,
+      this.bytes.length + (this.marker === null ? width : 0),
+      signal,
+    );
+  }
+
+  write(position: ComicPosition, snapshot?: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
     const page = this.pages[position.pageIndex];
     valid(page !== undefined && this.warning === null);
     const { entries, trailer } = this.index;
     const target = entries.get(page.name) as Entry;
     const delta = this.marker === null ? width : 0;
-    const out = new Uint8Array(this.bytes.length + delta);
-    let at = view(trailer).getUint32(16, true);
-    out.set(this.bytes.subarray(0, at));
+    const size = this.bytes.length + delta;
+    const out = snapshot !== undefined ? new Uint8Array(snapshot.buffer) : new Uint8Array(size);
+    let at = this.directory;
+    // The verified snapshot already contains the local records. The only other
+    // input to the edit is the directory, whose views still point at the live book.
+    if (snapshot !== undefined)
+      valid(out.length === size && equalBytes(snapshot.subarray(at), this.bytes.subarray(at)));
+    else out.set(this.bytes.subarray(0, at));
     for (const entry of entries.values()) {
       const record = header(
         entry,
@@ -181,7 +198,7 @@ export class ComicProgress {
   }
 
   // Compare as if the sole private field were absent, without copying the images.
-  sameSource(other: ComicProgress): boolean {
+  sameDirectory(other: ComicProgress): boolean {
     const a = this.index.trailer;
     const b = other.index.trailer;
     const left = other.index.entries.values();
@@ -193,8 +210,7 @@ export class ComicProgress {
     for (const entry of this.index.entries.values()) {
       const next = left.next().value;
       if (
-        next === undefined ||
-        !equalBytes(entry.local, next.local) ||
+        entry.offset !== next?.offset ||
         !equalBytes(header(entry, this.marker), header(next, other.marker))
       )
         return false;

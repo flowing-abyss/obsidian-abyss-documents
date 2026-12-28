@@ -6,11 +6,26 @@ const table = Uint32Array.from({ length: 256 }, (_, index) => {
   return n;
 });
 
-export function checksum(bytes: Uint8Array): number {
-  let crc = -1;
-  for (const byte of bytes) {
-    // The mask always indexes one of the 256 entries above.
-    crc = (crc >>> 8) ^ (table[(crc ^ byte) & 255] as number);
+function advance(crc: number): number {
+  return (crc >>> 8) ^ (table[crc & 255] as number);
+}
+
+const two = table.map(advance);
+const three = two.map(advance);
+const four = three.map(advance);
+
+export function checksum(bytes: Uint8Array, previous = 0): number {
+  let crc = ~previous;
+  let i = 0;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  for (; i + 4 <= bytes.length; i += 4) {
+    crc ^= view.getUint32(i, true);
+    crc =
+      (four[crc & 255] as number) ^
+      (three[(crc >>> 8) & 255] as number) ^
+      (two[(crc >>> 16) & 255] as number) ^
+      (table[crc >>> 24] as number);
   }
-  return (crc ^ -1) >>> 0;
+  for (; i < bytes.length; i++) crc = advance(crc ^ view.getUint8(i));
+  return ~crc >>> 0;
 }

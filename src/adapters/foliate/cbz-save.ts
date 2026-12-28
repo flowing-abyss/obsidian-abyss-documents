@@ -7,8 +7,8 @@ import {
 } from '../../document-core/save-coordinator.js';
 import { baseTokenFor } from '../binary-write-boundary.js';
 import { CbzArchive, ComicError } from './cbz-archive.js';
+import { hashComic, readComic } from './cbz-io.js';
 import type { ComicPosition } from './cbz-position.js';
-import { equalBytes } from './epub-zip.js';
 
 function sameFraction(a: number, b: number, max: number): boolean {
   return Math.round(a * max) === Math.round(b * max);
@@ -35,36 +35,46 @@ type Verify = (bytes: Uint8Array, signal: AbortSignal) => Promise<void>;
 const unprepared: Verify = async () => {
   throw new ComicError('No comic save is prepared.');
 };
-function verifyRevision(before: CbzArchive, expected: BaseToken, point: ComicPosition): Verify {
+function matches(a: BaseToken, b: BaseToken): boolean {
+  return a.byteSize === b.byteSize && a.sha256 === b.sha256;
+}
+
+async function reopen(bytes: Uint8Array, point: ComicPosition): Promise<CbzArchive> {
+  const reopened = new CbzArchive(bytes);
+  try {
+    await checkPage(reopened, point);
+    return reopened;
+  } catch (cause) {
+    reopened.destroy();
+    throw cause;
+  }
+}
+
+function verifyRevision(before: BaseToken, expected: BaseToken, point: ComicPosition): Verify {
   return async (bytes, signal) => {
     signal.throwIfAborted();
-    const restored = equalBytes(before.bytes, bytes);
-    if (!restored && !tokensEqual(await baseTokenFor(bytes, expected.mtime), expected))
-      throw new ComicError('Unexpected comic data during verification.');
-    const reopened = new CbzArchive(bytes);
-    try {
-      if (!before.sameSource(reopened))
-        throw new ComicError('The comic changed during verification.');
-      if (!restored) await checkPage(reopened, point);
-      signal.throwIfAborted();
-    } finally {
-      reopened.destroy();
-    }
+    const actual = await baseTokenFor(bytes, expected.mtime);
+    if (matches(before, actual)) new CbzArchive(bytes).destroy();
+    else if (matches(expected, actual)) (await reopen(bytes, point)).destroy();
+    else throw new ComicError('Unexpected comic data during verification.');
+    signal.throwIfAborted();
   };
+}
+
+interface PreparedComic {
+  expected: BaseToken;
+  readback?: CbzArchive;
 }
 
 export class CbzSave implements NativeEditableSaveSession {
   pendingRevision = 0;
   committedRevision = 0;
   private readonly changes = new Map<number, ComicPosition>();
-  private readonly prepared = new WeakMap<
-    PreparedNativeSave,
-    { next: CbzArchive; expected: BaseToken }
-  >();
+  private readonly prepared = new WeakMap<PreparedNativeSave, PreparedComic>();
   private current: ComicPosition | null;
   verify: Verify = unprepared;
   constructor(
-    private archive: CbzArchive,
+    private readonly archive: CbzArchive,
     public baseToken: BaseToken,
     private readonly resolve: (location: DocumentLocation) => ComicPosition | null,
     private readonly onRevision: (n: number) => void,
@@ -102,28 +112,35 @@ export class CbzSave implements NativeEditableSaveSession {
     const point = this.changes.get(revision);
     if (point === undefined) throw new ComicError('Unknown comic revision.');
     const { archive, baseToken } = this;
-    const token = await baseTokenFor(archive.bytes, baseToken.mtime);
+    const snapshot = await hashComic(await archive.snapshot(signal), baseToken.mtime, signal);
     signal.throwIfAborted();
-    if (!tokensEqual(token, baseToken))
+    if (!tokensEqual(snapshot.token, baseToken))
       throw new ComicError('Comic source no longer matches its file.');
-    const bytes = archive.write(point);
-    const next = new CbzArchive(bytes);
-    let expected: BaseToken;
+    const updated = archive.write(point, snapshot.bytes);
+    const { bytes, token: expected } = await hashComic(updated, baseToken.mtime, signal);
+    signal.throwIfAborted();
+    const next = await reopen(bytes, point);
     try {
-      if (!archive.sameSource(next)) throw new ComicError('The comic changed while saving.');
-      await checkPage(next, point);
+      if (!archive.sameDirectory(next)) throw new ComicError('The comic changed while saving.');
       signal.throwIfAborted();
-      // The vault can mutate the buffer handed to modifyBinary. Capture its digest before that handoff.
-      expected = await baseTokenFor(bytes, baseToken.mtime);
-      signal.throwIfAborted();
-    } catch (cause) {
+    } finally {
       next.destroy();
-      throw cause;
     }
-    const prepared = Object.freeze({ revision, baseToken, bytes });
-    this.prepared.set(prepared, { next, expected });
-    // The coordinator captures this function for both readback and later recovery.
-    this.verify = verifyRevision(archive, expected, point);
+    const result: PreparedComic = { expected };
+    const prepared: PreparedNativeSave = Object.freeze({
+      revision,
+      baseToken,
+      bytes,
+      binary: Object.freeze({
+        token: expected,
+        read: readComic,
+        reopen: async (readback: Uint8Array) => {
+          result.readback = await reopen(readback, point);
+        },
+      }),
+    });
+    this.prepared.set(prepared, result);
+    this.verify = verifyRevision(baseToken, expected, point);
     return prepared;
   }
   commit(prepared: PreparedNativeSave, token: BaseToken): void {
@@ -131,14 +148,14 @@ export class CbzSave implements NativeEditableSaveSession {
     if (snapshot === undefined) throw new ComicError('Unknown comic save.');
     this.prepared.delete(prepared);
     this.verify = unprepared;
-    const { next, expected } = snapshot;
+    const { readback, expected } = snapshot;
     // The verifier accepts a restored preimage. Only the exact prepared result can commit.
-    if (token.sha256 !== expected.sha256 || token.byteSize !== expected.byteSize) {
-      next.destroy();
+    if (!matches(token, expected) || readback === undefined) {
+      readback?.destroy();
       this.acceptVerifiedReload(token);
       throw new ComicError('The comic reading position was not written.');
     }
-    this.archive = next;
+    this.archive.adopt(readback);
     this.baseToken = token;
     this.committedRevision = prepared.revision;
     for (const n of this.changes.keys()) if (n <= prepared.revision) this.changes.delete(n);

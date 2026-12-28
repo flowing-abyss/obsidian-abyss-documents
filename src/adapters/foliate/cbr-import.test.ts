@@ -1,3 +1,4 @@
+import { crc32 } from 'node:zlib';
 import { App, TFile } from 'obsidian-test-mocks/obsidian';
 import { expect, it, vi } from 'vitest';
 import { DocumentImportOffer, type DocumentImportProgress } from '../../document-core/errors.js';
@@ -235,7 +236,7 @@ it.each(['cancel', 'timeout'])(
 );
 it('refuses oversized sources before reading', async () => {
   const f = fixture();
-  f.source.stat.size = 257 * 1024 ** 2;
+  f.source.stat.size = 641 * 1024 ** 2;
   await expect(f.offer()).rejects.toThrow(/limit.*split.*cbz/);
   expect(f.readBinary).not.toHaveBeenCalled();
 });
@@ -365,3 +366,51 @@ it.each(['source', 'copy', 'abort'])(
     expect(f.trash).not.toHaveBeenCalled();
   },
 );
+
+it('bounds conversion work across different books and releases the slot after cancellation', async () => {
+  const first = fixture('first.cbr');
+  const second = fixture('second.cbr');
+  const a = await first.offer();
+  const b = await second.offer();
+  const running = a.run(first.signal);
+  await expect(b.run(second.signal)).rejects.toThrow(/already running/i);
+  first.abort.abort();
+  await expect(running).rejects.toThrow(/cancel/);
+  expect((await b.run(second.signal)).file.path).toBe('second.cbz');
+});
+it('rejects a worker view with trailing bytes outside the checked ZIP', async () => {
+  const f = fixture();
+  const offer = await f.offer();
+  f.post.mockImplementationOnce(async (worker, msg) => {
+    const zip = await convertRar(msg.bytes, msg.plan, vi.fn());
+    const padded = new Uint8Array(zip.length + 1);
+    padded.set(zip);
+    worker.onmessage?.(new MessageEvent('message', { data: padded.subarray(0, zip.length) }));
+  });
+  await expect(offer.run(f.signal)).rejects.toThrow(/ZIP/);
+  expect(f.createBinary).not.toHaveBeenCalled();
+});
+it('services cancellation while checking a large worker output before creating a copy', async () => {
+  const data = new Uint8Array(8 * 1024 ** 2);
+  const f = fixture(
+    'book.cbr',
+    archive([
+      { name: '1.png' },
+      { name: '2.bin', method: 0x33, size: data.length, crc: crc32(data) },
+    ]),
+  );
+  const offer = await f.offer();
+  f.post.mockImplementationOnce(async (worker, msg) => {
+    const zip = await convertRar(msg.bytes, msg.plan, async () => data.buffer);
+    worker.onmessage?.(new MessageEvent('message', { data: zip }));
+  });
+  const result = offer.run(f.signal, window, ({ stage }) => {
+    if (stage === 'verifying')
+      window.setTimeout(() => {
+        f.abort.abort();
+      }, 0);
+  });
+  await expect(result).rejects.toThrow(/cancel/);
+  expect(f.decode).not.toHaveBeenCalled();
+  expect(f.createBinary).not.toHaveBeenCalled();
+});

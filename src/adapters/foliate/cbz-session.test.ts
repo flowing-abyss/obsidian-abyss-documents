@@ -2,6 +2,7 @@ import { Platform } from 'obsidian';
 import { App, TFile } from 'obsidian-test-mocks/obsidian';
 import { expect, it, vi } from 'vitest';
 import { DocumentImportOffer } from '../../document-core/errors.js';
+import { CbzArchive } from './cbz-archive.js';
 import { comicZip } from './cbz-fixture.test-support.js';
 import { ComicAdapter, comicContainer, comicLimits } from './cbz-session.js';
 
@@ -9,11 +10,12 @@ const signal = new AbortController().signal;
 function fixture(path = 'test.cbz', bytes = comicZip()) {
   const file = App.createConfigured__({ files: { [path]: '' } }).vault.getFileByPath(path);
   if (!(file instanceof TFile)) throw new Error('test file missing');
+  file.stat.size = bytes.byteLength;
   const readBinary = vi.fn(async () => bytes.buffer);
   const adapter = new ComicAdapter({
     readBinary,
     createBinary: vi.fn(),
-    getFileByPath: vi.fn(),
+    getFileByPath: () => file.asOriginalType2__(),
     trash: vi.fn(),
   });
   return { adapter, file: file.asOriginalType2__(), readBinary };
@@ -69,12 +71,12 @@ it('checks stat before reading and actual size before parsing, including mobile'
   const mobile = Platform.isMobile;
   try {
     Object.assign(Platform, { isMobile: false });
-    expect(comicLimits()).toEqual({ read: 512, write: 256, import: 256 });
+    expect(comicLimits()).toEqual({ read: 640, write: 640, import: 640 });
     file.stat.size = 1024 ** 3;
     await expect(adapter.open(file, signal)).rejects.toThrow(/MiB/);
     expect(readBinary).not.toHaveBeenCalled();
     Object.assign(Platform, { isMobile: true });
-    expect(comicLimits()).toEqual({ read: 128, write: 80, import: 80 });
+    expect(comicLimits()).toEqual({ read: 192, write: 128, import: 128 });
     file.stat.size = 257 * 1024 ** 2;
     await expect(adapter.open(file, signal)).rejects.toThrow(/MiB/);
     expect(readBinary).not.toHaveBeenCalled();
@@ -128,3 +130,74 @@ it('distinguishes RAR4 and RAR5 and rejects a truncated RAR5 signature', () => {
   expect(comicContainer(bytes('Rar!\x1a\x07\x01\0'))).toBe('rar5');
   expect(() => comicContainer(bytes('Rar!\x1a\x07\x01'))).toThrow('Unknown comic format');
 });
+
+it.each([
+  [true, 8, 640, 640],
+  [true, 4, 256, 192],
+  [true, 2, 192, 128],
+  [true, undefined, 192, 128],
+  [false, 8, 192, 128],
+] as const)(
+  'checks the mobile budget for Android %s with %s GiB',
+  async (isAndroidApp, deviceMemory, read, write) => {
+    const { isMobile, isAndroidApp: wasAndroid } = Platform;
+    vi.stubGlobal('navigator', { deviceMemory });
+    Object.assign(Platform, { isMobile: true, isAndroidApp });
+    try {
+      expect(comicLimits()).toEqual({ read, write, import: write });
+      for (const [path, limit] of [
+        ['1.cbz', read],
+        ['1.cbr', write],
+      ] as const) {
+        const { file, adapter, readBinary } = fixture(path);
+        file.stat.size = limit * 1024 ** 2 + 1;
+        await expect(adapter.open(file, signal)).rejects.toThrow(String(limit));
+        expect(readBinary).not.toHaveBeenCalled();
+      }
+    } finally {
+      Object.assign(Platform, { isMobile, isAndroidApp: wasAndroid });
+    }
+  },
+);
+it('refuses to open a file renamed during read', async () => {
+  const { adapter, file, readBinary } = fixture();
+  readBinary.mockImplementationOnce(async () => {
+    file.path = 'changed.cbz';
+    return comicZip().buffer;
+  });
+  await expect(adapter.open(file, signal)).rejects.toThrow(/changed/i);
+});
+it('restores a marked view on a new path and stops recording if it loses the CBZ extension', async () => {
+  const original = new CbzArchive(comicZip());
+  const bytes = original.write({ pageIndex: 1, x: 0.6, y: 0.4, viewX: 0.5, viewY: 0.5, scale: 2 });
+  const { adapter, file } = fixture('copied.cbz', bytes);
+  const session = await adapter.open(file, signal);
+  const viewport = await session.createViewport();
+  const source = session.createNativeEditableSession(vi.fn());
+  expect(session.initialReadingPosition?.pageIndex).toBe(1);
+  Object.assign(file, { path: 'moved/comic.cbr', name: 'comic.cbr', extension: 'cbr' });
+  expect(session.descriptor.path).toBe('moved/comic.cbr');
+  expect(session.descriptor.name).toBe('comic.cbr');
+  expect(session.capabilities.has('position-write')).toBe(false);
+  source?.queueReadingPosition(session.initialReadingPosition ?? undefined);
+  expect(source?.isDirty).toBe(false);
+  await viewport.destroy();
+  await session.close();
+});
+it('retains a private snapshot if a vault adapter later overwrites the read buffer', async () => {
+  const bytes = comicZip();
+  const { adapter, file } = fixture('copy.cbz', bytes);
+  const session = await adapter.open(file, signal);
+  bytes.fill(0);
+  const source = session.createNativeEditableSession(vi.fn());
+  expect(source?.recoveryBytes).toEqual(comicZip());
+  await session.close();
+});
+it.each([-1, 1])(
+  'rejects a valid fallback ZIP if its byte length differs from stat by %i',
+  async (delta) => {
+    const { adapter, file } = fixture();
+    file.stat.size += delta;
+    await expect(adapter.open(file, signal)).rejects.toThrow(/changed/);
+  },
+);

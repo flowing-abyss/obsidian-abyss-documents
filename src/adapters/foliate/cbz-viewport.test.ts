@@ -1,9 +1,10 @@
+import { Platform } from 'obsidian';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ViewportEvent } from '../../document-core/document.js';
 import { CbzArchive } from './cbz-archive.js';
 import { comicImage, comicZip } from './cbz-fixture.test-support.js';
 import { ComicAnchors } from './cbz-layout.js';
-import { ComicViewport } from './cbz-viewport.js';
+import { ComicRaster, ComicViewport } from './cbz-viewport.js';
 
 const size = { width: 400, height: 300 };
 const create = vi.fn(() => 'blob:test');
@@ -370,3 +371,70 @@ it.each([
     await viewport.destroy();
   },
 );
+it('prioritizes the requested page over previews and drops cancelled previews before the active decode finishes', async () => {
+  const { isMobile } = Platform;
+  Object.assign(Platform, { isMobile: true });
+  const archive = new CbzArchive(comicZip());
+  const raster = new ComicRaster(archive);
+  const canvas = host.createEl('canvas');
+  let release!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const decode = vi.fn(async () => {}).mockImplementationOnce(async () => wait);
+  Object.assign(HTMLImageElement.prototype, { decode });
+  const order: string[] = [];
+  const request = (name: string, abort = new AbortController(), foreground = false) =>
+    raster.draw(0, canvas, abort.signal, foreground ? { ratio: 1, pixels: 10 } : undefined).then(
+      () => order.push(name),
+      () => order.push(`cancelled ${name}`),
+    );
+  try {
+    const stale = new AbortController();
+    const jobs = [
+      request('first'),
+      request('preview'),
+      request('stale', stale),
+      request('page', undefined, true),
+    ];
+    stale.abort();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(order).toEqual(['cancelled stale']);
+    release();
+    await Promise.all(jobs);
+    expect(order).toEqual(['cancelled stale', 'first', 'page', 'preview']);
+    expect(decode).toHaveBeenCalledTimes(3);
+  } finally {
+    release();
+    raster.stop();
+    archive.destroy();
+    Object.assign(Platform, { isMobile });
+  }
+});
+it('makes previews from active page canvases until eviction without re-decoding on sidebar shrink', async () => {
+  const archive = new CbzArchive(comicZip([{ name: '1.png', data: picture(500, 1000) }]));
+  const raster = new ComicRaster(archive);
+  const viewport = new ComicViewport(archive, new ComicAnchors(), raster);
+  const thumb = host.createEl('canvas');
+  const signal = new AbortController().signal;
+  await viewport.mount(host);
+  viewport.setLayout({ pages: 'single', scrolling: 'page-by-page' });
+  await vi.waitFor(() => {
+    expect(host.querySelector('[data-ready]')).not.toBeNull();
+  });
+  const tile = host.querySelector<HTMLCanvasElement>('[data-ready] canvas');
+  if (tile === null) throw new Error('Missing canvas');
+  draw.mockClear();
+  size.width = 200;
+  host.win.dispatchEvent(new Event('resize'));
+  await raster.draw(0, thumb, signal);
+  expect(draw).toHaveBeenCalledExactlyOnceWith(tile, 0, 0, 224, 448);
+  expect(create).toHaveBeenCalledOnce();
+  await viewport.destroy();
+  await raster.draw(0, thumb, signal);
+  expect(create).toHaveBeenCalledTimes(2);
+  expect(draw.mock.lastCall?.[0]).toBeInstanceOf(HTMLImageElement);
+  raster.stop();
+  archive.destroy();
+});

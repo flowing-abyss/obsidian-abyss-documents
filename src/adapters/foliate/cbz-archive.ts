@@ -49,39 +49,51 @@ function parse(bytes: Uint8Array): ReturnType<typeof indexZip> {
   }
 }
 export class CbzArchive {
-  readonly pages: readonly ComicPage[];
+  get pages(): readonly ComicPage[] {
+    return this.book.pages;
+  }
   readonly outline: readonly OutlineItem[];
   readonly rtl: boolean;
   readonly writable: boolean;
   readonly warning: string | null;
-  readonly position: ComicPosition | null;
-  private readonly book: Book;
-  private readonly progress: ComicProgress;
-  constructor(
-    readonly bytes: Uint8Array,
-    name = 'Comic',
-  ) {
+  get position(): ComicPosition | null {
+    return this.progress.position;
+  }
+  private book: Book;
+  private progress: ComicProgress;
+  get bytes(): Uint8Array {
+    return this.progress.bytes;
+  }
+  constructor(bytes: Uint8Array, name = 'Comic') {
     const index = parse(bytes);
     this.book = openComicBook(index.entries.values(), name);
-    this.pages = this.book.pages;
     const root = metadata(
       [...index.entries.values()].find((e) => e.name.toLowerCase() === 'comicinfo.xml'),
     );
     this.rtl = root?.querySelector(':scope > Manga')?.textContent.trim() === 'YesAndRightToLeft';
     this.outline = headings(root, this.book);
     this.progress = new ComicProgress(bytes, index, this.pages);
-    this.position = this.progress.position;
     this.warning = this.progress.warning;
     this.writable = this.warning === null;
   }
   blob(index: number): Promise<Blob> {
     return this.book.blob(index);
   }
-  write(position: ComicPosition): Uint8Array {
-    return this.progress.write(position);
+  snapshot(signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
+    return this.progress.snapshot(signal);
   }
-  sameSource(other: CbzArchive): boolean {
-    return this.progress.sameSource(other.progress);
+  write(position: ComicPosition, snapshot?: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+    return this.progress.write(position, snapshot);
+  }
+  sameDirectory(other: CbzArchive): boolean {
+    return this.progress.sameDirectory(other.progress);
+  }
+  adopt(verified: CbzArchive): void {
+    // Keep measured sizes of deferred pages, but release all views of the old ZIP.
+    verified.pages.forEach((page, i) => Object.assign(page, this.pages[i]));
+    this.book.destroy();
+    this.book = verified.book;
+    this.progress = verified.progress;
   }
   destroy(): void {
     this.book.destroy();

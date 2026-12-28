@@ -1,3 +1,4 @@
+import type { TFile, Vault } from 'obsidian';
 import { asUtcTimestamp } from './annotations.js';
 import type { DocumentLocation } from './document.js';
 import type { VerifiedSaveResult } from './mutation-ledger.js';
@@ -10,7 +11,18 @@ export interface BaseToken {
 
 export type WriteCapability = 'atomic-conditional' | 'best-effort-verified' | 'read-only';
 
+interface BinarySave {
+  readonly token: BaseToken;
+  read(
+    vault: Pick<Vault, 'getFileByPath' | 'readBinary'>,
+    file: TFile,
+    signal: AbortSignal,
+  ): Promise<{ bytes: Uint8Array; token: BaseToken }>;
+  reopen(verified: Uint8Array): Promise<void>;
+}
+
 export interface PdfWriteRequest {
+  readonly binary?: BinarySave;
   readonly path: string;
   readonly expected: BaseToken;
   readonly bytes: Uint8Array;
@@ -71,6 +83,7 @@ export class SaveConflictError extends Error {
 }
 
 export interface PreparedNativeSave {
+  readonly binary?: BinarySave;
   readonly revision: number;
   readonly baseToken: BaseToken;
   readonly bytes: Uint8Array;
@@ -269,6 +282,7 @@ export class DocumentSaveCoordinator {
       path: request.path,
       expected: request.baseToken,
       bytes: prepared.bytes,
+      ...(prepared.binary !== undefined ? { binary: prepared.binary } : {}),
       overwrite: request.overwrite === true && request.source.rebase === undefined,
       verifyPdf: request.source.verify ?? this.verifyPdf,
       signal,

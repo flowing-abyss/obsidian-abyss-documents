@@ -112,7 +112,8 @@ function measure(page: ComicPage, bytes: Uint8Array): void {
 
 function raster(page: ComicPage, entry: Entry): Uint8Array<ArrayBuffer> {
   try {
-    const data = extract(entry);
+    // Blob snapshots its input synchronously. Borrow stored entries until that copy.
+    const data = extract(entry, true);
     measure(page, data);
     return data;
   } catch {

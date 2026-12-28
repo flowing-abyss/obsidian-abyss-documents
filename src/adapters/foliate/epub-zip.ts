@@ -401,9 +401,13 @@ function inflate(data: Uint8Array, size: number): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-export function extract(entry: Entry): Uint8Array<ArrayBuffer> {
+export function extract(entry: Entry, borrowStored = false): Uint8Array<ArrayBuffer> {
   const { data, size, method, crc } = entry;
-  const bytes = method === 0 ? new Uint8Array(data) : inflate(data, size);
+  let bytes: Uint8Array<ArrayBuffer>;
+  if (method !== 0) bytes = inflate(data, size);
+  else if (borrowStored && data.buffer instanceof ArrayBuffer)
+    bytes = new Uint8Array(data.buffer, data.byteOffset, data.length);
+  else bytes = new Uint8Array(data);
   check(bytes.length === size && checksum(bytes) === crc);
   return bytes;
 }
