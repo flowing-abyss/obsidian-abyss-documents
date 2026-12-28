@@ -109,6 +109,7 @@ export interface NativeEditableSaveSession extends NativeSaveSource {
   /** Snapshot a changed anchor into the normal native save queue. */
   queueReadingPosition?(fallback?: DocumentLocation): void;
   discardReadingPosition?(revision: number): void;
+  readonly recoveryBytes?: Uint8Array;
   readonly committedRevision?: number;
   readonly pendingRevision: number;
   readonly isDirty: boolean;

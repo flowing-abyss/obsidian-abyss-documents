@@ -10,6 +10,7 @@ export const SIDEBAR_TABS = [
 export type ReaderSidebarTab = (typeof SIDEBAR_TABS)[number]['id'];
 
 export interface ReaderFeatures {
+  readonly rtl?: boolean;
   readonly tabs: readonly ReaderSidebarTab[];
   readonly pages: boolean;
   readonly reflow?: boolean;
@@ -47,6 +48,7 @@ export function readerFeatures(
   const tabs = availableTabs(session, viewport, annotations);
   return {
     tabs,
+    ...readingDirection(session),
     pages: capabilities.has('page-navigation'),
     ...flowFeature(session, viewport),
     zoom: supportsZoom(session, viewport),
@@ -60,6 +62,10 @@ export function readerFeatures(
     ...toolPreferences(viewport),
     exportAnnotations: listing && canExport,
   };
+}
+
+function readingDirection(session: DocumentSession): Pick<ReaderFeatures, 'rtl'> {
+  return session.readingDirection === 'rtl' ? { rtl: true } : {};
 }
 
 function toolPreferences(viewport: DocumentViewport): Pick<ReaderFeatures, 'customizeTools'> {

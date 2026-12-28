@@ -8,10 +8,13 @@ import {
   TFile as MockTFile,
   View as MockView,
   Notice,
+  Scope,
   ToggleComponent,
   WorkspaceLeaf,
 } from 'obsidian-test-mocks/obsidian';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CbzArchive } from './adapters/foliate/cbz-archive.js';
+import { comicImage, comicZip } from './adapters/foliate/cbz-fixture.test-support.js';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
 import { AnnotationCache } from './annotation-cache.js';
@@ -437,7 +440,7 @@ describe('AbyssDocumentsPlugin', () => {
     await plugin.onload();
 
     expect(registerExtensions).toHaveBeenCalledWith(['epub'], DOCUMENT_VIEW_TYPE);
-    for (const ext of ['fb2', 'mobi', 'prc', 'azw3'])
+    for (const ext of ['fb2', 'mobi', 'prc', 'azw3', 'cbz', 'cbr'])
       expect(registerExtensions).toHaveBeenCalledWith([ext], DOCUMENT_VIEW_TYPE);
     const registration = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE);
     expect(registration).toBeDefined();
@@ -457,11 +460,13 @@ describe('AbyssDocumentsPlugin', () => {
     const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     const extensions = vi.spyOn(plugin, 'registerExtensions').mockImplementation((items) => {
-      if (items.includes('epub')) throw new Error('Already registered');
+      if (items.includes('epub') || items.includes('cbz')) throw new Error('Already registered');
     });
     await plugin.onload();
     expect(error).toHaveBeenCalledWith(expect.stringContaining('EPUB'), expect.any(Error));
     expect(extensions).toHaveBeenCalledWith(['fb2'], DOCUMENT_VIEW_TYPE);
+    expect(error).toHaveBeenCalledWith(expect.stringContaining('CBZ'), expect.any(Error));
+    expect(extensions).toHaveBeenCalledWith(['cbr'], DOCUMENT_VIEW_TYPE);
     plugin.onunload();
   });
 
@@ -1706,5 +1711,227 @@ it('opens OCR from the invoking reader and targets its leaf for the result', asy
   const openFile = vi.spyOn(view.leaf, 'openFile').mockResolvedValue(undefined);
   await publication?.open(file);
   expect(openFile).toHaveBeenCalledWith(file);
+  plugin.unload();
+});
+
+async function comicReader() {
+  const path = 'Books/Panels.cbz';
+  const app = App.createConfigured__({ files: { [path]: '', 'Books/Panels (recovered).cbz': '' } });
+  const file = pdfFile(app, path);
+  const page = comicImage.slice();
+  const dimensions = new DataView(page.buffer);
+  dimensions.setUint32(16, 400);
+  dimensions.setUint32(20, 800);
+  const original = comicZip([
+    { name: '1.png', data: page },
+    { name: '2.png', data: page },
+  ]);
+  const state = {
+    bytes: original.slice(),
+    copy: new Uint8Array(),
+    afterWrite: (_data: ArrayBuffer) => {},
+  };
+  const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+  const registered = vi.spyOn(plugin, 'registerView');
+  vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
+  vi.spyOn(plugin.app.vault, 'readBinary').mockImplementation(async (f) =>
+    f === file ? state.bytes.slice().buffer : state.copy.slice().buffer,
+  );
+  const write = vi.spyOn(plugin.app.vault, 'modifyBinary').mockImplementation(async (f, data) => {
+    expect(f).toBe(file);
+    state.bytes = new Uint8Array(data).slice();
+    state.afterWrite(data);
+  });
+  const create = vi
+    .spyOn(plugin.app.vault, 'createBinary')
+    .mockImplementation(async (name, data) => {
+      state.copy = new Uint8Array(data).slice();
+      return { ...file, path: name };
+    });
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(300);
+  Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() });
+  Object.assign(HTMLImageElement.prototype, { decode: vi.fn(async () => undefined) });
+  Object.assign(HTMLCanvasElement.prototype, { getContext: () => ({ drawImage: vi.fn() }) });
+  plugin.load();
+  const open = async () => {
+    const make = registered.mock.calls.find(([id]) => id === DOCUMENT_VIEW_TYPE)?.[1];
+    const view = make?.(WorkspaceLeaf.create2__(app).asOriginalType3__());
+    if (!(view instanceof AbyssDocumentView)) throw new Error('Missing document view');
+    view.load();
+    await view.setState({ file: path }, { history: false });
+    const root = () => {
+      const el = view.contentEl.querySelector<HTMLElement>('[data-document-viewport]');
+      if (el === null) throw new Error(view.contentEl.textContent);
+      return el;
+    };
+    const controller = (view as unknown as { controller: ReaderController }).controller;
+    return {
+      view,
+      root,
+      controller,
+      close: async () => {
+        await view.onUnloadFile(file);
+        view.unload();
+      },
+    };
+  };
+  return { original, state, file, write, create, open, plugin };
+}
+
+it('opens and closes the registered comic reader with the real scheduler before scroll dispatch', async () => {
+  const { state, write, open, plugin } = await comicReader();
+  const first = await open();
+  expect(first.controller.savesPositionOnly()).toBe(true);
+  first.root().scrollTop = 978;
+  await first.close();
+  expect(write).toHaveBeenCalledOnce();
+  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  const second = await open();
+  expect(second.root().scrollTop).toBeCloseTo(978, 1);
+  await second.close();
+  expect(write).toHaveBeenCalledOnce();
+  plugin.unload();
+});
+
+it('preserves the latest movement in another comic pane across a verified reload', async () => {
+  const { state, write, open, plugin } = await comicReader();
+  const first = await open();
+  const last = await open();
+  first.root().scrollTop = 230;
+  state.afterWrite = () => {
+    last.root().scrollTop = 1012;
+    last.root().dispatchEvent(new Event('scroll'));
+  };
+  await first.controller.saveDocument();
+  expect(last.root().scrollTop).toBe(1012);
+  state.afterWrite = () => {};
+  await first.close();
+  await last.close();
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  plugin.unload();
+});
+
+it.each(['before', 'during'])(
+  'keeps foreign data changed %s write and offers a separate verified copy after close',
+  async (when) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    const { original, state, write, create, open, plugin } = await comicReader();
+    const first = await open();
+    first.root().scrollTop = 150;
+    const foreign = original.slice();
+    foreign[38] = 97;
+    if (when === 'before') state.bytes = foreign;
+    else
+      state.afterWrite = () => {
+        state.bytes = foreign;
+      };
+    await first.close();
+    expect(write).toHaveBeenCalledTimes(when === 'before' ? 0 : 1);
+    expect(state.bytes).toEqual(foreign);
+    expect(create).not.toHaveBeenCalled();
+    const offer = notice.mock.calls.find(([message]) => message instanceof DocumentFragment)?.[0];
+    if (!(offer instanceof DocumentFragment)) throw new Error('Missing recovery action');
+    const button = offer.querySelector('button');
+    expect(button?.textContent).toBe('Save recovery copy');
+    button?.click();
+    button?.click();
+    await vi.waitFor(() => {
+      expect(create).toHaveBeenCalledOnce();
+    });
+    expect(create.mock.calls[0]?.[0]).toBe('Books/Panels (recovered 2).cbz');
+    expect(state.copy).toEqual(original);
+    expect(state.bytes).toEqual(foreign);
+    plugin.unload();
+  },
+);
+
+it.each(['dismiss', 'unload', 'reject', 'corrupt'])(
+  'handles recovery %s without overwriting or leaving a stale button',
+  async (mode) => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    const { state, write, create, open, plugin } = await comicReader();
+    const first = await open();
+    first.root().scrollTop = 150;
+    state.bytes[38] = 97;
+    await first.controller.saveDocument();
+    await first.close();
+    const messages = notice.mock.calls.filter(([message]) => message instanceof DocumentFragment);
+    expect(messages).toHaveLength(1);
+    const offer = messages[0]?.[0];
+    if (!(offer instanceof DocumentFragment)) throw new Error('Missing recovery action');
+    const save = offer.querySelector<HTMLButtonElement>('[data-action="recover-copy"]');
+    const dismiss = offer.querySelector<HTMLButtonElement>('[data-action="dismiss-copy"]');
+    if (mode === 'dismiss') dismiss?.click();
+    if (mode === 'unload') plugin.unload();
+    if (mode === 'reject') create.mockRejectedValueOnce(new Error('Already exists'));
+    if (mode === 'corrupt') create.mockImplementationOnce(async (path) => ({ path }) as TFile);
+    save?.click();
+    if (mode === 'reject') {
+      await vi.waitFor(() => {
+        expect(save?.disabled).toBe(false);
+      });
+      expect(create).toHaveBeenCalledOnce();
+      dismiss?.click();
+    } else if (mode === 'corrupt') {
+      await vi.waitFor(() => {
+        expect(notice).toHaveBeenCalledWith(expect.stringContaining('could not verify'), undefined);
+      });
+    } else expect(create).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(save?.onclick).toBeNull();
+    plugin.unload();
+  },
+);
+
+it('does not overwrite a newer reading position when a passively zoomed peer closes last', async () => {
+  const { write, state, open, plugin } = await comicReader();
+  const first = await open();
+  first.view.contentEl.querySelector<HTMLButtonElement>('[data-control=zoom-in]')?.click();
+  await first.controller.saveDocument();
+  expect(new CbzArchive(state.bytes).position?.scale).toBeCloseTo(1.2);
+  const next = await open();
+  next.root().scrollTop = 1100;
+  await next.controller.saveDocument();
+  await next.close();
+  await first.close();
+  expect(write).toHaveBeenCalledTimes(2);
+  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  plugin.unload();
+});
+
+it('binds Mod+S to comic progress while leaving Mod+F unavailable', async () => {
+  const register = vi.spyOn(Scope.prototype, 'register');
+  const { write, state, open, plugin } = await comicReader();
+  const current = await open();
+  const press = (key: string): unknown => {
+    const callback = register.mock.calls.find(([, value]) => value === key)?.[2];
+    if (callback === undefined) throw new Error('Missing scoped shortcut');
+    return callback(new KeyboardEvent('keydown', { key, ctrlKey: true }), {} as never);
+  };
+  expect(press('f')).toBe(true);
+  current.root().scrollTop = 990;
+  expect(press('s')).toBe(false);
+  await vi.waitFor(() => {
+    expect(write).toHaveBeenCalledOnce();
+  });
+  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+  await current.close();
+  expect(write).toHaveBeenCalledOnce();
+  plugin.unload();
+});
+
+it('stops position writes when an open comic is renamed to a read-only extension', async () => {
+  const { write, file, open, plugin } = await comicReader();
+  const current = await open();
+  current.root().scrollTop = 978;
+  Object.assign(file, { path: 'Books/Panels.cbr', extension: 'cbr' });
+  current.controller.fileRenamed(file);
+  expect(current.controller.canSaveDocument()).toBe(false);
+  await current.close();
+  expect(write).not.toHaveBeenCalled();
   plugin.unload();
 });

@@ -124,7 +124,7 @@ export class ReaderShell implements AnnotationInteractionHost {
           return this.toggleReadingControls();
         },
         turn: (side) => {
-          this.intentHandler({ type: side === 1 ? 'next-page' : 'previous-page' });
+          this.turnFromEdge(side);
         },
         doubleTap: () => {
           this.setReadingMode(!this.root.hasAttribute('popover'));
@@ -794,8 +794,13 @@ export class ReaderShell implements AnnotationInteractionHost {
       viewport.scrollTop += key === 'ArrowDown' ? 40 : -40;
       return true;
     }
-    this.intentHandler({ type: key === 'ArrowLeft' ? 'previous-page' : 'next-page' });
+    this.turnFromEdge(key === 'ArrowLeft' ? -1 : 1);
     return true;
+  }
+
+  private turnFromEdge(side: -1 | 1): void {
+    const next = this.features.rtl === true ? side === -1 : side === 1;
+    this.intentHandler({ type: next ? 'next-page' : 'previous-page' });
   }
 
   private navigationAxis(key: string): 'horizontal' | 'vertical' | null {

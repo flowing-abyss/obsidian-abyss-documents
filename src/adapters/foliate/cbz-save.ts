@@ -71,6 +71,9 @@ export class CbzSave implements NativeEditableSaveSession {
   ) {
     this.current = archive.position;
   }
+  get recoveryBytes(): Uint8Array {
+    return this.archive.bytes;
+  }
   get isDirty(): boolean {
     return this.pendingRevision > this.committedRevision;
   }

@@ -38,6 +38,7 @@ export interface ReaderViewController {
   setReadingMode?(enabled: boolean): void;
   checkpointReadingPosition?(): void;
   canSaveDocument?(): boolean;
+  savesPositionOnly?(): boolean;
   saveDocument(): Promise<void>;
 }
 
@@ -197,10 +198,13 @@ export class AbyssDocumentView extends FileView {
             this.showOutline();
           }),
       );
+    const saveLabel = book ? 'Save position and notes in this book' : 'Save PDF';
     if (this.controller.canSaveDocument?.() === true)
       menu.addItem((item) =>
         item
-          .setTitle(book ? 'Save position and notes in this book' : 'Save PDF')
+          .setTitle(
+            this.controller.savesPositionOnly?.() === true ? 'Save reading position' : saveLabel,
+          )
           .setIcon('save')
           .onClick(() => this.saveAtBoundary()),
       );

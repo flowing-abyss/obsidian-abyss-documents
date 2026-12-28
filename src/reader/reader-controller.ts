@@ -214,6 +214,12 @@ interface ReaderControllerServices {
     path: string,
     rebase?: MergeAvailability,
   ) => Promise<SaveConflictAction>;
+  readonly offerRecoveryCopy?: (
+    host: HTMLElement,
+    path: string,
+    source: Uint8Array,
+    token: BaseToken,
+  ) => void;
   readonly confirmSaveRecovery?: (path: string, current: BaseToken) => Promise<boolean>;
   readonly saveFailureBoundary?: SaveFailureNoticeBoundary;
   readonly annotationTransfer?: Pick<
@@ -370,6 +376,10 @@ class AutomaticSaveDeferredError extends Error {
     super('Automatic PDF annotation saving yielded to an open annotation editor.');
     this.name = 'AutomaticSaveDeferredError';
   }
+}
+
+function supportsNativeSave(session: DocumentSession): boolean {
+  return canWriteAnnotations(session) || session.capabilities.has('position-write');
 }
 
 function needsPositionRecovery(cause: unknown): boolean {
@@ -637,10 +647,18 @@ export class ReaderController {
     }
   }
 
+  savesPositionOnly(): boolean {
+    return (
+      this.session?.capabilities.has('position-write') === true &&
+      !this.session.capabilities.has('annotation-write')
+    );
+  }
+
   canSaveDocument(): boolean {
     return (
       this.session !== null &&
       this.session.annotationCapabilities?.readOnlyReason == null &&
+      supportsNativeSave(this.session) &&
       this.nativeSaveSession !== null
     );
   }
@@ -902,8 +920,7 @@ export class ReaderController {
       viewport.setAnnotationDrag?.((target) => this.preparePageDrag(target, session, shell));
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
     this.activateTranslation(viewport, shell);
-    if (canWriteAnnotations(session) || session.capabilities.has('position-write'))
-      this.activateNativeSave(session);
+    if (supportsNativeSave(session)) this.activateNativeSave(session);
     this.observeEditorClose(session, shell);
     return unsubscribeViewport;
   }
@@ -1315,19 +1332,37 @@ export class ReaderController {
         this.saveFailureBoundary.clear(this.saveFailureOwner, session.descriptor.path);
       }
     } catch (cause) {
-      // A best-effort bookmark must not pause annotation editing or prevent
-      // closing the tab. Ambiguous writes still require the recovery flow.
-      if (native.isReadingPositionOnly?.(revision) !== true || needsPositionRecovery(cause))
-        throw cause;
-      native.discardReadingPosition?.(revision);
-      if (cause instanceof ReadingPositionDeferredError) return;
-      const path = session.descriptor.path;
-      new Notice(`Could not save reading position in ${session.descriptor.name}.`);
-      console.error('[abyss-documents] Failed to save PDF reading position', { path, cause });
+      if (native.isReadingPositionOnly?.(revision) !== true) throw cause;
+      this.positionFailure(native, session, revision, cause);
     } finally {
       if (this.saveAbort === abort) this.saveAbort = null;
       finishSave(verified);
     }
+  }
+
+  private positionFailure(
+    native: NativeEditableSaveSession,
+    session: DocumentSession,
+    revision: number,
+    cause: unknown,
+  ): void {
+    const recovery = needsPositionRecovery(cause);
+    if (recovery && native.recoveryBytes === undefined) throw cause;
+    native.discardReadingPosition?.(revision);
+    if (cause instanceof ReadingPositionDeferredError) return;
+    const { path, name } = session.descriptor;
+    console.error('[abyss-documents] Failed to save reading position', { path, cause });
+    const offer = this.services.offerRecoveryCopy;
+    if (
+      (recovery || cause instanceof SaveConflictError) &&
+      native.recoveryBytes !== undefined &&
+      offer !== undefined &&
+      this.currentHost !== null
+    ) {
+      offer(this.currentHost, path, native.recoveryBytes, native.baseToken);
+      return;
+    }
+    new Notice(`Could not save reading position in ${name}.`);
   }
 
   private async writeNativeRevision(
@@ -1338,7 +1373,7 @@ export class ReaderController {
     const request: NativeDocumentSaveRequest = {
       path: session.descriptor.path,
       beforeWrite: (path) => {
-        if (path !== session.descriptor.path)
+        if (path !== session.descriptor.path || !supportsNativeSave(session))
           throw new Error('Document moved during save. Please retry.');
       },
       baseToken: native.baseToken,
@@ -1928,8 +1963,14 @@ export class ReaderController {
 
   private restorePosition(state: ReaderResumeState): void {
     const features = this.shell?.features;
-    if (features?.zoom === true && state.scale !== 'page-width') this.setScale(state.scale);
-    if (features?.pages === true || features?.reflow === true)
+    if (features === undefined) return;
+    if (
+      features.zoom &&
+      state.scale !== 'page-width' &&
+      this.viewport?.resumeIncludesScale !== true
+    )
+      this.setScale(state.scale);
+    if (features.pages || features.reflow === true)
       this.navigateToLocation(state.location, { passive: true });
   }
 
@@ -4606,7 +4647,10 @@ function destinationFor(
   if (location.coordinateSpace === 'text')
     return { target: location.section, destination: location };
   const target = Math.min(count - 1, Math.max(0, Math.floor(location.pageIndex)));
-  return { target, destination: { ...location, pageIndex: target } };
+  return {
+    target,
+    destination: location.pageIndex === target ? location : { ...location, pageIndex: target },
+  };
 }
 function saveLabel(path: string, reason: SaveReason): { label?: string } {
   if (!path.toLowerCase().endsWith('.pdf')) return { label: 'Could not save changes in the book' };

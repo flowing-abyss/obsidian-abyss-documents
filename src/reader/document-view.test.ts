@@ -632,3 +632,25 @@ it('focuses an active document on load and tab return without stealing an input 
     input.remove();
   }
 });
+
+it('labels position-only saves and routes them to the same action as Mod+S', async () => {
+  const controls = controller();
+  const entries = captureMenuItems();
+  vi.spyOn(MockFileView.prototype, 'onPaneMenu').mockImplementation(() => undefined);
+  const { view, file } = viewFixture(
+    {
+      ...controls.reader,
+      canSaveDocument: () => true,
+      savesPositionOnly: () => true,
+      supportsTab: () => false,
+    },
+    'Books/Pages.cbz',
+  );
+  view.load();
+  await view.setState({ file: file.path }, { history: false });
+  view.onPaneMenu(new Menu(), 'more-options');
+  expect(entries.map((entry) => entry.title)).toEqual(['Save reading position']);
+  entries[0]?.click();
+  expect(controls.saveDocument).toHaveBeenCalledOnce();
+  view.unload();
+});

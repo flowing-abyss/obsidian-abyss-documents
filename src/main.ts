@@ -7,19 +7,25 @@ import {
   Plugin,
   WorkspaceLeaf,
   type TFile,
+  type Vault,
   type ViewState,
   type Workspace,
 } from 'obsidian';
+import { ComicAdapter } from './adapters/foliate/cbz-session.js';
 import { EpubAdapter, Fb2Adapter, MobiAdapter } from './adapters/foliate/session.js';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { installPdfEditorDocumentMetrics, PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
 import { createPdfDocumentViewport } from './adapters/pdf/pdf-viewport.js';
-import { PdfWriteBoundary } from './adapters/pdf/pdf-write-boundary.js';
+import { baseTokenFor, PdfWriteBoundary } from './adapters/pdf/pdf-write-boundary.js';
 import { AnnotationCache } from './annotation-cache.js';
 import { AnnotationExportFlow } from './annotation-export.js';
 import { DocumentAdapterRegistry } from './document-core/document-adapter.js';
 import type { ReadingPreferences } from './document-core/reading.js';
-import { DocumentSaveCoordinator } from './document-core/save-coordinator.js';
+import {
+  DocumentSaveCoordinator,
+  tokensEqual,
+  type BaseToken,
+} from './document-core/save-coordinator.js';
 import * as desktopOcr from './ocr/desktop-ocr.js';
 import { runOcr, type OcrContext, type OcrServices } from './ocr/ocr-job.js';
 import { DEFAULT_DATA, PluginDataStore, type PluginData } from './plugin-data.js';
@@ -52,6 +58,7 @@ import { SaveRecoveryModal } from './reader/save-recovery-modal.js';
 import { DEFAULT_TRANSLATION } from './reader/translation-languages.js';
 import { createTranslator } from './reader/translation.js';
 import type { WritableAnnotationTool } from './settings.js';
+import { createTextButton } from './ui/text-button.js';
 
 export const PLUGIN_ID = 'abyss-documents';
 
@@ -402,7 +409,12 @@ export default class AbyssDocumentsPlugin extends Plugin {
         services ??= this.createReaderServices();
         return new AbyssDocumentView(leaf, services);
       });
-      for (const extension of ['epub', 'fb2', ...MobiAdapter.extensions]) {
+      for (const extension of [
+        'epub',
+        'fb2',
+        ...MobiAdapter.extensions,
+        ...ComicAdapter.extensions,
+      ]) {
         try {
           this.registerExtensions([extension], DOCUMENT_VIEW_TYPE);
         } catch (cause) {
@@ -425,6 +437,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       new EpubAdapter(this.app.vault),
       new Fb2Adapter(this.app.vault),
       new MobiAdapter(this.app.vault),
+      new ComicAdapter(this.app.vault),
     ]);
   }
 
@@ -467,6 +480,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       settings: () => store.snapshot.translation ?? DEFAULT_TRANSLATION,
     };
     const saveFailureBoundary = new SaveFailureNoticeBoundary();
+    const recovery = new RecoveryCopies(this);
     this.register(() => {
       this.store = null;
       runtimeLoader.dispose();
@@ -489,6 +503,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
             translation,
             annotationTransfer,
             saveFailureBoundary,
+            offerRecoveryCopy: recovery.offer,
             saveCoordinator,
             resolveSaveConflict: (path, rebase) => {
               const modal = new SaveConflictModal(this.app, path.split('/').pop() ?? path, rebase);
@@ -716,4 +731,92 @@ export default class AbyssDocumentsPlugin extends Plugin {
   }
 
   override onunload(): void {}
+}
+
+class RecoveryCopies {
+  private readonly offers = new Map<string, () => void>();
+  private readonly closed = new AbortController();
+  private readonly vault: Vault;
+  constructor(plugin: Plugin) {
+    this.vault = plugin.app.vault;
+    plugin.register(() => {
+      this.destroy();
+    });
+  }
+
+  destroy(): void {
+    this.closed.abort();
+    for (const cancel of this.offers.values()) cancel();
+  }
+
+  readonly offer = (
+    host: HTMLElement,
+    path: string,
+    source: Uint8Array,
+    token: BaseToken,
+  ): void => {
+    const key = `${path}\0${token.sha256}`;
+    if (this.closed.signal.aborted || this.offers.has(key)) return;
+    const message = host.doc.createDocumentFragment();
+    const save = createTextButton(host, 'recover-copy', 'Save recovery copy');
+    const dismiss = createTextButton(host, 'dismiss-copy', 'Dismiss');
+    message.append(
+      `Could not verify the reading position in ${path}. Save the last verified version as a separate file? `,
+      save,
+      dismiss,
+    );
+    const notice = new Notice(message, 0);
+    const finish = (): void => {
+      save.onclick = dismiss.onclick = null;
+      notice.hide();
+      this.offers.delete(key);
+    };
+    dismiss.onclick = finish;
+    save.onclick = () => {
+      save.disabled = dismiss.disabled = true;
+      this.write(path, source, token)
+        .then(finish)
+        .catch((cause: unknown) => {
+          if (this.closed.signal.aborted) return;
+          save.disabled = dismiss.disabled = false;
+          console.error('[abyss-documents] Could not save recovery copy', { path, cause });
+          new Notice(`Could not save a recovery copy for ${path}.`);
+        });
+    };
+    this.offers.set(key, finish);
+  };
+
+  private destination(path: string): string {
+    const dot = path.lastIndexOf('.');
+    for (let n = 1; n < 1000; n++) {
+      const suffix = n === 1 ? '' : ` ${n}`;
+      const candidate = `${path.slice(0, dot)} (recovered${suffix})${path.slice(dot)}`;
+      if (this.vault.getAbstractFileByPath(candidate) === null) return candidate;
+    }
+    throw new Error('No free recovery name.');
+  }
+  private async write(path: string, source: Uint8Array, token: BaseToken): Promise<void> {
+    const { signal } = this.closed;
+    if (!tokensEqual(token, await baseTokenFor(source, token.mtime)))
+      throw new Error('Recovery source changed.');
+    signal.throwIfAborted();
+    const destination = this.destination(path);
+    const copy = await this.vault.createBinary(destination, source.slice().buffer);
+    signal.throwIfAborted();
+    try {
+      const bytes = new Uint8Array(await this.vault.readBinary(copy));
+      if (copy.path !== destination || !tokensEqual(token, await baseTokenFor(bytes, token.mtime)))
+        throw new Error('Recovery verification failed.');
+      if (!signal.aborted) new Notice(`Saved recovery copy to ${destination}.`);
+    } catch (cause) {
+      console.error('[abyss-documents] Could not verify created recovery copy', {
+        destination,
+        cause,
+      });
+      if (!signal.aborted)
+        new Notice(
+          `Created ${destination}, but could not verify it. Check the copy before using it.`,
+        );
+    }
+  }
 }

@@ -169,6 +169,7 @@ export interface DocumentViewport {
   setAnnotationDrag?(prepare: AnnotationDrag): void;
   /** Exact re-entry point when the reading line includes a tolerance for outline tracking. */
   readonly resumeLocation?: DocumentLocation | null;
+  readonly resumeIncludesScale?: boolean;
   /** Last position reached by the reader. Passive layout and restoration leave it unchanged. */
   readonly readingAnchor?: DocumentLocation | null;
   restoreReadingAnchor?(location: DocumentLocation): void;
@@ -219,6 +220,7 @@ export interface DocumentOcr {
 }
 
 export interface DocumentSession {
+  readonly readingDirection?: 'rtl' | 'ltr';
   readonly liveAnnotations?: boolean;
   readonly readingWarning?: string;
   readonly ocr?: DocumentOcr;
