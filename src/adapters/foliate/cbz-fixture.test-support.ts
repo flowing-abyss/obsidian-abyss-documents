@@ -12,6 +12,7 @@ interface Item {
   size?: number;
   crc?: number;
   mode?: number;
+  attributes?: number;
 }
 
 export const comicImage = Uint8Array.from(
@@ -62,6 +63,7 @@ function record(item: Item, offset: number): { local: Uint8Array; central: Uint8
   central.set(local.subarray(pos, pos + 12), 16);
   c.setUint16(30, extra.length, true);
   c.setUint16(32, comment.length, true);
+  c.setUint16(38, item.attributes ?? 0, true);
   c.setUint16(40, item.mode ?? 0, true);
   c.setUint32(42, offset, true);
   central.set(name, 46);

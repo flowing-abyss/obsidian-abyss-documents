@@ -278,3 +278,39 @@ it('orders punctuation relative to numbers by code point and keeps raw ties stab
     'p10.png',
   ]);
 });
+
+it('rejects legacy parent and normalized-name collisions disguised by distinct Unicode paths', () => {
+  function alias(raw: string, label: string) {
+    const name = strToU8(raw);
+    return { name, flags: 0, extra: unicodePath(name, label) };
+  }
+  for (const [a, b] of [
+    ['x', 'x/1.png'],
+    ['X/1.png', 'x/2.png'],
+    ['X.png', 'x.PNG'],
+  ] as const) {
+    const files = [alias(a, 'one.png'), alias(b, 'two.png')];
+    expect(() => new CbzArchive(comicZip(files))).toThrow(ComicError);
+    files.reverse();
+    expect(() => new CbzArchive(comicZip(files))).toThrow(ComicError);
+  }
+});
+
+it('skips DOS-hidden images and directories before mapping visible image indexes', () => {
+  const xml =
+    '<ComicInfo><Pages><Page Image="0" Bookmark="Cover"/><Page Image="1" Bookmark="One"/></Pages></ComicInfo>';
+  const bytes = comicZip([
+    { name: '0.png', attributes: 0x22 },
+    { name: '1/', data: new Uint8Array(), attributes: 0x12 },
+    { name: '1/child.png' },
+    { name: '2.png', attributes: 0x20 },
+    { name: '3.png' },
+    { name: 'ComicInfo.xml', data: strToU8(xml) },
+  ]);
+  const book = new CbzArchive(bytes);
+  expect(book.pages.map((p) => p.name)).toEqual(['2.png', '3.png']);
+  expect(book.outline).toMatchObject([
+    { label: 'Cover', target: { pageIndex: 0 } },
+    { label: 'One', target: { pageIndex: 1 } },
+  ]);
+});

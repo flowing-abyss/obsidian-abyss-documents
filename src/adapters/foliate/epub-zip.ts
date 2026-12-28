@@ -46,6 +46,8 @@ type ZipPolicy = 'epub' | 'cbz';
 
 export interface Entry {
   rawName: Uint8Array;
+  legacyName: string;
+  hidden: boolean;
   extra: Uint8Array;
   localExtra: Uint8Array;
   name: string;
@@ -125,30 +127,27 @@ function extra(bytes: Uint8Array, filename: Uint8Array, policy: ZipPolicy): Fiel
 const cp437 =
   'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ ';
 
-function zipName(
+function zipNames(
   filename: Uint8Array,
   fields: [Fields, Fields],
   flags: number,
   policy: ZipPolicy,
-): string {
-  if (policy === 'epub') return decoder.decode(filename);
-  check(filename.length <= 4096);
+): { name: string; legacyName: string } {
+  const utf8 = (flags & 0x800) !== 0 || policy === 'epub';
+  if (policy === 'cbz') check(filename.length <= 4096);
+  const legacyName = utf8
+    ? decoder.decode(filename)
+    : Array.from(filename, (b) => (b < 128 ? String.fromCharCode(b) : cp437.charAt(b - 128))).join(
+        '',
+      );
   const [central, local] = fields;
   const unicode = central.unicode ?? local.unicode;
   if (central.unicode !== null && local.unicode !== null)
     check(equalBytes(central.unicode, local.unicode));
-  if ((flags & 0x800) !== 0) {
-    check(unicode === null || equalBytes(unicode, filename));
-    return decoder.decode(filename);
-  }
-  const old = Array.from(filename, (b) =>
-    b < 128 ? String.fromCharCode(b) : cp437.charAt(b - 128),
-  ).join('');
-  if (unicode === null) return old;
-  normalized(old, policy);
-  const path = decoder.decode(unicode);
-  check(path.endsWith('/') === old.endsWith('/'));
-  return path;
+  if (utf8) check(unicode === null || equalBytes(unicode, filename));
+  const name = unicode === null ? legacyName : decoder.decode(unicode);
+  check(name.endsWith('/') === legacyName.endsWith('/'));
+  return { name, legacyName };
 }
 
 function sizes(
@@ -246,7 +245,7 @@ function parseEntry(bytes: Uint8Array, h: Header, p: number, policy: ZipPolicy):
   const localFields = h.u16(offset + 28);
   const localExtra = bytes.subarray(start, start + localFields);
   const local = extra(localExtra, filename, policy);
-  const name = zipName(filename, [centralFields, local], flags, policy);
+  const { name, legacyName } = zipNames(filename, [centralFields, local], flags, policy);
   const dataStart = start + localFields;
   const central = bytes.subarray(p, p + 46 + length + fields + h.u16(p + 32));
   const data = bytes.subarray(dataStart, dataStart + packed);
@@ -254,6 +253,8 @@ function parseEntry(bytes: Uint8Array, h: Header, p: number, policy: ZipPolicy):
   const zip64 = centralFields.extended !== null || local.extended !== null;
   const entry = {
     rawName: filename,
+    legacyName,
+    hidden: (h.u16(p + 38) & 2) !== 0,
     extra: fieldBytes,
     localExtra,
     name,
@@ -312,10 +313,10 @@ function normalized(name: string, policy: ZipPolicy): string {
   return path;
 }
 
-function checkPaths(entries: Map<string, Entry>, policy: ZipPolicy): void {
+function checkPaths(names: Iterable<string>, policy: ZipPolicy): void {
   // Include implicit directories. A/B and a/C must not disagree about their parent.
   const paths = new Map<string, string>();
-  for (const name of entries.keys()) {
+  for (const name of names) {
     const path = normalized(name, policy);
     check(!paths.has(path) || paths.get(path) === name);
     paths.set(path, name);
@@ -329,6 +330,18 @@ function checkPaths(entries: Map<string, Entry>, policy: ZipPolicy): void {
       paths.set(key, parent);
     }
   }
+}
+
+function checkAliases(entries: Iterable<Entry>): void {
+  const rawNames = new Set<string>();
+  const legacy = new Set<string>();
+  for (const entry of entries) {
+    const raw = String.fromCharCode(...entry.rawName);
+    check(!rawNames.has(raw) && !legacy.has(entry.legacyName));
+    rawNames.add(raw);
+    legacy.add(entry.legacyName);
+  }
+  checkPaths(legacy, 'cbz');
 }
 
 export function indexZip(
@@ -345,18 +358,12 @@ export function indexZip(
   const dir = directory(h);
   check(dir.count <= maxEntries);
   const entries = new Map<string, Entry>();
-  const aliases = new Set<string>();
 
   let total = 0;
   let p = dir.offset;
   let zip64 = dir.zip64;
   for (let i = 0; i < dir.count; i++) {
     const entry = parseEntry(bytes, h, p, policy);
-    if (policy === 'cbz') {
-      const raw = String.fromCharCode(...entry.rawName);
-      check(!aliases.has(raw));
-      aliases.add(raw);
-    }
     total += entry.size;
     check(total <= limit && !entries.has(entry.name));
     entries.set(entry.name, entry);
@@ -364,7 +371,8 @@ export function indexZip(
     p += entry.central.length;
   }
   check(p === dir.end);
-  checkPaths(entries, policy);
+  checkPaths(entries.keys(), policy);
+  if (policy === 'cbz') checkAliases(entries.values());
   let next = 0;
   for (const entry of [...entries.values()].sort((a, b) => a.offset - b.offset)) {
     check(entry.offset === next);

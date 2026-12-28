@@ -169,12 +169,22 @@ function compare(a: Slot, b: Slot): number {
   return remaining === 0 ? compareBytes(a.entry.rawName, b.entry.rawName) : remaining;
 }
 
+function hiddenPath(name: string, hidden: Set<string>): boolean {
+  let path = '';
+  for (const part of name.split('/')) {
+    path += `${part}/`;
+    if (part.startsWith('.') || part.toLowerCase() === '__macosx' || hidden.has(path)) return true;
+  }
+  return false;
+}
+
 function slots(entries: Iterable<Entry>): Slot[] {
   const result: Slot[] = [];
-  for (const entry of entries) {
+  const all = Array.from(entries);
+  const hidden = new Set(all.filter((entry) => entry.hidden).map((entry) => entry.name));
+  for (const entry of all) {
     const { name, size } = entry;
-    if (name.split('/').some((part) => part.startsWith('.') || part.toLowerCase() === '__macosx'))
-      continue;
+    if (entry.hidden || hiddenPath(name, hidden)) continue;
     const format = /\.(jpe?g|png|bmp|gif|webp|tiff?|avif|heif|heic|jxl|jp2|svgz?|ico|jxr)$/iu
       .exec(name)?.[1]
       ?.toLowerCase();

@@ -263,3 +263,39 @@ it('rejects a valid replacement archive mutated after preparation, including a d
   prepared.bytes[commentOffset + 12] = 55;
   await expect(source.verify(prepared.bytes, signal)).rejects.toBeInstanceOf(ComicError);
 });
+
+it('does not acknowledge a vault write that mutates its input back to the marked preimage', async () => {
+  const original = new CbzArchive(comicZip()).write({ ...position, pageIndex: 0 });
+  const { source, state, queue, save, f } = await setup(original);
+  queue();
+  state.onWrite = (attempt) => {
+    if (state.writes === 1) attempt.set(original);
+  };
+  await expect(save()).rejects.toBeInstanceOf(Error);
+  expect(state.bytes).toEqual(original);
+  expect(source.committedRevision).toBe(0);
+  expect(source.isDirty).toBe(true);
+  expect(source.baseToken).toEqual(await baseTokenFor(original, f.stat.mtime));
+  await save();
+  expect(new CbzArchive(state.bytes).position?.pageIndex).toBe(1);
+});
+
+it('round trips half-step fractions on the page and viewport grids without requeuing', async () => {
+  const { source, state, queue, save } = await setup();
+  const fraction = 259 / 1542;
+  state.current = { ...position, x: fraction, y: fraction, viewX: fraction, viewY: fraction };
+  queue();
+  await save();
+  const saved = new CbzArchive(state.bytes).position;
+  expect(saved).toMatchObject({
+    x: 721398528 / 4294967295,
+    y: 721398528 / 4294967295,
+    viewX: 11008 / 65535,
+    viewY: 11008 / 65535,
+  });
+  const reopened = await setup(state.bytes);
+  reopened.state.current = { ...state.current };
+  reopened.queue();
+  expect(reopened.source.isDirty).toBe(false);
+  expect(source.isDirty).toBe(false);
+});

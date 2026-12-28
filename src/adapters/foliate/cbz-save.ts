@@ -10,15 +10,18 @@ import { CbzArchive, ComicError } from './cbz-archive.js';
 import type { ComicPosition } from './cbz-position.js';
 import { equalBytes } from './epub-zip.js';
 
+function sameFraction(a: number, b: number, max: number): boolean {
+  return Math.round(a * max) === Math.round(b * max);
+}
 function samePoint(saved: ComicPosition | null, point: ComicPosition): boolean {
   return (
     saved?.pageIndex === point.pageIndex &&
     saved.scale ===
       (typeof point.scale === 'number' ? Math.round(point.scale * 1000) / 1000 : point.scale) &&
-    Math.abs(saved.x - point.x) <= 0.5 / 0xffffffff &&
-    Math.abs(saved.y - point.y) <= 0.5 / 0xffffffff &&
-    Math.abs(saved.viewX - point.viewX) <= 0.5 / 65535 &&
-    Math.abs(saved.viewY - point.viewY) <= 0.5 / 65535
+    sameFraction(saved.x, point.x, 0xffffffff) &&
+    sameFraction(saved.y, point.y, 0xffffffff) &&
+    sameFraction(saved.viewX, point.viewX, 65535) &&
+    sameFraction(saved.viewY, point.viewY, 65535)
   );
 }
 
@@ -32,11 +35,11 @@ type Verify = (bytes: Uint8Array, signal: AbortSignal) => Promise<void>;
 const unprepared: Verify = async () => {
   throw new ComicError('No comic save is prepared.');
 };
-function verifyRevision(before: CbzArchive, after: CbzArchive, point: ComicPosition): Verify {
+function verifyRevision(before: CbzArchive, expected: BaseToken, point: ComicPosition): Verify {
   return async (bytes, signal) => {
     signal.throwIfAborted();
     const restored = equalBytes(before.bytes, bytes);
-    if (!restored && !equalBytes(after.bytes, bytes))
+    if (!restored && !tokensEqual(await baseTokenFor(bytes, expected.mtime), expected))
       throw new ComicError('Unexpected comic data during verification.');
     const reopened = new CbzArchive(bytes);
     try {
@@ -54,7 +57,10 @@ export class CbzSave implements NativeEditableSaveSession {
   pendingRevision = 0;
   committedRevision = 0;
   private readonly changes = new Map<number, ComicPosition>();
-  private readonly prepared = new WeakMap<PreparedNativeSave, CbzArchive>();
+  private readonly prepared = new WeakMap<
+    PreparedNativeSave,
+    { next: CbzArchive; expected: BaseToken }
+  >();
   private current: ComicPosition | null;
   verify: Verify = unprepared;
   constructor(
@@ -99,25 +105,36 @@ export class CbzSave implements NativeEditableSaveSession {
       throw new ComicError('Comic source no longer matches its file.');
     const bytes = archive.write(point);
     const next = new CbzArchive(bytes);
+    let expected: BaseToken;
     try {
       if (!archive.sameSource(next)) throw new ComicError('The comic changed while saving.');
       await checkPage(next, point);
+      signal.throwIfAborted();
+      // The vault can mutate the buffer handed to modifyBinary. Capture its digest before that handoff.
+      expected = await baseTokenFor(bytes, baseToken.mtime);
       signal.throwIfAborted();
     } catch (cause) {
       next.destroy();
       throw cause;
     }
     const prepared = Object.freeze({ revision, baseToken, bytes });
-    this.prepared.set(prepared, next);
+    this.prepared.set(prepared, { next, expected });
     // The coordinator captures this function for both readback and later recovery.
-    this.verify = verifyRevision(archive, next, point);
+    this.verify = verifyRevision(archive, expected, point);
     return prepared;
   }
   commit(prepared: PreparedNativeSave, token: BaseToken): void {
-    const next = this.prepared.get(prepared);
-    if (next === undefined) throw new ComicError('Unknown comic save.');
+    const snapshot = this.prepared.get(prepared);
+    if (snapshot === undefined) throw new ComicError('Unknown comic save.');
     this.prepared.delete(prepared);
     this.verify = unprepared;
+    const { next, expected } = snapshot;
+    // The verifier accepts a restored preimage. Only the exact prepared result can commit.
+    if (token.sha256 !== expected.sha256 || token.byteSize !== expected.byteSize) {
+      next.destroy();
+      this.acceptVerifiedReload(token);
+      throw new ComicError('The comic reading position was not written.');
+    }
     this.archive = next;
     this.baseToken = token;
     this.committedRevision = prepared.revision;
