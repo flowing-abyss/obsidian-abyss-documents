@@ -114,10 +114,28 @@ async function confirmCorruption(
   request: PdfWriteRequest,
   readback: BaseToken,
 ): Promise<BaseToken | undefined> {
-  if (request.binary === undefined) return;
+  if (request.binary === undefined || contentTokensEqual(request.expected, request.binary.token))
+    return;
   const attempted = await baseTokenFor(request.bytes, readback.mtime);
   if (contentTokensEqual(attempted, readback)) return readback;
   return undefined;
+}
+
+function readbackFailure(
+  request: PdfWriteRequest,
+  preimage: Uint8Array,
+  confirmedCorruption: BaseToken | undefined,
+): SaveVerificationError {
+  // Only an acknowledged write with matching damaged input and readback
+  // can replace the sealed candidate for both automatic and manual recovery.
+  return new SaveVerificationError({
+    path: request.path,
+    stage: confirmedCorruption === undefined ? 'readback' : 'parser-reopen',
+    preimage,
+    preparedBytes: request.bytes,
+    preparedToken: confirmedCorruption ?? request.binary?.token,
+    cause: new Error('The bytes read back from the vault differ from the prepared PDF.'),
+  });
 }
 
 export class BinaryWriteBoundary implements NativePdfWriteBoundary {
@@ -345,13 +363,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
       await this.failAfterPossibleMutation(
         file,
         request,
-        saveFailure(
-          request,
-          corruption !== undefined ? 'parser-reopen' : 'readback',
-          preimage,
-          new Error('The bytes read back from the vault differ from the prepared PDF.'),
-        ),
-        corruption,
+        readbackFailure(request, preimage, corruption),
       );
     }
     return { readback, token: actualWritten };
@@ -381,7 +393,6 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     file: TFile,
     request: PdfWriteRequest,
     failure: SaveVerificationError,
-    confirmedCorruption?: BaseToken,
   ): Promise<never> {
     const recoverySignal = new AbortController().signal;
     const authority = authorityFor(failure);
@@ -397,12 +408,8 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
         await request.verifyPdf(current, recoverySignal);
         throw new RestoredPreimage(currentToken);
       }
-      // A rejected write has no proof of publication beyond the sealed candidate.
-      // Corruption is recoverable only after a successful write and matching readback.
       const attemptedToken =
-        confirmedCorruption ??
-        authority.preparedToken ??
-        (await baseTokenFor(request.bytes, file.stat.mtime));
+        authority.preparedToken ?? (await baseTokenFor(request.bytes, file.stat.mtime));
       if (!contentTokensEqual(currentToken, attemptedToken)) {
         throw new SaveConflictError(failure.path, attemptedToken, currentToken);
       }

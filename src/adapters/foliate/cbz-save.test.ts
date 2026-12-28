@@ -455,3 +455,67 @@ it('never accepts a rejected, overwritten input as permission to roll back a thi
   );
   expect(state.bytes).toEqual(foreign);
 });
+
+it('retries rollback only over the confirmed damaged write after the vault accepted mutated bytes', async () => {
+  const original = comicZip();
+  const { state, f, queue, save, coordinator } = await setup(original);
+  queue();
+  state.onWrite = (input) => {
+    if (state.writes === 1) input[0] = 0;
+    if (state.writes === 2) throw new Error('Rollback unavailable');
+  };
+  const error = await save().catch((e: unknown) => e);
+  if (!isNativeSaveRecoveryFailure(error)) throw new Error('Missing recovery authority');
+  expect(error).toMatchObject({ stage: 'parser-reopen', restored: false });
+  expect(state.writes).toBe(2);
+  const damaged = state.bytes.slice();
+  const acknowledged = await coordinator.inspectRecovery(error, signal);
+  expect(acknowledged).toEqual(await baseTokenFor(damaged, f.stat.mtime));
+  const foreign = new CbzArchive(original).write({ ...position, pageIndex: 0 });
+  state.bytes.set(foreign);
+  await expect(coordinator.inspectRecovery(error, signal)).rejects.toBeInstanceOf(
+    SaveConflictError,
+  );
+  await expect(coordinator.recover(error, acknowledged, signal)).rejects.toBeInstanceOf(
+    SaveConflictError,
+  );
+  expect(state.writes).toBe(2);
+  expect(state.bytes).toEqual(foreign);
+  state.bytes.set(damaged);
+  await coordinator.recover(error, acknowledged, signal);
+  expect(state.writes).toBe(3);
+  expect(state.bytes).toEqual(original);
+});
+
+it('does not authorize damaged bytes when an unchanged candidate skipped publication', async () => {
+  const original = new CbzArchive(comicZip()).write(position);
+  const { source, state, f, queue, coordinator } = await setup(original);
+  state.current.x = 0.5;
+  queue();
+  state.current.x = position.x;
+  queue();
+  const prepared = await source.prepare(source.pendingRevision, signal);
+  expect(prepared.bytes).toEqual(original);
+  source.prepare = async () => prepared;
+  const error = await coordinator
+    .save(
+      {
+        source,
+        path: f.path,
+        revision: source.pendingRevision,
+        baseToken: source.baseToken,
+        beforeWrite: () => {
+          prepared.bytes[0] = 0;
+          state.bytes[0] = 0;
+        },
+      },
+      signal,
+    )
+    .catch((e: unknown) => e);
+  if (!isNativeSaveRecoveryFailure(error)) throw new Error('Missing recovery authority');
+  expect(error.restored).toBe(false);
+  await expect(coordinator.inspectRecovery(error, signal)).rejects.toBeInstanceOf(
+    SaveConflictError,
+  );
+  expect(state.writes).toBe(0);
+});
