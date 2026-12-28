@@ -20,6 +20,7 @@ function renderer(owner: Window) {
     doc: Document,
     index = 0;
   const el = owner.document.createElement('section') as BookRenderer;
+  const before = owner.document.createElement('style');
   const style = owner.document.createElement('style');
   el.open = (book) => {
     epub = book;
@@ -39,6 +40,7 @@ function renderer(owner: Window) {
       img.setAttribute('src', 'blob:book-map');
     for (const cover of doc.querySelectorAll('image[href="map.png"]'))
       cover.setAttribute('href', 'blob:book-cover');
+    doc.head.prepend(before);
     doc.head.append(style);
     Object.defineProperties(win, {
       CSS: { value: { highlights: new Map() } },
@@ -65,7 +67,7 @@ function renderer(owner: Window) {
   el.next = () => el.goTo({ index: 1 });
   el.prev = () => el.goTo({ index: 0 });
   el.setStyles = (css) => {
-    style.textContent = css;
+    [before.textContent, style.textContent] = typeof css === 'string' ? ['', css] : css;
   };
   el.destroy = vi.fn();
   return el;
@@ -355,6 +357,27 @@ it('allows the next navigation to proceed after a chapter times out', async () =
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('defaults to book type before publisher styles and leaves fixed layouts alone', async () => {
+  const { chapter, view } = await setup(
+    'reflowable',
+    '<em style="font-family:sans-serif">Letter</em>',
+  );
+  const doc = chapter();
+  const family = (chapter: Document) =>
+    chapter.defaultView?.getComputedStyle(chapter.documentElement).fontFamily;
+  expect(family(doc)).toBe('serif');
+  const em = doc.querySelector('em');
+  if (em === null) throw new Error('Missing author type');
+  expect(doc.defaultView?.getComputedStyle(em).fontFamily).toBe('sans-serif');
+  const publisher = doc.createElement('style');
+  publisher.textContent = ':where(html){font-family:monospace}';
+  doc.head.append(publisher);
+  view.stepScale(1);
+  expect(family(doc)).toBe('monospace');
+  const fixed = await setup('pre-paginated');
+  expect(family(fixed.chapter())).not.toBe('serif');
 });
 
 it('makes absolute chapter font sizes respond to reader scaling and preserves relative styles', async () => {

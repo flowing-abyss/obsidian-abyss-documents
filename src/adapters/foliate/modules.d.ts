@@ -52,7 +52,7 @@ declare module 'foliate-js/paginator.js' {
     goTo(target: BookTarget): Promise<void>;
     prev(): Promise<void>;
     next(): Promise<void>;
-    setStyles?(css: string): void;
+    setStyles?(css: string | [before: string, after: string]): void;
     render?(): void;
     getContents(): Array<{ doc: Document }>;
     destroy(): void;

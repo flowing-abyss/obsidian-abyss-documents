@@ -221,6 +221,19 @@ describe('EPUB gestures on Android', () => {
       command: 'input',
       args: ['touchscreen', ...args].map(String),
     });
+  it('uses a serif face for unstyled reflowable book text on Android', async () => {
+    await openTouchBook();
+    const family = await browser.execute(() => {
+      const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+      const el = host?.contentDocument?.querySelector('foliate-paginator') as
+        (Element & { getContents(): Array<{ doc: Document }> }) | null;
+      const doc = el?.getContents()[0]?.doc;
+      const paragraph = doc?.querySelector('p');
+      return paragraph == null ? null : doc?.defaultView?.getComputedStyle(paragraph).fontFamily;
+    });
+    expect(family).toBe('serif');
+  });
+
   it('lets a long press select text and the first edge tap dismiss it without turning', async () => {
     const page = await openTouchBook();
     const { x, y, right, left } = await pressTargets();

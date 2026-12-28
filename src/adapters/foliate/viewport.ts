@@ -498,11 +498,13 @@ export class FoliateViewport implements DocumentViewport {
       'flow',
       this.layout.scrolling === 'continuous' ? 'scrolled' : 'paginated',
     );
-    renderer.setStyles?.(
+    // WebView defaults to sans-serif when the book has no usable font rule.
+    renderer.setStyles?.([
+      ':where(html){font-family:serif}',
       `html,body{font-size:var(--book-size)!important;--book-size:${String(font)}px!important;line-height:1.55;${
         this.colors
       }}body{overflow-wrap:anywhere} [data-book-href]{cursor:pointer;text-decoration:underline} ::highlight(book-search){background:#efaf3780}${noteStyles}`,
-    );
+    ]);
     renderer.render?.();
   }
   search(query: string): void {
