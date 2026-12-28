@@ -98,7 +98,7 @@ function extensions(fields: DataView, start: number): Map<number, number> {
     const type = fields.getUint32(offset);
     const length = fields.getUint32(offset + 4);
     check(length >= 8 && offset + length <= end);
-    if (type === 121 || type === 125) {
+    if ([121, 125, 201, 202].includes(type)) {
       check(length === 12 && !values.has(type));
       values.set(type, fields.getUint32(offset + 8));
     }
@@ -108,10 +108,17 @@ function extensions(fields: DataView, start: number): Map<number, number> {
 }
 
 interface MobiHeader {
+  text: number;
   content: number;
   boundary: number;
   resourceStart: number;
   resources: number;
+  lastImageOffset: number;
+}
+
+function imageOffset(exth: Map<number, number>, type: number): number {
+  const offset = exth.get(type) ?? absent;
+  return offset === absent ? -1 : offset;
 }
 
 function readHeader(records: PalmRecord[], index: number): MobiHeader {
@@ -130,19 +137,32 @@ function readHeader(records: PalmRecord[], index: number): MobiHeader {
   const legacy = fields.getUint32(36) < 8;
   const last = legacy && end >= 196 ? fields.getUint16(194) : 0;
   return {
+    text,
     content: index + Math.max(text, last === 0xffff ? 0 : last),
     boundary: legacy ? (exth.get(121) ?? absent) : absent,
     resourceStart: fields.getUint32(108),
     resources: exth.get(125) ?? 0,
+    lastImageOffset: Math.max(imageOffset(exth, 201), imageOffset(exth, 202)),
   };
 }
 
-function lastContent(records: PalmRecord[]): number {
+function lastContent(records: PalmRecord[]): number | null {
   const first = readHeader(records, 0);
   const active = first.boundary === absent ? first : readHeader(records, first.boundary);
-  const resources = Math.max(1, first.resources, active.resources);
-  const lastResource = first.resourceStart === absent ? 0 : first.resourceStart + resources - 1;
-  return Math.max(first.content, active.content, lastResource);
+  const content = Math.max(first.content, active.content);
+  // Foliate resolves both renditions' EXTH cover and thumbnail offsets
+  // against the first header's resource base, even in a combo book.
+  const start = first.resourceStart;
+  const resources = Math.max(first.resources, active.resources);
+  const image = Math.max(first.lastImageOffset, active.lastImageOffset);
+  if (start === absent) {
+    return resources === 0 && image < 0 ? content : null;
+  }
+  // Explicit images do not tell us where the remaining resources end.
+  if (start <= first.text || (resources === 0 && first.content < start)) {
+    return null;
+  }
+  return Math.max(content, start + resources - 1, start + image);
 }
 
 function freeId(records: PalmRecord[]): number {
@@ -192,6 +212,7 @@ export class MobiSource {
     this.publication = database(bytes);
     const last = lastContent(this.publication.records);
     try {
+      check(last !== null);
       this.state = readState(this.publication, last);
     } catch {
       this.state = { position: null, marks: [], positionWritable: false, marksWritable: false };

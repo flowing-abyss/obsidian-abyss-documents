@@ -229,6 +229,51 @@ describe('PalmDB and MOBI headers', () => {
     expectProtected(saved);
   });
 
+  it.each([201, 202])('protects EXTH %i at the insertion or replacement index', (type) => {
+    const bytes = combo();
+    const fields = view(record(bytes, 0));
+    fields.setUint32(108, 2);
+    fields.setUint16(194, 4);
+    fields.setUint32(284, type);
+    fields.setUint32(292, 2);
+    const saved = new MobiSource(bytes).write(position, []);
+    expect(new MobiSource(saved).state.position).toBe(position);
+    for (const book of [bytes, saved]) {
+      // Resource 2 + offset 3 points to record 5 even when last-content says 4.
+      const metadata = view(record(book, 0));
+      metadata.setUint32(292, 3);
+      expectProtected(book);
+      metadata.setUint16(194, 0xffff);
+      expectProtected(book);
+    }
+  });
+
+  it('uses the original resource base for a KF8 thumbnail in a combo book', () => {
+    const bytes = combo();
+    const original = record(bytes, 0);
+    view(original).setUint32(108, 2);
+    view(original).setUint16(194, 2);
+    const kf8 = original.slice();
+    view(kf8).setUint32(36, 8);
+    view(kf8).setUint32(108, 0xffffffff);
+    view(kf8).setUint32(284, 202);
+    expectProtected(palmDatabase([original, utf8(text), utf8('BOUNDARY'), kf8, utf8(text), eof]));
+  });
+
+  it('declines writes when image bounds are missing or inconsistent', () => {
+    const bytes = combo();
+    const fields = view(record(bytes, 0));
+    fields.setUint32(284, 201);
+    expectProtected(bytes);
+    fields.setUint32(292, 0xffffffff);
+    expect(new MobiSource(bytes).state).toMatchObject(writable);
+    fields.setUint32(108, 2);
+    fields.setUint16(194, 0xffff);
+    expectProtected(bytes);
+    fields.setUint32(108, 1);
+    expectProtected(bytes);
+  });
+
   it('preserves unrelated EXTH metadata without treating it as a boundary', () => {
     const bytes = combo();
     view(record(bytes, 0)).setUint32(284, 100);
