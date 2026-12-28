@@ -9,11 +9,12 @@ import { DocumentOpenError } from '../../document-core/errors.js';
 import type { BaseToken } from '../../document-core/save-coordinator.js';
 import { baseTokenFor } from '../binary-write-boundary.js';
 import { BookAnnotations } from './annotations.js';
-import { epubFormat, fb2Format, type BookFormat } from './book-format.js';
+import { epubFormat, fb2Format, mobiFormat, type BookFormat } from './book-format.js';
 import { markSection, type FoliateBook } from './book.js';
 import type { EpubArchive } from './epub-archive.js';
 import type { EpubState } from './epub-state.js';
 import type { Fb2Source } from './fb2-source.js';
+import type { MobiSource } from './mobi-source.js';
 import { Navigation } from './navigation.js';
 import { BookSave, savedLocation } from './save.js';
 import { FoliateViewport } from './viewport.js';
@@ -73,6 +74,17 @@ export class Fb2Adapter extends BookAdapter<Fb2Source> {
   protected readonly format = fb2Format;
   protected readonly openError =
     'Could not open FB2. Check the XML structure and declared character encoding.';
+}
+
+export class MobiAdapter extends BookAdapter<MobiSource> {
+  static readonly extensions = ['mobi', 'prc', 'azw3'];
+  readonly id = 'mobi';
+  protected readonly format = mobiFormat;
+  protected readonly openError =
+    'Could not open MOBI. Check for damaged files, fixed layout or copy protection.';
+  override supports(file: TFile): boolean {
+    return MobiAdapter.extensions.includes(file.extension.toLowerCase());
+  }
 }
 
 async function createSession<A>(

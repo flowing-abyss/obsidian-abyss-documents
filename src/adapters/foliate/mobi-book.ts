@@ -1,0 +1,156 @@
+import { unzlibSync } from 'fflate';
+import type { BookHeading, BookTarget } from 'foliate-js/epub.js';
+import { MOBI, type MobiPublication } from 'foliate-js/mobi.js';
+import type { FoliateBook } from './book.js';
+import { chapterPoint, resolvePoint, type ChapterText } from './chapter-location.js';
+import { MobiProjection } from './mobi-projection.js';
+import type { MobiSource } from './mobi-source.js';
+
+interface Chapter extends ChapterText {
+  ordinal: number;
+  size: number;
+}
+
+function section({ node, id, text, size }: Chapter): FoliateBook['sections'][number] {
+  let url: string | undefined;
+  return {
+    id,
+    size,
+    sourceText: text,
+    linear: node.getAttribute('role') === 'doc-footnote' ? 'no' : 'yes',
+    resolveHref: (href) => href,
+    createDocument: async () => node.ownerDocument.cloneNode(true) as Document,
+    load() {
+      if (url === undefined) {
+        const xml = new XMLSerializer()
+          .serializeToString(node.ownerDocument.documentElement)
+          .replaceAll('\r', '&#13;');
+        url = URL.createObjectURL(new Blob([xml], { type: 'application/xhtml+xml' }));
+      }
+      return url;
+    },
+    unload() {
+      if (url !== undefined) URL.revokeObjectURL(url);
+      url = undefined;
+    },
+  };
+}
+
+async function chaptersOf(
+  book: MobiPublication,
+  projection: MobiProjection,
+  kf8: boolean,
+): Promise<Chapter[]> {
+  const chapters: Chapter[] = [];
+  let offset = 0;
+  for (const [ordinal, entry] of book.sections.entries()) {
+    if (!('createDocument' in entry)) continue;
+    const id = kf8 ? `skel:${String(ordinal)}` : `filepos:${String(offset)}`;
+    offset += entry.size;
+    // KF8 shares a streaming decompressor between sections. Read in spine order.
+    const node = await projection.project(await entry.createDocument(), id);
+    const text = node.textContent;
+    if (text.trim() === '' && node.querySelector('img') === null) continue;
+    chapters.push({ id, scheme: 'mobi', size: entry.size, node, text, ordinal });
+  }
+  if (chapters.length === 0) throw new Error('No readable MOBI chapters.');
+  return chapters;
+}
+
+function headings(items: BookHeading[], links: Map<string, string>): BookHeading[] {
+  return items.map(({ label, href, subitems }) => {
+    const title = label.trim() !== '' ? label.trim() : (links.get(href ?? '') ?? '');
+    if (href != null) links.set(href, title);
+    return { label: title, href: href ?? null, subitems: headings(subitems ?? [], links) };
+  });
+}
+
+function numberedNote(root: Element, number: string | undefined): boolean {
+  return number !== undefined && root.querySelector('p')?.textContent.trim() === number;
+}
+
+// Only take a dedicated, numbered note out of the reading progression.
+// Ordinary links into a longer section must leave that section in the spine.
+function identifyNotes(chapters: Chapter[], targets: Map<string, BookTarget>): void {
+  for (const [index, chapter] of chapters.entries()) {
+    for (const link of chapter.node.querySelectorAll('[role="doc-noteref"]')) {
+      const target = targets.get(link.getAttribute('data-book-href') ?? '');
+      if (target === undefined || target.index <= index) continue;
+      const dest = chapters[target.index]?.node;
+      const number = /\d+/u.exec(link.textContent)?.[0];
+      if (dest !== undefined && numberedNote(dest, number))
+        dest.setAttribute('role', 'doc-footnote');
+    }
+  }
+}
+
+async function navigation(
+  book: MobiPublication,
+  chapters: Chapter[],
+  projection: MobiProjection,
+  kf8: boolean,
+): Promise<{ toc: BookHeading[]; targets: Map<string, BookTarget> }> {
+  const { links } = projection;
+  const targets = new Map<string, BookTarget>();
+  const toc = headings(book.toc ?? [], links);
+  for (const href of links.keys()) {
+    if (kf8 !== href.startsWith('kindle:pos:')) continue;
+    const target = await book.resolveHref(href);
+    const index = chapters.findIndex((c) => c.ordinal === target?.index);
+    if (index >= 0) targets.set(href, { ...target, index });
+  }
+  identifyNotes(chapters, targets);
+  if (toc.length === 0) {
+    chapters.forEach(({ node }, index) => {
+      for (const [i, h] of node.querySelectorAll('h1,h2,h3,h4,h5,h6').entries()) {
+        const href = ['heading', index, i].join(':');
+        toc.push({ label: h.textContent.trim(), href });
+        h.setAttribute('data-mobi-heading', href);
+        targets.set(href, {
+          index,
+          anchor: (doc) => doc.querySelector(`[data-mobi-heading="${href}"]`),
+        });
+      }
+    });
+  }
+  return { toc, targets };
+}
+
+export async function openMobi(source: MobiSource): Promise<FoliateBook> {
+  const parser = new MOBI({ unzlib: unzlibSync });
+  const book = await parser.open(new Blob([Uint8Array.from(source.bytes)]));
+  const projection = new MobiProjection(parser);
+  try {
+    if (book.rendition?.layout === 'pre-paginated')
+      throw new Error('Fixed-layout MOBI is unsupported.');
+    const kf8 = parser.headers.mobi.version >= 8;
+    const chapters = await chaptersOf(book, projection, kf8);
+    const { toc, targets } = await navigation(book, chapters, projection, kf8);
+    const sections = chapters.map(section);
+    return {
+      dir: book.dir ?? 'ltr',
+      rendition: {},
+      toc,
+      sections,
+      point(index, range) {
+        const chapter = chapters[index];
+        if (chapter === undefined) throw new Error('Unknown MOBI chapter.');
+        return chapterPoint(chapter, range);
+      },
+      resolveHref(href) {
+        return href.startsWith('mobi:')
+          ? resolvePoint(chapters, href, (el) => el.localName === 'img')
+          : (targets.get(href) ?? null);
+      },
+      destroy() {
+        for (const entry of sections) entry.unload?.();
+        projection.destroy();
+      },
+    };
+  } catch (error) {
+    projection.destroy();
+    throw error;
+  } finally {
+    book.destroy();
+  }
+}

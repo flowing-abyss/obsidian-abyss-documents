@@ -17,7 +17,7 @@ export async function savedLocation(
   if (address === null) return null;
   try {
     if (book.resolveCFI === undefined) {
-      const target = address.startsWith('fb2:') ? book.resolveHref(address) : null;
+      const target = /^(?:fb2|mobi):/u.test(address) ? book.resolveHref(address) : null;
       return target === null ? null : { coordinateSpace: 'text', section: target.index, address };
     }
     const { index, anchor } = book.resolveCFI(address);

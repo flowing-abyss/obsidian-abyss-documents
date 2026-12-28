@@ -199,7 +199,7 @@ export class Fb2Projection {
     css.textContent = style;
     head.append(css);
     const body = doc.createElementNS(xhtml, 'body');
-    body.setAttribute('data-fb2-source', id);
+    body.setAttribute('data-book-source', id);
     doc.documentElement.append(head, body);
     this.project(node, body, 1, mode);
     if (body.textContent !== node.textContent)

@@ -1,8 +1,8 @@
 import type { BookTarget } from 'foliate-js/epub.js';
-import type { Fb2Projection } from './fb2-projection.js';
 import { textRange } from './publication.js';
 
 export interface ChapterText {
+  scheme: 'fb2' | 'mobi';
   id: string;
   text: string;
   node: Element;
@@ -10,10 +10,10 @@ export interface ChapterText {
 
 function checkChapter(doc: Document, chapter: ChapterText): void {
   if (
-    doc.body.getAttribute('data-fb2-source') !== chapter.id ||
+    doc.body.getAttribute('data-book-source') !== chapter.id ||
     doc.body.textContent !== chapter.text
   ) {
-    throw new Error('FB2 chapter no longer matches the original.');
+    throw new Error('Book chapter no longer matches the original.');
   }
 }
 
@@ -24,7 +24,7 @@ type Boundary = number | 'top' | undefined;
 // DOM offsets count UTF-16 units. Only astral characters need an adjustment.
 // Keep the two 24-scalar contexts bounded even for single-section books.
 function address(
-  { id, text }: ChapterText,
+  { id, text, scheme }: ChapterText,
   units: number,
   start: number,
   boundary?: Boundary,
@@ -37,7 +37,7 @@ function address(
     .join('');
   const fields = [id, start, before, after];
   if (boundary !== undefined) fields.push(boundary);
-  return `fb2:${JSON.stringify(fields)}`;
+  return `${scheme}:${JSON.stringify(fields)}`;
 }
 
 const astral = /[\u{10000}-\u{10ffff}]/gu;
@@ -77,7 +77,7 @@ export function chapterPoint(chapter: ChapterText, range?: Range): string {
   }
   const doc = range.startContainer.ownerDocument;
   if (doc?.body.contains(range.startContainer) !== true) {
-    throw new Error('Location outside the FB2 chapter.');
+    throw new Error('Location outside the chapter.');
   }
   checkChapter(doc, chapter);
   const before = doc.createRange();
@@ -109,7 +109,7 @@ function isBoundary(value: unknown, start: number): value is Boundary {
 function decode(href: string): Point | null {
   if (href.length > 512) return null;
   try {
-    const data: unknown = JSON.parse(href.slice(4));
+    const data: unknown = JSON.parse(href.slice(href.indexOf(':') + 1));
     if (!Array.isArray(data)) return null;
     const fields: unknown[] = data;
     const [id, start, , , boundary] = fields;
@@ -131,23 +131,23 @@ function validImage(
   chapter: ChapterText,
   image: number,
   units: number,
-  projection: Fb2Projection,
+  hasImage: (element: Element) => boolean,
 ): boolean {
   if (!Number.isSafeInteger(image) || image < 1) return false;
   const node = chapter.node.getElementsByTagName('*')[image - 1];
-  if (node?.localName !== 'image' || node.namespaceURI !== chapter.node.namespaceURI) return false;
+  if (node === undefined || !hasImage(node)) return false;
   const before = chapter.node.ownerDocument.createRange();
   before.selectNodeContents(chapter.node);
   before.setEndBefore(node);
-  return before.toString().length === units && projection.imageUrl(node) !== null;
+  return before.toString().length === units;
 }
 
 function resolveImage(doc: Document, chapter: ChapterText, image: number, href: string): Range {
   const el = doc.body.querySelectorAll(':not(button)')[image];
-  if (el?.localName !== 'img') throw new Error('Missing FB2 illustration.');
+  if (el?.localName !== 'img') throw new Error('Missing Book illustration.');
   const range = doc.createRange();
   range.setStart(el, 0);
-  if (chapterPoint(chapter, range) !== href) throw new Error('FB2 illustration moved.');
+  if (chapterPoint(chapter, range) !== href) throw new Error('Book illustration moved.');
   return range;
 }
 
@@ -177,7 +177,7 @@ function resolve(
 export function resolvePoint(
   chapters: readonly ChapterText[],
   href: string,
-  projection: Fb2Projection,
+  hasImage: (element: Element) => boolean,
 ): BookTarget | null {
   const data = decode(href);
   if (data === null) return null;
@@ -192,7 +192,7 @@ export function resolvePoint(
   }
   if (units > chapter.text.length || address(chapter, units, start, boundary) !== href) return null;
   if (typeof boundary === 'number') {
-    if (!validImage(chapter, boundary, units, projection)) return null;
+    if (!validImage(chapter, boundary, units, hasImage)) return null;
     return { index, anchor: (doc) => resolveImage(doc, chapter, boundary, href) };
   }
   if (chapter.text.length === 0) return { index, anchor: 0 };

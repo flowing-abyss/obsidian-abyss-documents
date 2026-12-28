@@ -1,6 +1,6 @@
 import type { BookHeading, BookTarget } from 'foliate-js/epub.js';
 import type { FoliateBook } from './book.js';
-import { chapterPoint, resolvePoint, type ChapterText } from './fb2-location.js';
+import { chapterPoint, resolvePoint, type ChapterText } from './chapter-location.js';
 import { Fb2Projection } from './fb2-projection.js';
 
 interface Chapter extends ChapterText {
@@ -14,6 +14,7 @@ function chaptersOf(root: Element, projection: Fb2Projection): Chapter[] {
   );
   const chapters = bodies.flatMap((body, b) =>
     Array.from(body.children, (node, i) => ({
+      scheme: 'fb2' as const,
       id: `/body[${b + 1}]/*[${i + 1}]`,
       text: node.textContent,
       node,
@@ -132,7 +133,14 @@ export function openFb2(root: Element): FoliateBook {
     },
     resolveHref(href) {
       return href.startsWith('fb2:')
-        ? resolvePoint(chapters, href, projection)
+        ? resolvePoint(
+            chapters,
+            href,
+            (node) =>
+              node.localName === 'image' &&
+              node.namespaceURI === root.namespaceURI &&
+              projection.imageUrl(node) !== null,
+          )
         : (contents.targets.get(href) ?? null);
     },
     destroy() {

@@ -149,10 +149,38 @@ export function isolateRenderer(source) {
  }`;
 }
 
+// The pinned decoder trusts counts from the book and assumes every loop
+// consumes input. Fail the build if an upgrade changes these sites.
+export function guardMobi(source) {
+  let bound = source;
+  const guard = (marker, invalid) => {
+    bound = replaceOnce(
+      bound,
+      marker,
+      `if (${invalid}) throw new Error('Invalid MOBI record')\n        ${marker}`,
+    );
+  };
+  guard('return { value, length }', '!length');
+  guard('const numTags =', 'tagx.length > tagxBuffer.byteLength || tagx.length < 12');
+  guard('const fdstTable =', 'fdst.numEntries > (fdstBuffer.byteLength - 12) / 8');
+  guard(
+    'for (let j = 0; j < indx.numRecords; j++)',
+    'indx.numRecords > (record.byteLength - indx.idxt - 4) / 2',
+  );
+  guard('if ((i += codeLength) > bitLength)', '!codeLength');
+  guard('output = concatTypedArray(output, result)', 'output.length + result.length > 65536');
+  guard('const buffer = record.slice(cdic.length)', 'n > (record.byteLength - cdic.length) / 2');
+  return bound;
+}
+
 export function createFoliatePlugin() {
   return {
     name: 'foliate-isolation',
     setup(build) {
+      build.onLoad({ filter: /[/\\]foliate-js[/\\]mobi\.js$/ }, ({ path }) => ({
+        contents: guardMobi(readFileSync(path, 'utf8')),
+        loader: 'js',
+      }));
       build.onLoad(
         { filter: /[/\\]foliate-js[/\\](?:fixed-layout|paginator)\.js$/ },
         ({ path }) => ({

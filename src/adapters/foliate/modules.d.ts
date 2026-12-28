@@ -88,3 +88,20 @@ declare module 'foliate-js/paginator.js' {
 declare module 'foliate-js/fixed-layout.js' {
   export { createRenderer } from 'foliate-js/paginator.js';
 }
+declare module 'foliate-js/mobi.js' {
+  import type { BookHeading, BookTarget } from 'foliate-js/epub.js';
+  export interface MobiPublication {
+    sections: Array<{ size: number; createDocument(): Promise<Document> } | { linear: 'no' }>;
+    dir?: string;
+    rendition?: { layout: string };
+    toc?: BookHeading[];
+    resolveHref(href: string): BookTarget | Promise<BookTarget | undefined>;
+    destroy(): void;
+  }
+  export class MOBI {
+    constructor(options: { unzlib: (bytes: Uint8Array) => Uint8Array });
+    headers: { mobi: { version: number } };
+    open(file: Blob): Promise<MobiPublication>;
+    loadResource(index: number): Promise<ArrayBuffer>;
+  }
+}
