@@ -23,11 +23,16 @@ it('only navigates to local chapter blobs', async () => {
   await loaded;
 });
 
-it('preserves the sanitized XML tree on Android and waits for publisher styles', async () => {
+it('preserves the sanitized XML tree on Android and applies only local publisher styles', async () => {
   const frame = fixture();
   const xml =
-    '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="blob:style" /></head><body><p><span/>After<img src="blob:image"/></p></body></html>';
-  const read = vi.fn(async () => new Response(xml));
+    '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="blob:style" media="screen"/><link rel="stylesheet" href="missing.css"/><link rel="stylesheet" href="blob:image"/></head><body><p><span/>After<img src="blob:image"/></p></body></html>';
+  const css = 'p { color: #345; }';
+  const read = vi.fn(async (url: string) =>
+    url === 'blob:style'
+      ? new Response(css, { headers: { 'content-type': 'text/css' } })
+      : new Response(xml),
+  );
   vi.stubGlobal('fetch', read);
   const loaded = loadChapterFrame(frame, local);
   await vi.waitFor(() => {
@@ -35,14 +40,14 @@ it('preserves the sanitized XML tree on Android and waits for publisher styles',
   });
   expect(frame.srcdoc).not.toContain('After');
   frame.dispatchEvent(new Event('load'));
-  await Promise.resolve();
+  await loaded;
   const doc = frame.contentDocument;
   expect(doc?.querySelector('span')?.nextSibling?.textContent).toBe('After');
   expect(doc?.querySelector('img')?.getAttribute('src')).toBe('blob:image');
-  doc?.querySelector('link')?.dispatchEvent(new Event('load'));
-  await loaded;
+  expect(doc?.querySelector('style[media="screen"]')?.textContent).toBe(css);
+  expect(doc?.querySelector('link')).toBeNull();
   expect(frame.getAttribute('sandbox')).toBe('allow-same-origin');
-  expect(read).toHaveBeenCalledWith(local);
+  expect(read.mock.calls).toEqual([[local], ['blob:style'], ['blob:image']]);
 });
 
 it('rejects invalid chapter XML before insertion', async () => {
