@@ -37,6 +37,10 @@ async function buildComicWorker() {
         let wasm;
         const decode = async (input, member, solid, first) => {
           wasm ??= await getWasm();
+          if (first && context) {
+            wasm.freeContext(context);
+            context = undefined;
+          }
           context ??= wasm.allocContext();
           if (!context) throw Error('Decoder allocation failed.');
           const output = await wasmDecompress(wasm, context, input, member, solid, first);

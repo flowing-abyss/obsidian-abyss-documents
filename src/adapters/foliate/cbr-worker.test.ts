@@ -86,3 +86,27 @@ it('initializes every non-solid compressed member independently across Store ent
   expect(unzipSync(zip)['2.png']).toEqual(comicImage);
   expect(decode).toHaveBeenNthCalledWith(2, comicImage, expect.anything(), false, true);
 });
+
+it('resets the decoder for each independent group in a solid archive', async () => {
+  const bytes = archive(
+    [
+      { name: '1.png', method: 0x35, flags: 0x80c0 },
+      { name: '2.png', method: 0x35, flags: 0x80d0 },
+      { name: '3.png', method: 0x35, flags: 0x80c0 },
+      { name: '4.png', method: 0x35, flags: 0x80d0 },
+    ],
+    8,
+  );
+  const groups: boolean[] = [];
+  const zip = await convertRar(
+    bytes,
+    inspectRar(bytes, limit),
+    async (_input, _entry, solid, first) => {
+      expect(solid).toBe(true);
+      groups.push(first);
+      return comicImage.buffer;
+    },
+  );
+  expect(groups).toEqual([true, false, true, false]);
+  expect(unzipSync(zip)['4.png']).toEqual(comicImage);
+});

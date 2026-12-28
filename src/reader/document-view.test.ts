@@ -675,6 +675,7 @@ describe('in-reader conversion', () => {
       new DocumentImportOffer(source, target, 'Convert this archive', run),
     );
     Object.assign(leaf, { view });
+    const active = vi.spyOn(view.app.workspace, 'getActiveViewOfType').mockReturnValue(view);
     const open = vi.spyOn(leaf, 'openFile').mockImplementation(async (next) => {
       await view.setState({ file: next.path }, { history: false });
     });
@@ -685,6 +686,7 @@ describe('in-reader conversion', () => {
     const convert = control<HTMLButtonElement>(panel, '[data-action="convert"]');
     const cancel = control<HTMLButtonElement>(panel, '[data-action="cancel"]');
     return {
+      active,
       notice,
       log,
       open,
@@ -845,6 +847,87 @@ describe('in-reader conversion', () => {
     f.cancel.click();
     expect(detach).toHaveBeenCalledOnce();
     expect(f.run).not.toHaveBeenCalled();
+    f.view.unload();
+  });
+
+  it.each(['active', 'switched', 'inactive'])(
+    'requires an uninterrupted active leaf through replacement when %s',
+    async (mode) => {
+      const f = await conversion();
+      const leaf = f.view.leaf;
+      const workspace = f.view.app.workspace;
+      const opened = deferred<AbyssDocumentView>();
+      f.open.mockImplementationOnce(async (next) => {
+        await f.view.onUnloadFile(f.file);
+        f.view.unload();
+        f.active.mockReturnValue(null);
+        if (mode === 'switched') workspace.trigger('active-leaf-change', null);
+        const replacement = new AbyssDocumentView(leaf, {
+          createController: () => f.controls.reader,
+        });
+        Object.assign(leaf, { view: replacement });
+        replacement.load();
+        await replacement.setState({ file: next.path }, { history: false });
+        if (mode !== 'inactive') f.active.mockReturnValue(replacement);
+        if (mode === 'switched') workspace.trigger('active-leaf-change', leaf);
+        opened.resolve(replacement);
+      });
+      f.choice.click();
+      f.convert.click();
+      const replacement = await opened.promise;
+      await vi.waitFor(() => {
+        expect(f.convert.disabled).toBe(false);
+      });
+      expect(f.trashOriginal).toHaveBeenCalledTimes(mode === 'active' ? 1 : 0);
+      if (mode === 'switched') expect(f.run.mock.calls[0]?.[0].aborted).toBe(true);
+      if (mode === 'active') {
+        workspace.trigger('active-leaf-change', null);
+        expect(f.trashOriginal.mock.calls[0]?.[0].aborted).toBe(false);
+      }
+      replacement.unload();
+    },
+  );
+
+  it('keeps a failed mount actionable after switching tabs during open', async () => {
+    const f = await conversion();
+    const workspace = f.view.app.workspace;
+    workspace.trigger('active-leaf-change', f.view.leaf);
+    const mounting = deferred<undefined>();
+    f.controls.open.mockReturnValueOnce(mounting.promise);
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.controls.open).toHaveBeenCalledTimes(2);
+    });
+    workspace.trigger('active-leaf-change', null);
+    mounting.reject(new Error('Cannot mount in background'));
+    await vi.waitFor(() => {
+      expect(f.convert.disabled).toBe(false);
+    });
+    workspace.trigger('active-leaf-change', f.view.leaf);
+    expect(f.notice).not.toHaveBeenCalled();
+    const failure = control<HTMLElement>(f.view.contentEl, '[data-reader-error]');
+    expect(failure.textContent).toMatch(/Source.cbz.*Source.cbr.*Cannot mount in background/);
+    control<HTMLButtonElement>(failure, '[data-action=retry]').click();
+    await vi.waitFor(() => {
+      expect(f.controls.open).toHaveBeenCalledTimes(3);
+    });
+    expect(f.trashOriginal).not.toHaveBeenCalled();
+    f.view.unload();
+  });
+
+  it('cancels work on switching leaves while a verified copy is awaiting the final checks', async () => {
+    const f = await conversion();
+    const checking = deferred<void>();
+    f.trashOriginal.mockReturnValueOnce(checking.promise);
+    f.choice.click();
+    f.convert.click();
+    await vi.waitFor(() => {
+      expect(f.trashOriginal).toHaveBeenCalledOnce();
+    });
+    f.view.app.workspace.trigger('active-leaf-change', null);
+    expect(f.trashOriginal.mock.calls[0]?.[0].aborted).toBe(true);
+    checking.resolve();
     f.view.unload();
   });
 });

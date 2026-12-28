@@ -11,6 +11,7 @@ interface Member {
   crc: number;
   attributes: number;
   stored: boolean;
+  continuesSolid: boolean;
 }
 export interface RarPlan {
   members: Member[];
@@ -130,6 +131,7 @@ function fileMember(
     dataOffset: end,
     unpVer,
     stored,
+    continuesSolid: (flags & 0x10) !== 0,
     winSize: directory ? 0 : 65536 << window,
     crc: view.getUint32(16, true),
   };
@@ -205,21 +207,15 @@ export async function convertRar(
   for (const entry of plan.members) {
     const { compressedSize, dataOffset, uncompressedSize, stored, crc } = entry;
     const input = bytes.subarray(dataOffset, dataOffset + compressedSize);
+    if (!entry.continuesSolid) first = true;
     const data = stored ? input : new Uint8Array(await decode(input, entry, plan.solid, first));
-    if (!stored) first = !plan.solid;
+    if (!stored) first = false;
     requireRar(
       data.length === uncompressedSize && checksum(data) === crc,
       'Invalid RAR member length or CRC.',
     );
     const name = new TextEncoder().encode(entry.name);
-    view.setUint32(local, 0x04034b50, true);
-    view.setUint16(local + 4, 10, true);
-    view.setUint16(local + 6, 0x800, true);
-    view.setUint16(local + 12, 33, true);
-    view.setUint32(local + 14, crc, true);
-    view.setUint32(local + 18, data.length, true);
-    view.setUint32(local + 22, data.length, true);
-    view.setUint16(local + 26, name.length, true);
+    writeLocal(view, local, entry, name.length);
     zip.set(name, local + 30);
     zip.set(data, local + 30 + name.length);
     view.setUint32(central, 0x02014b50, true);
@@ -233,6 +229,17 @@ export async function convertRar(
   }
   finishZip(view, central, local, plan.members.length);
   return zip;
+}
+
+function writeLocal(view: DataView, local: number, entry: Member, nameLength: number): void {
+  view.setUint32(local, 0x04034b50, true);
+  view.setUint16(local + 4, 10, true);
+  view.setUint16(local + 6, 0x800, true);
+  view.setUint16(local + 12, 33, true);
+  view.setUint32(local + 14, entry.crc, true);
+  view.setUint32(local + 18, entry.uncompressedSize, true);
+  view.setUint32(local + 22, entry.uncompressedSize, true);
+  view.setUint16(local + 26, nameLength, true);
 }
 
 function finishZip(view: DataView, central: number, local: number, count: number): void {

@@ -70,7 +70,7 @@ interface OpeningCopy {
   file: TFile;
   operation: AbortController;
   view?: AbyssDocumentView;
-  failure?: string;
+  failure?: { reason: string; generation: number };
 }
 interface ImportFailure {
   offer: DocumentImportOffer;
@@ -154,8 +154,6 @@ export class AbyssDocumentView extends FileView {
         this.controller.setTranslationActive?.(active);
         if (active && !wasActive) this.focusDocument();
         if (wasActive && !active) {
-          this.importOperation?.abort();
-          openingCopies.get(this.leaf)?.operation.abort();
           this.controller.setReadingMode?.(false);
           this.controller.checkpointReadingPosition?.();
         }
@@ -379,8 +377,8 @@ export class AbyssDocumentView extends FileView {
   private handleOpenFailure(file: TFile, cause: unknown): void {
     const reason = cause instanceof Error ? cause.message : 'Unknown failure.';
     const pendingCopy = openingCopies.get(this.leaf);
-    if (pendingCopy?.file === file) {
-      pendingCopy.failure = reason;
+    if (pendingCopy?.file === file && pendingCopy.view === this) {
+      pendingCopy.failure = { reason, generation: this.loadGeneration };
       return;
     }
     if (cause instanceof DocumentImportOffer) {
@@ -490,6 +488,28 @@ export class AbyssDocumentView extends FileView {
     });
   }
 
+  // The initiating view can unload before the replacement exists. This listener
+  // belongs to the operation through the entire leaf transition and verification.
+  private watchImport(operation: AbortController): Component {
+    const watcher = new Component();
+    watcher.load();
+    watcher.registerEvent(
+      this.app.workspace.on('active-leaf-change', (leaf) => {
+        if (leaf !== this.leaf) operation.abort();
+      }),
+    );
+    return watcher;
+  }
+
+  private requireActiveImport(operation: AbortController, view: AbyssDocumentView): void {
+    operation.signal.throwIfAborted();
+    if (
+      this.leaf.view !== view ||
+      this.app.workspace.getActiveViewOfType(AbyssDocumentView) !== view
+    )
+      throw new Error('The active document changed.');
+  }
+
   private async runImport(
     offer: DocumentImportOffer,
     operation: AbortController,
@@ -497,19 +517,19 @@ export class AbyssDocumentView extends FileView {
     status: HTMLElement,
   ): Promise<void> {
     let pending: OpeningCopy | undefined;
+    const watcher = this.watchImport(operation);
     let stage = 'open the copy';
     try {
       const copy = await offer.run(operation.signal, ownerWindow(this.contentEl));
       pending = { file: copy.file, operation };
-      operation.signal.throwIfAborted();
-      if (this.leaf.view !== this || this.file?.path !== offer.path)
-        throw new Error('The active document changed.');
+      this.requireActiveImport(operation, this);
+      if (this.file?.path !== offer.path) throw new Error('The active document changed.');
       this.importOperation = null;
       openingCopies.set(this.leaf, pending);
-      await this.openCopy(pending);
+      const mounted = await this.openCopy(pending);
       if (trash) {
         stage = 'move the original to local trash';
-        operation.signal.throwIfAborted();
+        this.requireActiveImport(operation, mounted);
         await copy.trashOriginal(operation.signal);
       }
     } catch (cause) {
@@ -522,12 +542,13 @@ export class AbyssDocumentView extends FileView {
         aborted: operation.signal.aborted,
       });
     } finally {
+      watcher.unload();
       if (pending?.view?.importOperation === operation) pending.view.importOperation = null;
       if (openingCopies.get(this.leaf) === pending) openingCopies.delete(this.leaf);
     }
   }
 
-  private async openCopy(pending: OpeningCopy): Promise<void> {
+  private async openCopy(pending: OpeningCopy): Promise<AbyssDocumentView> {
     await this.leaf.openFile(pending.file);
     pending.operation.signal.throwIfAborted();
     const view = pending.view;
@@ -537,21 +558,35 @@ export class AbyssDocumentView extends FileView {
       view.file !== pending.file ||
       view.openedGeneration !== view.loadGeneration
     )
-      throw new Error(pending.failure ?? 'The new document did not open.');
+      throw new Error(pending.failure?.reason ?? 'The new document did not open.');
+    return view;
   }
 
   private reportImport(error: ImportFailure): void {
     const { offer, pending, status, cause, aborted } = error;
     const { message, cancelled } = this.importMessage(error);
     if (this.contentEl.contains(status)) status.textContent = message;
-    else if (!aborted && pending?.failure !== undefined) pending.view?.renderOpenFailure(message);
-    else if (!cancelled) new Notice(message);
+    else if (!cancelled && !this.renderCopyFailure(pending, message)) new Notice(message);
     if (!aborted)
       console.error('[abyss-documents] Document conversion failed', {
         path: offer.path,
         destination: offer.destination,
         cause,
       });
+  }
+
+  private renderCopyFailure(pending: OpeningCopy | undefined, message: string): boolean {
+    if (pending === undefined) return false;
+    const view = pending.view;
+    if (
+      view === undefined ||
+      this.leaf.view !== view ||
+      view.file !== pending.file ||
+      view.loadGeneration !== pending.failure?.generation
+    )
+      return false;
+    view.renderOpenFailure(message);
+    return true;
   }
 
   private importMessage({ aborted, pending, offer, cause, stage }: ImportFailure): {
@@ -561,7 +596,7 @@ export class AbyssDocumentView extends FileView {
     const reason = cause instanceof Error ? cause.message : 'Conversion failed.';
     if (pending !== undefined)
       return {
-        message: `Created ${offer.destination}. Kept ${offer.path}. Could not ${stage}. ${reason}`,
+        message: `Created ${offer.destination}. Kept ${offer.path}. Could not ${stage}. ${pending.failure?.reason ?? reason}`,
         cancelled: false,
       };
     const cancelled = aborted && !(cause instanceof DocumentImportError && cause.creationStarted);
