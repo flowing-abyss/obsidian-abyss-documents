@@ -2128,3 +2128,17 @@
 .abyss-documents:is(.is-phone *) .abyss-txt .cm-content {
   padding-block-end: var(--abyss-txt-bottom);
 }
+
+/* The translation sheet is positioned against the visual viewport, which
+   includes the native gesture area and Obsidian's floating phone controls. */
+.abyss-documents[data-abyss-document]:is(.is-mobile *)[data-text-editor]
+  > [data-presentation='sheet'][data-translation-only] {
+  margin-block-end: max(
+    0px,
+    var(--abyss-txt-inset, var(--safe-area-inset-bottom, 0px)) - var(--keyboard-height, 0px)
+  );
+}
+
+.abyss-documents[data-abyss-document]:is(.is-phone.is-floating-nav *)[data-text-editor] {
+  --abyss-txt-inset: calc(var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px));
+}

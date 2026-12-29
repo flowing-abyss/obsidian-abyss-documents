@@ -10194,6 +10194,7 @@ describe('plain text editing', () => {
     const r = await mount();
     expect(r.controller.canSaveDocument()).toBe(true);
     expect(r.controller.editsText()).toBe(true);
+    expect(r.shell.created.root.hasAttribute('data-text-editor')).toBe(true);
     expect(r.host.querySelector('[data-control=text-edit]')?.getAttribute('aria-pressed')).toBe(
       'true',
     );

@@ -1004,6 +1004,7 @@ export class ReaderController {
     if (viewport.textEditor === undefined) return;
     if (!this.editsText() || this.nativeSaveSession === null)
       throw new Error('Text saving is unavailable.');
+    shell.root.dataset['textEditor'] = '';
     shell.toolbar.setEditing(viewport.textEditor.editing);
   }
 
