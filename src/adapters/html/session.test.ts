@@ -140,6 +140,26 @@ it('reuses verified generated wrappers on readback but detects a modified wrappe
   }
 });
 
+it('allows interruption between the source probe and the final wrapper verification', async () => {
+  const session = await fixture().open();
+  const save = session.createNativeEditableSession(vi.fn());
+  const controller = new AbortController();
+  save.edit([mark]);
+  const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+  try {
+    const pending = save.prepare(1, controller.signal);
+    const beforeAbort = parse.mock.calls.length;
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(beforeAbort).toBeLessThan(2);
+    expect(save.isDirty).toBe(true);
+    await save.prepare(1, signal);
+  } finally {
+    parse.mockRestore();
+    await session.close();
+  }
+});
+
 it('retains the comment without targeting a duplicate at the stale offset', async () => {
   const paragraph = `<p>${'a'.repeat(30)}target${'b'.repeat(30)}</p>`;
   const { open, readBinary } = fixture(paragraph);

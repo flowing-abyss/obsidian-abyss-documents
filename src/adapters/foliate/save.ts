@@ -191,7 +191,8 @@ export class BookSave<A> implements NativeEditableSaveSession {
     if (snapshot === undefined) throw new Error('Unknown book revision.');
     const { position, marks } = snapshot;
     const baseToken = this.baseToken;
-    const bytes = this.format.write(this.archive, position, marks);
+    const bytes = await this.format.write(this.archive, position, marks, signal);
+    signal.throwIfAborted();
     const reopened = this.format.parse(bytes, this.archive);
     const saved = this.format.state(reopened);
     const expected = new Map(marks.map((m) => [m.id, m]));

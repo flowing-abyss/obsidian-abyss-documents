@@ -46,21 +46,21 @@ function read(input: string | Uint8Array): HtmlSource {
 describe('HTML source', () => {
   it.each(['a < b > c', '< 42', '3 < 5', 'x<2', 'one <'])(
     'preserves literal comparisons in text: %s',
-    (exact) => {
+    async (exact) => {
       const input = `<p>${exact}</p>`;
       const mark = { ...a, start: 0, end: exact.length, exact, prefix: '', suffix: '' };
-      const saved = read(input).write(position, [mark]);
+      const saved = await read(input).write(position, [mark]);
       const parsed = project(decoder.decode(saved));
       expect(Array.from(parsed.querySelectorAll('mark'), (el) => el.textContent).join('')).toBe(
         exact,
       );
-      expect(decoder.decode(read(saved).write(null, []))).toBe(input);
+      expect(decoder.decode(await read(saved).write(null, []))).toBe(input);
     },
   );
 
-  it('splits overlapping portable highlights at links and restores every original byte', () => {
+  it('splits overlapping portable highlights at links and restores every original byte', async () => {
     const source = read(original);
-    const bytes = source.write(position, [a, b]);
+    const bytes = await source.write(position, [a, b]);
     const html = decoder.decode(bytes);
     expect(html).toContain('<mark>old</mark>');
     expect(html).toContain('&amp;B</mark></i></a>');
@@ -80,55 +80,55 @@ describe('HTML source', () => {
     });
     expect(reopened.samePublication(source)).toBe(true);
     expect(source.samePublication(read(decoder.decode(original).slice(1)))).toBe(false);
-    const underneath = reopened.write(null, [a]);
+    const underneath = await reopened.write(null, [a]);
     expect(
       project(decoder.decode(underneath)).querySelector('i mark')?.getAttribute('style'),
     ).toContain(a.color);
-    expect(Array.from(read(underneath).write(null, []))).toEqual(Array.from(original));
+    expect(Array.from(await read(underneath).write(null, []))).toEqual(Array.from(original));
   });
 
   it.each([
     ['<p>Cross the <strong>blue</strong> bridge', 'Cross the blue bridge'],
     ['<pre>\r\nCross the <b>blue</b>\r\n bridge', 'Cross the blue\n bridge'],
     ['<p>Cross the > blue &unknown; bridge', 'Cross the > blue &unknown; bridge'],
-  ])('includes whitespace by an inline boundary in %s', (input, exact) => {
+  ])('includes whitespace by an inline boundary in %s', async (input, exact) => {
     const source = read(input);
-    const saved = source.write(null, [
+    const saved = await source.write(null, [
       { ...a, start: 0, end: exact.length, prefix: '', exact, suffix: '' },
     ]);
     const doc = project(decoder.decode(saved));
     expect(Array.from(doc.querySelectorAll('mark'), (mark) => mark.textContent).join('')).toBe(
       exact,
     );
-    expect(read(saved).write(null, [])).toEqual(encoder.encode(input));
+    expect(await read(saved).write(null, [])).toEqual(encoder.encode(input));
   });
 
-  it('does not mistake prose or another reader’s attribute for ownership', () => {
+  it('does not mistake prose or another reader’s attribute for ownership', async () => {
     const input =
       '<p data-abyss-identifier="foreign">Abyss uses data-abyss-id and abyss-documents:reader:1: in HTML.';
-    const saved = read(input).write(position, []);
-    expect(read(saved).write(null, [])).toEqual(encoder.encode(input));
+    const saved = await read(input).write(position, []);
+    expect(await read(saved).write(null, [])).toEqual(encoder.encode(input));
   });
 
-  it('updates only the trailer when reading further', () => {
-    const saved = read(original).write(null, [a]);
-    const next = read(saved).write(position, [a]);
+  it('updates only the trailer when reading further', async () => {
+    const saved = await read(original).write(null, [a]);
+    const next = await read(saved).write(position, [a]);
     expect(decoder.decode(saved).split('<!--abyss-')[0]).toBe(
       decoder.decode(next).split('<!--abyss-')[0],
     );
-    const cleared = read(next).write(position, []);
+    const cleared = await read(next).write(position, []);
     expect(read(cleared).state.position).toBe(position);
-    expect(read(cleared).write(null, [])).toEqual(original);
+    expect(await read(cleared).write(null, [])).toEqual(original);
   });
 
-  it('supports tightly adjacent anchors, numeric references and leading text', () => {
+  it('supports tightly adjacent anchors, numeric references and leading text', async () => {
     const raw = 'A&#x1F604;&#38;C\r\nD</body></html>';
-    const saved = read(raw).write(null, [
+    const saved = await read(raw).write(null, [
       { ...a, start: 0, end: 2, exact: 'A😄', prefix: '', suffix: '&C\nD' },
       { ...b, start: 2, end: 6, exact: '&C\nD', prefix: 'A😄', suffix: '' },
     ]);
     expect(decoder.decode(saved)).toContain('A&#x1F604;</mark><mark');
-    expect(read(saved).write(null, [])).toEqual(encoder.encode(raw));
+    expect(await read(saved).write(null, [])).toEqual(encoder.encode(raw));
   });
 
   it.each([
@@ -139,15 +139,15 @@ describe('HTML source', () => {
     '<textarea>unfinished',
     '<script>unfinished',
     '<mark data-abyss-id="other">x</mark>',
-  ])('locks damaged or unsupported files ending in %s', (tail) => {
+  ])('locks damaged or unsupported files ending in %s', async (tail) => {
     const source = read(`<p>Text${tail}`);
     expect(source.state.marksWritable).toBe(false);
     expect(source.state.positionWritable).toBe(false);
-    expect(() => source.write(position, [])).toThrow();
+    await expect(source.write(position, [])).rejects.toThrow();
   });
 
-  it('locks stale anchors, duplicate records, forged and misplaced tags without losing valid comments', () => {
-    const html = decoder.decode(read(original).write(null, [a]));
+  it('locks stale anchors, duplicate records, forged and misplaced tags without losing valid comments', async () => {
+    const html = decoder.decode(await read(original).write(null, [a]));
     const i = html.indexOf('<!--abyss-documents:');
     const wrapper = html.slice(html.indexOf('<mark data'), html.indexOf('</mark></i>') + 7);
     for (const changed of [
@@ -166,10 +166,10 @@ describe('HTML source', () => {
     expect(read(`${html}\n`).state.positionWritable).toBe(false);
   });
 
-  it('neutralizes stale owned highlights in the read-only projection and leaves other markup intact', () => {
+  it('neutralizes stale owned highlights in the read-only projection and leaves other markup intact', async () => {
     const source = read('<p>blue <mark>old</mark>');
     const mark = { ...a, start: 0, end: 4, exact: 'blue', prefix: '', suffix: ' old' };
-    const saved = decoder.decode(source.write(position, [mark]));
+    const saved = decoder.decode(await source.write(position, [mark]));
     const edited = saved
       .replace('blue', 'pink')
       .replace(
@@ -186,24 +186,24 @@ describe('HTML source', () => {
       'foreign',
       'custom',
     ]);
-    expect(() => stale.write(null, [])).toThrow();
+    await expect(stale.write(null, [])).rejects.toThrow();
     expect(decoder.decode(bytes)).toBe(edited);
   });
 
-  it('protects the original when an edit extends the context past the old end', () => {
+  it('protects the original when an edit extends the context past the old end', async () => {
     const source = read('<p>hello</p>');
     const mark = { ...a, start: 0, end: 5, exact: 'hello', prefix: '', suffix: '' };
-    const saved = decoder.decode(source.write(position, [mark]));
+    const saved = decoder.decode(await source.write(position, [mark]));
     const changed = read(saved.replace('</p>', '</p><p>world</p>'));
     expect(changed.state.marks).toEqual([mark]);
     expect(changed.state.marksWritable).toBe(false);
     expect(changed.state.positionWritable).toBe(false);
   });
 
-  it('reuses only a verified projection of the identical marked document', () => {
-    const bytes = read(original).write(null, [a, b]);
+  it('reuses only a verified projection of the identical marked document', async () => {
+    const bytes = await read(original).write(null, [a, b]);
     const source = read(bytes);
-    const moved = source.write(position, [a, b]);
+    const moved = await source.write(position, [a, b]);
     const copy = new HtmlSource(moved, project, source);
     expect(copy.doc).toBe(source.doc);
     expect(copy.state.position).toBe(position);
@@ -217,10 +217,10 @@ describe('HTML source', () => {
     expect(new HtmlSource(moved, project, stale).doc).not.toBe(stale.doc);
   });
 
-  it('rejects invalid positions, unsafe values and stale anchor writes', () => {
+  it('rejects invalid positions, unsafe values and stale anchor writes', async () => {
     const source = read(original);
     for (const invalid of ['html:2:3:12345678:0', 'html:1:4:ffffabcd:10001', 'bad']) {
-      expect(() => source.write(invalid, [])).toThrow();
+      await expect(source.write(invalid, [])).rejects.toThrow();
     }
     for (const change of [
       { color: '" x="' },
@@ -230,15 +230,15 @@ describe('HTML source', () => {
       { suffix: '!' },
       { exact: 'changed' },
     ]) {
-      expect(() => source.write(null, [{ ...a, ...change }])).toThrow();
+      await expect(source.write(null, [{ ...a, ...change }])).rejects.toThrow();
     }
     expect(() => read(new Uint8Array([0xff]))).toThrow(/UTF-8/u);
   });
 
   it.each(['<textarea>A</textarea>', '<svg><text>A</text></svg>', '<p>&fjlig;'])(
     'never writes inside unsafe contexts or half of an entity %s',
-    (raw) => {
-      expect(() =>
+    async (raw) => {
+      await expect(
         read(raw).write(null, [
           {
             ...a,
@@ -249,7 +249,7 @@ describe('HTML source', () => {
             suffix: '',
           },
         ]),
-      ).toThrow();
+      ).rejects.toThrow();
     },
   );
 });

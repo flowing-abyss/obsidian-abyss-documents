@@ -163,8 +163,12 @@ function intersect(
   return next;
 }
 
+// The clean detached document is immutable and shared across verified saves.
+const locationsByDocument = new WeakMap<Document, Probe[]>();
+
 function fragments(publication: Publication, chars: string[], runs: Span[]): Fragment[] {
-  const locations = probes(publication, chars);
+  const locations = locationsByDocument.get(publication.doc) ?? probes(publication, chars);
+  locationsByDocument.set(publication.doc, locations);
   const result: Fragment[] = [];
   let next = 0;
   for (const [index, probe] of locations.entries()) {
@@ -237,8 +241,7 @@ function verifyDom(doc: Document, parts: Fragment[], clean: Document): void {
 export function renderFragments(
   publication: Publication,
   marks: readonly EpubMark[],
-  inspect: (marked: string) => Document,
-): string {
+): { html: string; verify: (doc: Document) => void } {
   const chars = Array.from(publication.doc.body.textContent);
   const runs = spans(chars, marks);
   const parts = fragments(publication, chars, runs);
@@ -257,6 +260,10 @@ export function renderFragments(
   }
   const html = chunks.join('') + publication.html.slice(previous);
   check(stripFragments(html) === publication.html);
-  verifyDom(inspect(html), parts, publication.doc);
-  return html;
+  return {
+    html,
+    verify: (doc) => {
+      verifyDom(doc, parts, publication.doc);
+    },
+  };
 }

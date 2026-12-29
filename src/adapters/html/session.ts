@@ -102,7 +102,7 @@ const htmlFormat: BookFormat<HtmlSource> = {
       marks: state.marks.map((mark) => ({ ...mark, source: '' })),
     };
   },
-  write: (source, position, marks) => source.write(position, marks),
+  write: (source, position, marks, signal) => source.write(position, marks, signal),
   same: (left, right) => left.samePublication(right),
 };
 

@@ -19,7 +19,12 @@ export interface BookFormat<A> {
   parse(bytes: Uint8Array, previous?: A): A;
   open(archive: A): Promise<FoliateBook>;
   state(archive: A): EpubState;
-  write(archive: A, position: string | null, marks: readonly EpubMark[]): Uint8Array;
+  write(
+    archive: A,
+    position: string | null,
+    marks: readonly EpubMark[],
+    signal: AbortSignal,
+  ): Uint8Array | Promise<Uint8Array>;
   same(a: A, b: A): boolean;
   versions?(archive: A): Map<string, string>;
 }

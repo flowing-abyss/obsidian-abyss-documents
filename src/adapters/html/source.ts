@@ -101,9 +101,18 @@ function verifySource(
   if (data.marks.length === 0) {
     check(html === marked && doc.querySelector('[data-abyss-id]') === null);
   } else {
-    check(renderFragments({ html, project, doc: clean }, data.marks, () => doc) === marked);
+    const result = renderFragments({ html, project, doc: clean }, data.marks);
+    check(result.html === marked);
+    result.verify(doc);
   }
   return { html, clean };
+}
+
+async function yieldForInput(signal?: AbortSignal): Promise<void> {
+  const scheduler = (window as { scheduler?: { yield(): Promise<void> } }).scheduler;
+  if (typeof scheduler?.yield === 'function') await scheduler.yield();
+  else await new Promise<void>((done) => window.setTimeout(done, 0));
+  signal?.throwIfAborted();
 }
 
 export class HtmlSource {
@@ -171,7 +180,11 @@ export class HtmlSource {
     return this.bom === other.bom && this.html === other.html;
   }
 
-  write(position: string | null, marks: readonly EpubMark[]): Uint8Array {
+  async write(
+    position: string | null,
+    marks: readonly EpubMark[],
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
     if (!this.state.marksWritable) {
       throw new Error('This HTML snapshot is read-only.');
     }
@@ -179,15 +192,15 @@ export class HtmlSource {
     let html = this.marked;
     const saved = JSON.stringify(marks);
     if (this.saved !== saved) {
-      html =
-        marks.length === 0
-          ? this.html
-          : renderFragments(
-              { html: this.html, project: this.project, doc: this.doc },
-              marks,
-              (marked) => terminal(marked, comment, this.project),
-            );
-      if (marks.length > 0) this.rendered = { marked: html, saved };
+      html = this.html;
+      if (marks.length > 0) {
+        const result = renderFragments({ html, project: this.project, doc: this.doc }, marks);
+        await yieldForInput(signal);
+        result.verify(terminal(result.html, comment, this.project));
+        await yieldForInput(signal);
+        html = result.html;
+        this.rendered = { marked: html, saved };
+      }
     }
     return new TextEncoder().encode(this.bom + html + comment);
   }
