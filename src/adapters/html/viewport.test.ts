@@ -358,7 +358,9 @@ it('supports legacy WebView carets and skips sticky chrome when sampling', async
 
 it('tracks late layout changes and flushes before hide and disposal', async () => {
   const observe = vi.fn(),
-    disconnect = vi.fn();
+    disconnect = vi.fn(),
+    watchBody = vi.fn(),
+    releaseBody = vi.fn();
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -366,10 +368,22 @@ it('tracks late layout changes and flushes before hide and disposal', async () =
       disconnect = disconnect;
     },
   );
-  const { view, mount, layout } = setup();
+  const { view, mount, layout, attached } = setup();
+  const attach = attached.getMockImplementation();
+  if (attach === undefined) throw new Error();
+  attached.mockImplementation((doc, index, frame) => {
+    attach(doc, index, frame);
+    Object.defineProperty(doc.defaultView, 'ResizeObserver', {
+      value: class {
+        observe = watchBody;
+        disconnect = releaseBody;
+      },
+    });
+  });
   const { frame, root, win, doc } = await mount();
   expect(observe).toHaveBeenCalledWith(frame);
-  expect(observe).toHaveBeenCalledWith(doc.body);
+  expect(observe).not.toHaveBeenCalledWith(doc.body);
+  expect(watchBody).toHaveBeenCalledWith(doc.body);
   const removed = vi.fn();
   view.onEvent(removed)();
   await view.goToFraction(0.8);
@@ -389,6 +403,7 @@ it('tracks late layout changes and flushes before hide and disposal', async () =
   root.scrollTop = 100;
   await view.destroy();
   expect(disconnect).toHaveBeenCalled();
+  expect(releaseBody).toHaveBeenCalled();
   expect(view.readingAnchor?.address).toMatch(/:2500$/u);
   root.scrollTop = 150;
   doc.dispatchEvent(new Event('scroll'));

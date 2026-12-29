@@ -162,7 +162,6 @@ export class HtmlViewport implements DocumentViewport {
     this.emit({ type: 'reading-tap', count });
   });
   private surface: Surface | null = null;
-  private observer: ResizeObserver | null = null;
   private anchor: TextLocation | null = null;
   private target: Destination = { element: null, fraction: 0, gap: inset };
   private lastTop = 0;
@@ -305,11 +304,20 @@ export class HtmlViewport implements DocumentViewport {
     owner.addEventListener('visibilitychange', scroll, options);
     doc.defaultView?.addEventListener('resize', layout, options);
     doc.addEventListener('load', layout, { ...options, capture: true });
-    const Observer = owner.defaultView?.ResizeObserver;
-    if (Observer !== undefined) {
-      this.observer = new Observer(layout);
-      this.observer.observe(frame);
-      this.observer.observe(doc.body);
+    // Cross-document observations can leave pending resize notifications
+    // when the tab detaches. Each target belongs to its own window.
+    for (const target of [frame, doc.body]) {
+      const Observer = target.ownerDocument.defaultView?.ResizeObserver;
+      if (Observer === undefined) continue;
+      const observer = new Observer(layout);
+      observer.observe(target);
+      abort.signal.addEventListener(
+        'abort',
+        () => {
+          observer.disconnect();
+        },
+        { once: true },
+      );
     }
   }
 
@@ -550,7 +558,6 @@ export class HtmlViewport implements DocumentViewport {
       this.capture();
     });
     this.listeners.clear();
-    this.observer?.disconnect();
     this.surface?.abort.abort();
     this.nav.cancel();
     this.taps.cancel();
