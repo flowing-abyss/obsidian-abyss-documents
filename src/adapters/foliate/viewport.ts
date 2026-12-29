@@ -32,6 +32,29 @@ const bookDefaults =
   ':where(html){font-family:serif}' +
   ':where(span:not([hidden]):has(p,div,section,blockquote,h1,h2,h3,h4,h5,h6)){display:block}';
 
+// A wrapping space can have zero-width boxes in both columns. Foliate expands
+// a caret by just one code unit and falls back to the first box. Include the
+// next character so it can pick the first box with width on the new page.
+function readingTarget(target: BookTarget): BookTarget {
+  const { anchor } = target;
+  if (typeof anchor !== 'function') return target;
+  return {
+    ...target,
+    anchor(doc) {
+      const range = anchor(doc);
+      if (range != null && typeof range !== 'number' && 'collapsed' in range && range.collapsed) {
+        const { startContainer, startOffset } = range;
+        const text = startContainer.nodeValue;
+        if (text !== null) {
+          const prefix = /^[\s\u200b]*.?/u.exec(text.slice(startOffset))?.[0] ?? '';
+          range.setEnd(startContainer, startOffset + prefix.length);
+        }
+      }
+      return range;
+    },
+  };
+}
+
 interface Relocation {
   index: number;
   fraction: number;
@@ -323,7 +346,10 @@ export class FoliateViewport implements DocumentViewport {
     if (options?.passive === true) mode = 'passive';
     else if (location.coordinateSpace === 'text' && location.address.startsWith('mark:'))
       mode = 'mark';
-    return this.enqueue((renderer) => renderer.goTo(this.destination(location)), mode);
+    return this.enqueue((renderer) => {
+      const target = this.destination(location);
+      return renderer.goTo(this.fixed ? target : readingTarget(target));
+    }, mode);
   }
   private destination(location: DocumentLocation): BookTarget {
     if (location.coordinateSpace !== 'text') return { index: location.pageIndex };

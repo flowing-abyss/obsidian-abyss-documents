@@ -421,6 +421,19 @@ it.each(['section section', 'h3', 'h3 .line'])(
   },
 );
 
+it('keeps a page starting with a non-breaking space on its own paragraph', async () => {
+  const book = openFb2(root('<body><section><p>Here</p><p>&#160;</p><p>Next</p></section></body>'));
+  const doc = await section(book).createDocument();
+  const paragraph = doc.querySelectorAll('p')[1];
+  if (paragraph == null) throw new Error('Missing paragraph.');
+  const sample = doc.createRange();
+  sample.setStart(paragraph, 0);
+  const restored = anchor(book.resolveHref(point(book, 0, sample)))(doc);
+  if (!(restored instanceof Range)) throw new Error('Missing caret.');
+  expect(restored.startContainer).toBe(paragraph.firstChild);
+  expect(restored.startOffset).toBe(0);
+});
+
 it('keeps a text caret at the end of a paragraph before inter-block indentation', async () => {
   const book = openFb2(root('<body><section><p>Here</p>\n   <p>Next</p></section></body>'));
   const doc = await section(book).createDocument();

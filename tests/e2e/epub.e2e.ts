@@ -2,6 +2,7 @@ import { browser, expect } from '@wdio/globals';
 import { beforeEach, describe, it } from 'mocha';
 import { Key } from 'webdriverio';
 import { sampleBook } from '../../src/adapters/foliate/fixture.test-support.js';
+import type { DocumentViewport } from '../../src/document-core/document.js';
 
 import {
   captureAnnotationSaveBaseline,
@@ -170,7 +171,48 @@ describe('Reading an offline book', () => {
     await frame.waitForExist({ reverse: true });
   });
 
+  const page = async () =>
+    browser.execute(() => {
+      const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+      const el = host?.contentDocument?.querySelector<Element & { page: number }>(
+        'foliate-paginator',
+      );
+      return el?.page ?? 0;
+    });
+
   for (const format of bookFormats) {
+    it(`${format} restores each page when a paragraph wraps across columns`, async () => {
+      const bytes = twoChapters(format, 'Through the woods and over the river. '.repeat(1000));
+      await browser.executeObsidian(
+        async ({ app }, name, data) => {
+          const file = await app.vault.createBinary(name, Uint8Array.from(data).buffer);
+          await app.workspace.getLeaf(false).openFile(file, { active: true });
+        },
+        `Documents/Wrapped.${format}`,
+        Array.from(bytes),
+      );
+      await browser.waitUntil(async () => (await page()) === 1);
+      const pages = await browser.executeObsidian(async ({ app }) => {
+        const view = app.workspace.getMostRecentLeaf()?.view as unknown as {
+          controller: { viewport: DocumentViewport };
+        };
+        const { viewport } = view.controller;
+        const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+        const renderer = frame?.contentDocument?.querySelector<Element & { page: number }>(
+          'foliate-paginator',
+        );
+        const restored = [];
+        for (let i = 0; i < 5; i++) {
+          await viewport.turn?.(1);
+          const position = viewport.readingAnchor;
+          if (position == null) throw new Error('Missing reading position');
+          await viewport.goTo(position, { passive: true });
+          restored.push(renderer?.page);
+        }
+        return restored;
+      });
+      expect(pages).toEqual([2, 3, 4, 5, 6]);
+    });
     it(`${format} dismisses a selection in one click, turns from both margins and tracks fragments in the same chapter`, () =>
       checkMargins(format));
     it(`${format} saves on switching to a note and skips unchanged tab switches`, () =>
@@ -191,13 +233,6 @@ describe('Reading an offline book', () => {
       Array.from(bytes),
       `Documents/Trails.${format}`,
     );
-    const page = async () =>
-      browser.execute(() => {
-        const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
-        const el = host?.contentDocument?.querySelector('foliate-paginator') as
-          (Element & { page: number }) | null;
-        return el?.page ?? 0;
-      });
     await browser.waitUntil(async () => (await page()) === 1);
     const points = await browser.execute(() => {
       const host = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');

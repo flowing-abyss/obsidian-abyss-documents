@@ -175,8 +175,13 @@ function resolve(
   }
   let range = textRange(doc, atEnd ? start - 1 : start, start);
   // At the end of a paragraph textRange prefers the next text node, which
-  // may only contain whitespace between blocks and have no layout box.
-  if (start > 0 && range.startOffset === 0 && range.startContainer.nodeValue?.trim() === '') {
+  // may only contain XML indentation. A non-breaking space, however, can
+  // occupy a paragraph of its own at the start of the next page.
+  if (
+    start > 0 &&
+    range.startOffset === 0 &&
+    /^[ \t\r\n]+$/u.test(range.startContainer.nodeValue ?? '')
+  ) {
     range = textRange(doc, start - 1, start);
   }
   range.collapse(false);

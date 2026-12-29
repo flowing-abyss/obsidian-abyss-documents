@@ -10,7 +10,7 @@ import { EpubArchive } from './epub-archive.js';
 import { sampleBook } from './fixture.test-support.js';
 import { followReference } from './footnotes.js';
 import { Navigation } from './navigation.js';
-import { openPublication } from './publication.js';
+import { openPublication, point } from './publication.js';
 import { BookSave } from './save.js';
 import { FoliateViewport } from './viewport.js';
 
@@ -111,6 +111,29 @@ async function setup(layout = 'reflowable', text = 'hello 🌙 world', second?: 
   }
   return { view, events, host, book, frame, pane, chapter, save };
 }
+
+it.each([
+  ['  word', '  w'],
+  ['\u200b🌙', '\u200b🌙'],
+  ['Z', 'Z'],
+])('gives the paginator a complete character after a wrap before %j', async (suffix, expected) => {
+  const { view, pane, chapter, book } = await setup('reflowable', `Here${suffix}`);
+  const doc = chapter();
+  const text = doc.querySelector('p')?.firstChild;
+  if (text == null) throw new Error('Missing text');
+  const range = doc.createRange();
+  range.setStart(text, 4);
+  const address = point(book, 0, range);
+  const navigate = vi.spyOn(pane, 'goTo').mockResolvedValue();
+  await view.goTo({ coordinateSpace: 'text', section: 0, address }, { passive: true });
+  const anchor = navigate.mock.calls[0]?.[0].anchor;
+  if (typeof anchor !== 'function') throw new Error('Missing anchor');
+  const restored = anchor(doc);
+  if (restored == null || typeof restored === 'number' || !('startContainer' in restored))
+    throw new Error('Missing range');
+  expect(restored.startOffset).toBe(4);
+  expect(restored.toString()).toBe(expected);
+});
 
 it('does not save passive layout changes and navigates to an address without physical pages', async () => {
   const { view, events } = await setup();
