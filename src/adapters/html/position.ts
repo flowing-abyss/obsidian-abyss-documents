@@ -34,27 +34,47 @@ function caret(doc: Document, x: number, y: number): Range | null {
 
 export const inset = 12;
 
-function floating(node: Node): boolean {
+export function scrollBox(root: HTMLElement): {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+  scale: number;
+} {
+  if (root === root.ownerDocument.documentElement)
+    return { top: 0, left: 0, width: root.clientWidth, height: root.clientHeight, scale: 1 };
+  const { top, left, width, height } = root.getBoundingClientRect();
+  const scale = root.offsetHeight > 0 ? height / root.offsetHeight : 1;
+  return {
+    top: top + root.clientTop * scale,
+    left: left + root.clientLeft * scale,
+    width,
+    height,
+    scale,
+  };
+}
+
+function floating(node: Node, root: HTMLElement): boolean {
   const win = node.ownerDocument?.defaultView;
-  for (let el = node.parentElement; el !== null; el = el.parentElement) {
+  for (let el = node.parentElement; el !== null && el !== root; el = el.parentElement) {
     const position = win?.getComputedStyle(el).position;
     if (position === 'sticky' || position === 'fixed') return true;
   }
   return false;
 }
 
-function visibleText(doc: Document): Range | undefined {
-  const { clientWidth, clientHeight } = doc.documentElement;
-  for (const y of [inset, 36, 72, clientHeight / 4]) {
+function visibleText(root: HTMLElement): Range | undefined {
+  const { left, top, width, height } = scrollBox(root);
+  for (const y of [inset, 36, 72, height / 4]) {
     for (const x of [0.5, 0.3, 0.7]) {
-      const range = caret(doc, x * clientWidth, y);
-      if (range?.startContainer.nodeType !== 3) continue;
+      const range = caret(root.ownerDocument, left + x * width, top + y);
+      if (range?.startContainer.nodeType !== 3 || !root.contains(range.startContainer)) continue;
       const rect = range.getBoundingClientRect();
       if (
         rect.height > 0 &&
-        rect.bottom > 0 &&
-        rect.top < clientHeight &&
-        !floating(range.startContainer)
+        rect.bottom > top &&
+        rect.top < top + height &&
+        !floating(range.startContainer, root)
       )
         return range;
     }
@@ -95,8 +115,8 @@ export class HtmlPositions {
       crc: this.context(units),
     };
   }
-  sample(fraction: number): { address: string; range: Range | undefined } {
-    const range = visibleText(this.doc);
+  sample(fraction: number, root: HTMLElement): { address: string; range: Range | undefined } {
+    const range = visibleText(root);
     // End of text is reserved for image-only views, which resume by fraction.
     const { offset, crc } =
       range === undefined ? { offset: this.length, crc: '00000000' } : this.locate(range);

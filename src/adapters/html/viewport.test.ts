@@ -55,14 +55,14 @@ function setup(start: TextLocation | null = null, writable = true) {
     await view.destroy();
     host.remove();
   });
-  const layout = { height: 1100, top: 412 };
+  const layout = { height: 1100, top: 412, width: 500, clientHeight: 100 };
   const attach = marks.attach.bind(marks);
   const attached = vi.spyOn(marks, 'attach').mockImplementation((doc, index, frame) => {
     const win = doc.defaultView;
     if (win === null) throw new Error();
     Object.defineProperties(doc.documentElement, {
-      clientWidth: { value: 500 },
-      clientHeight: { value: 100 },
+      clientWidth: { value: layout.width },
+      clientHeight: { value: layout.clientHeight },
       scrollHeight: { get: () => layout.height },
     });
     const text = doc.querySelector('p')?.firstChild;
@@ -510,7 +510,7 @@ it('keeps the document at the top after moving back to the start, resizing and r
 });
 
 it.each(['mount', 'load'])(
-  'expands a full-height article on %s and keeps small embedded scrollers',
+  'uses a full-height article on %s without changing its layout or small scrollers',
   async (when) => {
     const { mount, attached, view, layout } = setup(point('html:1:5:12345678:5000'));
     layout.height = 100;
@@ -528,14 +528,14 @@ it.each(['mount', 'load'])(
         node.style.overflowY = 'auto';
         node.style.height = node === article ? '100vh' : '50px';
         Object.defineProperties(node, {
+          getBoundingClientRect: {
+            value: () => new DOMRect(0, 0, 500, node === article ? 100 : 50),
+          },
           clientWidth: { value: 500 },
           clientHeight: { value: node === article ? 100 : 50 },
           scrollHeight: { get: () => (ready ? 1100 : 100) },
         });
       }
-      Object.defineProperty(layout, 'height', {
-        get: () => (article.style.overflow === 'visible' ? 1100 : 100),
-      });
     });
     const { doc, root } = await mount();
     if (!ready) {
@@ -543,10 +543,11 @@ it.each(['mount', 'load'])(
       ready = true;
       doc.body.dispatchEvent(new Event('load'));
     }
-    expect(doc.querySelector('main')?.style.height).toBe('auto');
+    expect(doc.querySelector('main')?.style.height).toBe('100vh');
+    expect(doc.querySelector('main')?.scrollTop).toBe(500);
     expect(doc.querySelector('aside')?.style.height).toBe('50px');
     expect(doc.querySelector('aside')?.style.overflowY).toBe('auto');
-    expect(root.scrollTop).toBe(500);
+    expect(root.scrollTop).toBe(0);
     expect(view.readingAnchor).toBeNull();
   },
 );
@@ -567,7 +568,7 @@ it('stays exactly at the end on resize and reopen, even with text visible at the
   expect(restored.view.readingAnchor).toBeNull();
 });
 
-it('restores a native scroller when a clipping wrapper prevents root scrolling', async () => {
+it('retains the native scroller in a clipping wrapper', async () => {
   const { mount, layout, view } = setup();
   layout.height = 116;
   const { doc, root, win } = await mount();
@@ -582,6 +583,7 @@ it('restores a native scroller when a clipping wrapper prevents root scrolling',
   clip.append(article);
   doc.body.append(clip);
   Object.defineProperties(article, {
+    getBoundingClientRect: { value: () => new DOMRect(0, 0, 500, 100) },
     clientWidth: { value: 500 },
     clientHeight: { value: 100 },
     scrollHeight: { value: 1100 },
@@ -593,4 +595,109 @@ it('restores a native scroller when a clipping wrapper prevents root scrolling',
   expect(article.scrollTop).toBe(370);
   expect(root.scrollTop).toBe(0);
   expect(view.readingAnchor).toBeNull();
+});
+
+function nested(start: TextLocation | null = null) {
+  const f = setup(start);
+  const { layout, source } = f;
+  Object.assign(layout, { clientHeight: 832, height: 832, width: 1193 });
+  const clip = source.createElement('div');
+  clip.style.cssText = 'display:grid;height:100vh;overflow:hidden;background:black;color:white';
+  const panel = source.createElement('main');
+  panel.style.cssText = 'overflow-y:auto;height:704px';
+  panel.append(...Array.from(source.body.childNodes));
+  clip.append(panel);
+  source.body.append(clip);
+  const geometry = { top: 54, scale: 1, passage: 400, content: 2223 };
+  const attach = f.attached.getMockImplementation();
+  if (attach === undefined) throw new Error();
+  const caret = vi.fn();
+  f.attached.mockImplementation((doc, index, frame) => {
+    attach(doc, index, frame);
+    const main = doc.querySelector('main');
+    if (main === null) throw new Error();
+    Object.defineProperties(main, {
+      clientHeight: { value: 704 },
+      offsetHeight: { value: 704 },
+      clientWidth: { value: 933 },
+      scrollHeight: { get: () => geometry.content },
+      getBoundingClientRect: {
+        value: () => new DOMRect(260, geometry.top, 933 * geometry.scale, 704 * geometry.scale),
+      },
+    });
+    Object.defineProperty(doc, 'elementFromPoint', { value: () => main });
+    Object.defineProperty(layout, 'top', {
+      get: () => geometry.top + (geometry.passage - main.scrollTop) * geometry.scale + 12,
+    });
+    Object.defineProperty(doc, 'caretPositionFromPoint', {
+      value: caret.mockImplementation(() => ({
+        offsetNode: doc.querySelector('p')?.firstChild,
+        offset: 4,
+      })),
+    });
+  });
+  return { ...f, geometry, caret };
+}
+
+it('tracks an inset grid panel through non-bubbling scroll, zoom, jumps and reopen', async () => {
+  const { view, mount, events, geometry, caret } = nested();
+  const { doc, root, win } = await mount();
+  const panel = doc.querySelector('main');
+  if (panel === null) throw new Error();
+  expect(panel.style.height).toBe('704px');
+  events.mockClear();
+  panel.scrollTop = 400;
+  panel.dispatchEvent(new Event('scroll'));
+  expect(events).toHaveBeenCalledWith({
+    type: 'reading-progress',
+    fraction: 400 / 1519,
+    chapter: 'Here',
+  });
+  const anchor = view.readingAnchor;
+  expect(anchor?.address).toMatch(/^html:1:5:/u);
+  expect(caret).toHaveBeenCalledWith(726.5, 66);
+  geometry.top = 110;
+  geometry.scale = 1.25;
+  geometry.passage = 540;
+  view.setScale(1.25);
+  expect(panel.scrollTop).toBeCloseTo(540);
+  expect(view.readingAnchor).toBe(anchor);
+  await view.goToFraction(0);
+  expect(panel.scrollTop).toBe(0);
+  await view.goTo(point('#here'));
+  expect(panel.scrollTop).toBeCloseTo(540);
+  await view.turn(1);
+  expect(panel.scrollTop).toBeCloseTo(1173.6);
+  await view.goToFraction(1);
+  expect(panel.scrollTop).toBe(1519);
+  geometry.content = 2500;
+  win.dispatchEvent(new Event('resize'));
+  expect(panel.scrollTop).toBe(1796);
+  expect(root.scrollTop).toBe(0);
+  const restored = nested(anchor);
+  restored.geometry.passage = 701;
+  const second = await restored.mount();
+  expect(second.doc.querySelector('main')?.scrollTop).toBe(701);
+  expect(restored.view.readingAnchor).toBeNull();
+});
+
+it('retains the dominant panel on zoom out and bypasses smooth publisher scrolling for jumps', async () => {
+  const { view, mount, geometry } = nested();
+  const { doc } = await mount();
+  const panel = doc.querySelector('main');
+  if (panel === null) throw new Error();
+  panel.scrollTop = 400;
+  panel.dispatchEvent(new Event('scroll'));
+  const anchor = view.readingAnchor;
+  geometry.scale = 0.8;
+  geometry.passage = 350;
+  view.setScale(0.8);
+  expect(panel.scrollTop).toBeCloseTo(350);
+  expect(view.readingAnchor).toBe(anchor);
+  const scroll = vi.fn(({ top }: { top: number }) => {
+    panel.scrollTop = top;
+  });
+  Object.defineProperty(panel, 'scrollTo', { value: scroll });
+  await view.goToFraction(1);
+  expect(scroll).toHaveBeenCalledWith({ top: 1519, behavior: 'instant' });
 });

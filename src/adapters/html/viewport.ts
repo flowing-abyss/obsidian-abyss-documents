@@ -12,7 +12,7 @@ import { type FoliateBook, markSection } from '../foliate/book.js';
 import type { Navigation } from '../foliate/navigation.js';
 import type { BookEdits } from '../foliate/save.js';
 import { BookTap, ReadingTaps } from '../foliate/tap.js';
-import { HtmlPositions, inset, parseHtmlPosition } from './position.js';
+import { HtmlPositions, inset, parseHtmlPosition, scrollBox } from './position.js';
 
 async function createFrame(host: HTMLElement, signal: AbortSignal): Promise<HTMLIFrameElement> {
   const owner = host.ownerDocument;
@@ -65,8 +65,6 @@ function install(doc: Document, source: Document): void {
   root.setProperty('scroll-behavior', 'auto', 'important');
   root.setProperty('overflow-anchor', 'none', 'important');
   root.setProperty('overflow-y', 'auto', 'important');
-  const body = doc.body.style;
-  body.setProperty('overflow', 'visible', 'important');
 }
 
 function shortcut(event: KeyboardEvent, frame: HTMLIFrameElement): void {
@@ -90,6 +88,7 @@ function shortcut(event: KeyboardEvent, frame: HTMLIFrameElement): void {
 interface Surface {
   frame: HTMLIFrameElement;
   doc: Document;
+  root: HTMLElement;
   positions: HtmlPositions;
   abort: AbortController;
 }
@@ -110,64 +109,35 @@ function limit(root: HTMLElement): number {
   return Math.max(0, root.scrollHeight - root.clientHeight);
 }
 
-// Some snapshots put the entire article in a second viewport. Only flatten
-// a screen-sized scroller covering the center when the document cannot scroll.
-function expandArticle(doc: Document): void {
+// Grid-based snapshots often scroll a single panel beneath a fixed header.
+// Preserve its clipping, background and siblings by scrolling that panel in place.
+function articleScroller(doc: Document): HTMLElement {
   const root = doc.documentElement;
   const { clientWidth, clientHeight } = root;
   const win = doc.defaultView;
-  if (
-    limit(root) > 16 ||
-    clientHeight === 0 ||
-    win === null ||
-    typeof doc.elementFromPoint !== 'function'
-  )
-    return;
-  // The default body margins alone can leave a 16px scroll range.
+  if (win === null || typeof doc.elementFromPoint !== 'function') return root;
   const center = doc.elementFromPoint(clientWidth / 2, clientHeight / 2);
-  if (center !== null) expandScroller(center, root, win);
-}
-function expandScroller(center: Element, root: HTMLElement, win: Window & typeof globalThis): void {
-  const { clientWidth, clientHeight } = root;
-  for (
-    let el: Element | null = center;
-    el !== null && el !== root.ownerDocument.body;
-    el = el.parentElement
-  ) {
+  for (let el = center; el !== null && el !== root; el = el.parentElement) {
+    if (!(el instanceof win.HTMLElement) || limit(el) <= limit(root)) continue;
+    const rect = el.getBoundingClientRect();
     if (
-      !(el instanceof win.HTMLElement) ||
-      el.clientWidth < clientWidth * 0.6 ||
-      el.clientHeight < clientHeight * 0.75
+      Math.max(el.clientWidth, rect.width) < clientWidth * 0.6 ||
+      Math.max(el.clientHeight, rect.height) < clientHeight * 0.75
     )
       continue;
-    const style = win.getComputedStyle(el);
-    if (limit(el) === 0 || !['auto', 'scroll'].includes(style.overflowY)) continue;
-    tryExpansion(el, root, style.position === 'fixed');
-    return;
+    if (['auto', 'scroll'].includes(win.getComputedStyle(el).overflowY)) return el;
   }
-}
-
-function tryExpansion(el: HTMLElement, root: HTMLElement, fixed: boolean): void {
-  const original = el.getAttribute('style');
-  const { scrollLeft, scrollTop } = el;
-  const inline = el.style;
-  inline.setProperty('height', 'auto', 'important');
-  inline.setProperty('max-height', 'none', 'important');
-  inline.setProperty('overflow', 'visible', 'important');
-  inline.setProperty('flex-shrink', '0', 'important');
-  if (fixed) inline.setProperty('position', 'static', 'important');
-
-  // A fixed-height ancestor may clip the expanded article. Keep its original
-  // scroller unless the document can now reach the end of the content.
-  if (limit(root) > 16 && root.scrollHeight >= el.scrollHeight) return;
-  if (original === null) el.removeAttribute('style');
-  else el.setAttribute('style', original);
-  el.scrollLeft = scrollLeft;
-  el.scrollTop = scrollTop;
+  return root;
 }
 
 function clamp(value: number, max: number): number {
   return Math.max(0, Math.min(max, value));
+}
+
+function setScrollTop(root: HTMLElement, value: number): void {
+  const top = clamp(value, limit(root));
+  if (typeof root.scrollTo === 'function') root.scrollTo({ top, behavior: 'instant' });
+  else root.scrollTop = top;
 }
 
 export class HtmlViewport implements DocumentViewport {
@@ -264,6 +234,7 @@ export class HtmlViewport implements DocumentViewport {
       const surface = {
         frame,
         doc,
+        root: doc.documentElement,
         positions: new HtmlPositions(doc),
         abort: new win.AbortController(),
       };
@@ -318,7 +289,7 @@ export class HtmlViewport implements DocumentViewport {
       },
       options,
     );
-    doc.addEventListener('scroll', scroll, options);
+    doc.addEventListener('scroll', scroll, { ...options, capture: true });
     owner.addEventListener('visibilitychange', scroll, options);
     doc.defaultView?.addEventListener('resize', layout, options);
     doc.addEventListener('load', layout, { ...options, capture: true });
@@ -376,7 +347,7 @@ export class HtmlViewport implements DocumentViewport {
   private capture(): void {
     const surface = this.surface;
     if (surface?.frame.isConnected !== true) return;
-    const root = surface.doc.documentElement;
+    const { root } = surface;
     if (root.clientHeight === 0) return;
     if (root.scrollTop === this.lastTop) {
       if (root.scrollLeft !== this.lastLeft) this.positionComments(root);
@@ -394,19 +365,19 @@ export class HtmlViewport implements DocumentViewport {
     this.emit({ type: 'geometry-change', reason: 'layout' });
   }
 
-  private destination(range: Range | undefined, fraction: number): Destination {
+  private destination(range: Range | undefined, fraction: number, root: HTMLElement): Destination {
     return {
       element: fraction > 0 && fraction < 1 ? (range ?? null) : null,
       fraction,
-      gap: range?.getBoundingClientRect().top ?? inset,
+      gap: range === undefined ? inset : range.getBoundingClientRect().top - scrollBox(root).top,
     };
   }
   private record(surface: Surface, active: boolean, mark = false): void {
-    const root = surface.doc.documentElement;
+    const { root } = surface;
     this.lastTop = root.scrollTop;
     const max = limit(root);
     const fraction = max === 0 ? 0 : clamp(this.lastTop / max, 1);
-    const { address, range } = surface.positions.sample(fraction);
+    const { address, range } = surface.positions.sample(fraction, root);
     const heading = this.nav.bookOutline.current(0, range);
     const location: TextLocation = {
       coordinateSpace: 'text',
@@ -418,7 +389,7 @@ export class HtmlViewport implements DocumentViewport {
       this.taps.cancel();
       this.clearArrival?.();
       this.anchor = location;
-      this.target = this.destination(range, fraction);
+      this.target = this.destination(range, fraction, root);
       if (!mark) this.marks.dismissEditor();
     }
     this.latest = location;
@@ -436,12 +407,27 @@ export class HtmlViewport implements DocumentViewport {
   }
 
   private move(surface: Surface, destination: Destination, active: boolean, mark = false): void {
-    const root = surface.doc.documentElement;
-    expandArticle(surface.doc);
+    const root = articleScroller(surface.doc);
+    if (root !== surface.root) {
+      surface.root = root;
+      if (!active && root.scrollTop > 0) {
+        this.target = {
+          element: null,
+          fraction: root.scrollTop / Math.max(1, limit(root)),
+          gap: inset,
+        };
+        this.record(surface, false);
+        return;
+      }
+    }
+    const box = scrollBox(root);
     const { element, fraction, gap } = destination;
     const rect = element === null ? undefined : destinationRect(element);
-    const top = rect !== undefined ? root.scrollTop + rect.top - gap : fraction * limit(root);
-    root.scrollTop = clamp(top, limit(root));
+    const top =
+      rect !== undefined
+        ? root.scrollTop + (rect.top - box.top - gap) / box.scale
+        : fraction * limit(root);
+    setScrollTop(root, top);
     if (!active) this.target = destination;
     this.record(surface, active, mark);
   }
@@ -449,8 +435,8 @@ export class HtmlViewport implements DocumentViewport {
   async turn(direction: 1 | -1): Promise<void> {
     const surface = this.surface;
     if (surface === null) return;
-    const root = surface.doc.documentElement;
-    root.scrollTop = clamp(root.scrollTop + direction * root.clientHeight * 0.9, limit(root));
+    const { root } = surface;
+    setScrollTop(root, root.scrollTop + direction * root.clientHeight * 0.9);
     this.capture();
   }
   async goToFraction(fraction: number): Promise<void> {
