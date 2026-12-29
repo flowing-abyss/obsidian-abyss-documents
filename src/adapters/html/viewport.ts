@@ -1,0 +1,466 @@
+import type { BookTarget } from 'foliate-js/epub.js';
+import type {
+  DocumentLocation,
+  DocumentViewport,
+  SearchHit,
+  TextLocation,
+  ViewportEvent,
+} from '../../document-core/document.js';
+import type { ReaderScale } from '../../document-core/reading.js';
+import { type BookAnnotations, resolveMark } from '../foliate/annotations.js';
+import { type FoliateBook, markSection } from '../foliate/book.js';
+import type { Navigation } from '../foliate/navigation.js';
+import type { BookEdits } from '../foliate/save.js';
+import { BookTap, ReadingTaps } from '../foliate/tap.js';
+import { HtmlPositions, inset, parseHtmlPosition } from './position.js';
+
+function createFrame(host: HTMLElement): HTMLIFrameElement {
+  const owner = host.ownerDocument;
+  const frame = owner.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-same-origin');
+  frame.setAttribute('data-document-viewport', '');
+  frame.className = 'abyss-book-frame abyss-html-frame';
+  frame.title = 'HTML document';
+  const surface = owner.createElement('div');
+  surface.className = 'abyss-book-surface';
+  surface.append(frame);
+  host.append(surface);
+  return frame;
+}
+
+function install(doc: Document, source: Document): void {
+  // Restrict the live, empty frame before importing even a detached image or style.
+  const policy = doc.createElement('meta');
+  policy.httpEquiv = 'Content-Security-Policy';
+  policy.content =
+    "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'";
+  doc.head.append(policy);
+  for (const attr of Array.from(source.documentElement.attributes))
+    doc.documentElement.setAttributeNodeNS(doc.importNode(attr, true));
+  const head = doc.importNode(source.head, true);
+  doc.head.append(...Array.from(head.childNodes));
+  doc.body.replaceWith(doc.importNode(source.body, true));
+  const style = doc.createElement('style');
+  style.textContent =
+    ':where(html){background:white;color:#161616}[data-book-href]{cursor:pointer}::highlight(book-search){background:#efaf3780}::highlight(book-arrival){text-decoration:underline solid #9071e6 0.13em}';
+  doc.head.append(style);
+  const root = doc.documentElement.style;
+  root.setProperty('scroll-snap-type', 'none', 'important');
+  root.setProperty('scroll-behavior', 'auto', 'important');
+  root.setProperty('overflow-anchor', 'none', 'important');
+  root.setProperty('overflow-y', 'auto', 'important');
+  const body = doc.body.style;
+  body.setProperty('overflow', 'visible', 'important');
+}
+
+function shortcut(event: KeyboardEvent, frame: HTMLIFrameElement): void {
+  const { key, code, ctrlKey, metaKey, altKey, shiftKey, repeat } = event;
+  const owner = frame.ownerDocument.defaultView;
+  if (owner === null) return;
+  const forwarded = new owner.KeyboardEvent('keydown', {
+    key,
+    code,
+    ctrlKey,
+    metaKey,
+    altKey,
+    shiftKey,
+    repeat,
+    bubbles: true,
+    cancelable: true,
+  });
+  if (!frame.dispatchEvent(forwarded)) event.preventDefault();
+}
+
+interface Surface {
+  frame: HTMLIFrameElement;
+  doc: Document;
+  positions: HtmlPositions;
+  abort: AbortController;
+}
+
+interface Destination {
+  element: Range | Element | null;
+  fraction: number;
+  gap: number;
+}
+
+function limit(root: HTMLElement): number {
+  return Math.max(0, root.scrollHeight - root.clientHeight);
+}
+
+function clamp(value: number, max: number): number {
+  return Math.max(0, Math.min(max, value));
+}
+
+export class HtmlViewport implements DocumentViewport {
+  readonly pageCount = 0;
+  readonly annotationEditor: BookAnnotations | null;
+  readonly annotationInteraction: BookAnnotations | null;
+  readonly selectionObserver: NonNullable<DocumentViewport['selectionObserver']>;
+  private readonly listeners = new Set<(event: ViewportEvent) => void>();
+  private readonly taps = new ReadingTaps((count) => {
+    this.emit({ type: 'reading-tap', count });
+  });
+  private surface: Surface | null = null;
+  private observer: ResizeObserver | null = null;
+  private anchor: TextLocation | null = null;
+  private target: Destination = { element: null, fraction: 0, gap: inset };
+  private lastTop = 0;
+  private lastLeft = 0;
+  private progress = { fraction: 0, chapter: '' };
+  private scale = 1;
+  private stopped = false;
+  private clearArrival: (() => void) | undefined;
+  resumeLocation: TextLocation | null = null;
+
+  constructor(
+    private readonly book: FoliateBook,
+    private readonly nav: Navigation,
+    private readonly marks: BookAnnotations,
+    private readonly options: { save: BookEdits; writable: boolean; start: TextLocation | null },
+  ) {
+    this.annotationInteraction = this.annotationEditor = options.writable ? marks : null;
+    this.selectionObserver = {
+      onSelection: (fn) => marks.onSelection(fn),
+      retain: (token) => marks.retainSelection(token),
+      release: (token) => marks.releaseSelection(token),
+      resolveAnchor: (token) => marks.resolveSelectionAnchor(token),
+    };
+  }
+
+  get readingAnchor(): TextLocation | null {
+    this.capture();
+    return this.anchor;
+  }
+  clearReadingAnchor(): void {
+    this.anchor = null;
+  }
+  restoreReadingAnchor(location: DocumentLocation): void {
+    if (location.coordinateSpace === 'text') this.resumeLocation = location;
+  }
+
+  emit(event: ViewportEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+  onEvent(listener: (event: ViewportEvent) => void): () => void {
+    this.listeners.add(listener);
+    queueMicrotask(() => {
+      if (this.listeners.has(listener) && this.resumeLocation !== null) {
+        listener({ type: 'reading-progress', ...this.progress });
+        listener({ type: 'reading-position', location: this.resumeLocation });
+      }
+    });
+    return () => this.listeners.delete(listener);
+  }
+
+  async mount(host: HTMLElement): Promise<void> {
+    const section = this.book.sections[0];
+    if (section === undefined) throw new Error('Missing HTML document.');
+    const source = await section.createDocument();
+    if (this.stopped) return;
+    const frame = createFrame(host);
+    try {
+      const win = frame.contentDocument?.defaultView;
+      if (win == null) throw new Error('HTML frame unavailable.');
+      const doc = win.document;
+      install(doc, source);
+      const surface = {
+        frame,
+        doc,
+        positions: new HtmlPositions(doc),
+        abort: new win.AbortController(),
+      };
+      this.surface = surface;
+      this.marks.attach(doc, 0, frame);
+      this.bind(surface);
+      if (this.options.start !== null) await this.goTo(this.options.start, { passive: true });
+      else this.layout();
+    } catch (cause) {
+      frame.parentElement?.remove();
+      await this.destroy();
+      throw cause;
+    }
+  }
+
+  private guard(action: () => void): void {
+    try {
+      action();
+    } catch (cause) {
+      this.emit({ type: 'reader-error', message: 'Could not open this passage.', cause });
+    }
+  }
+  private bind({ doc, frame, abort }: Surface): void {
+    const options = { signal: abort.signal };
+    const owner = frame.ownerDocument;
+    const tap = new BookTap(doc, owner.body.classList.contains('is-mobile'));
+    const layout = (): void => {
+      this.guard(() => {
+        this.layout();
+      });
+    };
+    const scroll = (): void => {
+      this.guard(() => {
+        this.capture();
+      });
+    };
+    doc.addEventListener(
+      'keydown',
+      (event) => {
+        this.guard(() => {
+          this.key(event, frame);
+        });
+      },
+      options,
+    );
+    doc.addEventListener(
+      'click',
+      (event) => {
+        this.guard(() => {
+          this.click(event, tap, owner);
+        });
+      },
+      options,
+    );
+    doc.addEventListener('scroll', scroll, options);
+    owner.addEventListener('visibilitychange', scroll, options);
+    doc.defaultView?.addEventListener('resize', layout, options);
+    doc.addEventListener('load', layout, { ...options, capture: true });
+    const Observer = owner.defaultView?.ResizeObserver;
+    if (Observer !== undefined) {
+      this.observer = new Observer(layout);
+      this.observer.observe(frame);
+      this.observer.observe(doc.body);
+    }
+  }
+
+  private click(event: MouseEvent, tap: BookTap, owner: Document): void {
+    if (event.defaultPrevented) return;
+    const link = (event.target as Element).closest('[data-book-href]');
+    if (link !== null) {
+      event.preventDefault();
+      const address = link.getAttribute('data-book-href');
+      if (address?.startsWith('#') === true) this.jump(this.book.resolveHref(address));
+    } else if (tap.accept(event)) this.taps.handle(event, owner, tap.source(event));
+  }
+
+  private key(event: KeyboardEvent, frame: HTMLIFrameElement): void {
+    if (event.defaultPrevented || event.isComposing) return;
+    const key = event.key.toLowerCase();
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && (!event.shiftKey || key === 'z')) {
+      const actions = new Map<
+        string,
+        Extract<ViewportEvent, { type: 'reader-shortcut' }>['action']
+      >([
+        ['s', 'save'],
+        ['f', 'search'],
+        ['z', event.shiftKey ? 'redo-annotation' : 'undo-annotation'],
+      ]);
+      const action = actions.get(key);
+      if (action !== undefined) {
+        event.preventDefault();
+        this.emit({ type: 'reader-shortcut', action });
+        return;
+      }
+    }
+    this.forward(event, frame);
+  }
+  private forward(event: KeyboardEvent, frame: HTMLIFrameElement): void {
+    if (event.altKey || event.ctrlKey || event.metaKey || /^(?:Escape|[1-9=-])$/u.test(event.key)) {
+      shortcut(event, frame);
+      return;
+    }
+    const active = frame.contentDocument?.activeElement;
+    if (event.key === 'Enter' && active?.hasAttribute('data-book-href') === true) {
+      event.preventDefault();
+      (active as HTMLElement).click();
+    }
+  }
+
+  private capture(): void {
+    const surface = this.surface;
+    if (surface?.frame.isConnected !== true) return;
+    const root = surface.doc.documentElement;
+    if (root.clientHeight === 0) return;
+    if (root.scrollTop === this.lastTop) {
+      if (root.scrollLeft !== this.lastLeft) this.positionComments(root);
+      return;
+    }
+    // A shorter page can clamp scrollTop before the resize event fires.
+    if (this.lastTop > limit(root) && root.scrollTop === limit(root)) return;
+    if (limit(root) === 0) return;
+    this.record(surface, true);
+  }
+
+  private positionComments(root: HTMLElement): void {
+    this.lastLeft = root.scrollLeft;
+    this.marks.positionComments();
+    this.emit({ type: 'geometry-change', reason: 'layout' });
+  }
+
+  private record(surface: Surface, active: boolean, mark = false): void {
+    const root = surface.doc.documentElement;
+    this.lastTop = root.scrollTop;
+    const max = limit(root);
+    const fraction = max === 0 ? 0 : clamp(this.lastTop / max, 1);
+    const { address, range } = surface.positions.sample(fraction);
+    const heading = this.nav.bookOutline.current(0, range);
+    const location: TextLocation = {
+      coordinateSpace: 'text',
+      section: 0,
+      address,
+      ...(heading === undefined ? {} : { outlineId: heading.id }),
+    };
+    if (active) {
+      this.taps.cancel();
+      this.clearArrival?.();
+      this.anchor = location;
+      this.target = {
+        element: range ?? null,
+        fraction,
+        gap: range?.getBoundingClientRect().top ?? inset,
+      };
+      if (!mark) this.marks.dismissEditor();
+    }
+    this.resumeLocation = location;
+    this.progress = this.nav.progress(0, fraction, location.outlineId);
+    this.positionComments(root);
+    this.emit({ type: 'reading-progress', ...this.progress });
+    this.emit({ type: 'reading-position', location });
+  }
+
+  private layout(): void {
+    const surface = this.surface;
+    if (surface?.frame.isConnected !== true) return;
+    this.capture();
+    this.move(surface, this.target, false);
+  }
+
+  private move(surface: Surface, destination: Destination, active: boolean, mark = false): void {
+    const root = surface.doc.documentElement;
+    const { element, fraction, gap } = destination;
+    const rect = element?.getBoundingClientRect();
+    const top =
+      rect !== undefined && rect.height > 0
+        ? root.scrollTop + rect.top - gap
+        : fraction * limit(root);
+    root.scrollTop = clamp(top, limit(root));
+    if (!active) this.target = destination;
+    this.record(surface, active, mark);
+  }
+
+  async turn(direction: 1 | -1): Promise<void> {
+    const surface = this.surface;
+    if (surface === null) return;
+    const root = surface.doc.documentElement;
+    root.scrollTop = clamp(root.scrollTop + direction * root.clientHeight * 0.9, limit(root));
+    this.capture();
+  }
+  async goToFraction(fraction: number): Promise<void> {
+    if (this.surface !== null)
+      this.move(this.surface, { element: null, fraction, gap: inset }, true);
+  }
+  async goTo(location: DocumentLocation, options?: { passive: boolean }): Promise<void> {
+    const surface = this.surface;
+    if (surface === null) return;
+    if (location.coordinateSpace !== 'text' || location.section !== 0)
+      throw new Error('Invalid HTML location.');
+    const { address } = location;
+    const point = parseHtmlPosition(address);
+    const active = options?.passive !== true;
+    if (point !== null) {
+      const element = surface.positions.resolve(point);
+      this.move(surface, { element, fraction: point.fraction, gap: inset }, active);
+    } else if (address.startsWith('mark:')) {
+      const mark = this.options.save.marks.find((m) => m.id === address.slice(5));
+      if (mark === undefined || markSection(this.book, mark) !== 0)
+        throw new Error('Highlight no longer exists.');
+      const element = resolveMark(surface.doc, mark, true);
+      if (element === null) throw new Error('Highlight no longer matches.');
+      this.move(surface, { element, fraction: 0, gap: inset }, active, true);
+    } else this.jump(this.book.resolveHref(address), active);
+  }
+
+  private jump(target: BookTarget | null, active = true): void {
+    const surface = this.surface;
+    if (surface === null) return;
+    const anchor = target?.anchor;
+    const resolved = typeof anchor === 'function' ? anchor(surface.doc) : anchor;
+    if (resolved == null) throw new Error('Invalid HTML destination.');
+    const destination =
+      typeof resolved === 'number'
+        ? { element: null, fraction: resolved }
+        : { element: resolved, fraction: 0 };
+    this.move(surface, { ...destination, gap: inset }, active);
+  }
+
+  setScale(scale: ReaderScale): void {
+    this.capture();
+    this.scale = typeof scale === 'number' ? Math.max(0.5, Math.min(scale, 3)) : 1;
+    this.surface?.doc.body.style.setProperty('zoom', String(this.scale), 'important');
+    this.layout();
+    this.emit({ type: 'scale-change', scale: this.scale });
+  }
+  stepScale(direction: 1 | -1): void {
+    this.setScale(Math.round(this.scale * 10 + direction) / 10);
+  }
+
+  search(query: string): void {
+    void this.nav
+      .search(query, (results) => {
+        const doc = this.surface?.doc;
+        const win = doc?.defaultView;
+        if (doc !== undefined && typeof win?.Highlight === 'function')
+          win.CSS.highlights.set('book-search', new win.Highlight(...this.nav.ranges(doc, 0)));
+        this.emit({ type: 'search-results', results });
+      })
+      .catch((cause: unknown) => {
+        this.emit({
+          type: 'search-results',
+          results: { query, complete: true, failed: true, hits: [] },
+        });
+        this.emit({ type: 'reader-error', message: 'Could not search this document.', cause });
+      });
+  }
+  async selectSearchHit(hit: SearchHit, query: string): Promise<void> {
+    this.jump(this.nav.match(hit, query));
+  }
+
+  indicateLocation(location: DocumentLocation): void {
+    this.clearArrival?.();
+    const surface = this.surface;
+    if (surface === null || location.coordinateSpace !== 'text') return;
+    const owner = surface.frame.ownerDocument.defaultView;
+    const win = surface.doc.defaultView;
+    if (owner === null || typeof win?.Highlight !== 'function') return;
+    const range = this.nav.bookOutline.arrival(location, surface.doc);
+    if (range === null) return;
+    win.CSS.highlights.set('book-arrival', new win.Highlight(range));
+    const clear = (): void => {
+      owner.clearTimeout(timer);
+      win.CSS.highlights.delete('book-arrival');
+      this.clearArrival = undefined;
+    };
+    const timer = owner.setTimeout(clear, 2000);
+    this.clearArrival = clear;
+  }
+  focus(): void {
+    this.surface?.frame.focus();
+  }
+  async destroy(): Promise<void> {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.guard(() => {
+      this.capture();
+    });
+    this.listeners.clear();
+    this.observer?.disconnect();
+    this.surface?.abort.abort();
+    this.nav.cancel();
+    this.taps.cancel();
+    this.clearArrival?.();
+    this.marks.destroy();
+    this.surface?.frame.parentElement?.remove();
+    this.target.element = null;
+    this.surface = null;
+  }
+}
