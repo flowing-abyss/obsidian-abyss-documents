@@ -39,7 +39,22 @@ const unsupported: AnnotationCapability = {
 interface Change {
   before: readonly EpubMark[];
   after: readonly EpubMark[];
-  deletedAt?: number[];
+  restoreBefore?: Map<string, EpubMark[]>;
+}
+
+function restoreMarks(
+  marks: Map<string, EpubMark>,
+  restore: Map<string, EpubMark[]>,
+  restored: readonly EpubMark[],
+): EpubMark[] {
+  const ordered = new Map<string, EpubMark>();
+  for (const [id, mark] of marks) {
+    for (const prior of restore.get(id) ?? []) ordered.set(prior.id, prior);
+    ordered.set(id, mark);
+  }
+  // Tail deletions and marks whose neighbour disappeared go last.
+  for (const mark of restored) ordered.set(mark.id, mark);
+  return [...ordered.values()];
 }
 
 function supported(action: SelectionAction | AnnotationUpdate): boolean {
@@ -385,8 +400,18 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
       return false;
     }
     const deleted = new Set(before);
-    const deletedAt = this.save.marks.flatMap((m, i) => (deleted.has(m) ? [i] : []));
-    this.edit({ before, after: [], deletedAt });
+    // Anchor each run to the next surviving ID. Other tabs can remove
+    // earlier marks while this deletion is still in the undo history.
+    const restoreBefore = new Map<string, EpubMark[]>();
+    let run: EpubMark[] = [];
+    for (const mark of this.save.marks) {
+      if (deleted.has(mark)) run.push(mark);
+      else if (run.length > 0) {
+        restoreBefore.set(mark.id, run);
+        run = [];
+      }
+    }
+    this.edit({ before, after: [], restoreBefore });
     return true;
   }
 
@@ -396,7 +421,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     this.future.length = 0;
   }
 
-  private apply(change: Change, restore?: number[]): void {
+  private apply(change: Change, restore?: Map<string, EpubMark[]>): void {
     const marks = new Map(this.save.marks.map((mark) => [mark.id, mark]));
     // A rebase may replace a committed mark that an older undo entry still references.
     if (
@@ -406,9 +431,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
       throw new Error('This highlight changed in another copy. Reopen the book before editing it.');
     }
     if (restore !== undefined) {
-      const ordered = [...marks.values()];
-      change.after.forEach((mark, i) => ordered.splice(restore[i] ?? ordered.length, 0, mark));
-      this.save.edit(ordered);
+      this.save.edit(restoreMarks(marks, restore, change.after));
       this.refreshOrder();
       return;
     }
@@ -426,7 +449,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
   async undo(): Promise<void> {
     const change = this.past.pop();
     if (change !== undefined) {
-      this.apply({ before: change.after, after: change.before }, change.deletedAt);
+      this.apply({ before: change.after, after: change.before }, change.restoreBefore);
       this.future.push(change);
     }
   }

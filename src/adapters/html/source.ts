@@ -127,7 +127,9 @@ export class HtmlSource {
     try {
       const index = input.indexOf(prefix);
       const marked = index < 0 ? input : input.slice(0, index);
-      const comment = index < 0 ? `${version}-->` : input.slice(index);
+      // A malformed declaration can parse as a comment without our prefix.
+      // It must never be mistaken for the probe appended to an untouched page.
+      const comment = index < 0 ? `${version}${crypto.randomUUID()}-->` : input.slice(index);
       if (index >= 0) {
         data = decode(comment);
       }

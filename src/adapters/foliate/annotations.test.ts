@@ -592,6 +592,21 @@ it('restores overlapping marks in their original paint and hit order after undo'
   expect(save.marks).toEqual([other]);
 });
 
+it('restores a deleted highlight before its neighbour after an earlier mark is removed remotely', async () => {
+  const second = { ...mark, id: crypto.randomUUID(), color: '#123456' };
+  const last = { ...mark, id: crypto.randomUUID(), color: '#654321' };
+  const { annotations, save, archive, latest, token } = await setup([mark, second, last]);
+  annotations.deleteAnnotations(annotations.list().slice(1, 2));
+  latest.mockResolvedValue({
+    archive: new EpubArchive(writeState(archive, null, [second, last])),
+    token,
+  });
+  await save.rebase(new AbortController().signal);
+  expect(save.marks).toEqual([last]);
+  await annotations.undo();
+  expect(save.marks).toEqual([second, last]);
+});
+
 it('rejects a stale batch atomically and ignores publications after disposal', async () => {
   const other = { ...mark, id: crypto.randomUUID() };
   const { annotations, save, events } = await setup([mark, other]);

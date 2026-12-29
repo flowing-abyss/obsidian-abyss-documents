@@ -135,6 +135,7 @@ describe('HTML source', () => {
     '<!--abyss-documents:reader:1:!?-->',
     '<!--abyss-documents:reader:2:abc-->',
     '<!--unfinished',
+    '<!abyss-documents:reader:1:><textarea>unfinished',
     '<textarea>unfinished',
     '<script>unfinished',
     '<mark data-abyss-id="other">x</mark>',
