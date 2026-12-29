@@ -74,6 +74,27 @@ function utf8(bytes: Uint8Array): string {
   }
 }
 
+// External edits can leave a valid reader record pointing at changed text.
+// Remove its stale color in the display copy only, never from the source.
+function neutralizeStaleMarks(doc: Document, marks: readonly EpubMark[]): void {
+  const known = new Set(marks.map((mark) => mark.id));
+  for (const el of doc.querySelectorAll('mark[data-abyss-id][style]')) {
+    const ids = el.getAttribute('data-abyss-id') ?? '';
+    const style = el.getAttribute('style') ?? '';
+    if (
+      el.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+      el.attributes.length === 2 &&
+      el.childNodes.length === 1 &&
+      el.childNodes.item(0).nodeType === Node.TEXT_NODE &&
+      /^background-color:#[\da-fA-F]{6};color:inherit$/u.test(style) &&
+      ids.split(' ').every((id) => known.has(id))
+    ) {
+      el.replaceWith(el.childNodes.item(0));
+    }
+  }
+  doc.normalize();
+}
+
 export class HtmlSource {
   readonly doc: Document;
   readonly state: EpubState;
@@ -112,6 +133,7 @@ export class HtmlSource {
       this.state = { ...data, marksWritable: true, positionWritable: true };
     } catch {
       this.doc = project(input);
+      neutralizeStaleMarks(this.doc, data.marks);
       this.html = input;
       this.marked = input;
       this.state = { ...data, marksWritable: false, positionWritable: false };

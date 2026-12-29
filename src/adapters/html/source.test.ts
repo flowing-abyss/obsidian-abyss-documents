@@ -151,6 +151,30 @@ describe('HTML source', () => {
     expect(read(`${html}\n`).state.positionWritable).toBe(false);
   });
 
+  it('neutralizes stale owned highlights in the read-only projection and leaves other markup intact', () => {
+    const source = read('<p>blue <mark>old</mark>');
+    const mark = { ...a, start: 0, end: 4, exact: 'blue', prefix: '', suffix: ' old' };
+    const saved = decoder.decode(source.write(position, [mark]));
+    const edited = saved
+      .replace('blue', 'pink')
+      .replace(
+        '<mark>old</mark>',
+        `<mark>old</mark><mark data-abyss-id="${b.id}" style="background-color:#abcdef;color:inherit">foreign</mark><mark data-abyss-id="${a.id}" class="custom">custom</mark>`,
+      );
+    const bytes = encoder.encode(edited);
+    const stale = read(bytes);
+    expect(stale.state.marksWritable).toBe(false);
+    expect(stale.state.marks).toEqual([mark]);
+    expect(stale.doc.body.textContent).toBe('pink oldforeigncustom');
+    expect(Array.from(stale.doc.querySelectorAll('mark'), (m) => m.textContent)).toEqual([
+      'old',
+      'foreign',
+      'custom',
+    ]);
+    expect(() => stale.write(null, [])).toThrow();
+    expect(decoder.decode(bytes)).toBe(edited);
+  });
+
   it('rejects invalid positions, unsafe values and stale anchor writes', () => {
     const source = read(original);
     for (const invalid of ['html:2:3:12345678:0', 'html:1:4:ffffabcd:10001', 'bad']) {
