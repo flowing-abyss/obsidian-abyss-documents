@@ -456,3 +456,97 @@ it('removes a shell that failed to load and rejects the mount', async () => {
   expect(surface.childElementCount).toBe(0);
   expect(attached).not.toHaveBeenCalled();
 });
+
+it('captures a pending scroll on resume before the browser delivers its event', async () => {
+  const { view, mount } = setup();
+  const { root, doc } = await mount();
+  const positions: Array<TextLocation | null> = [];
+  view.onEvent((event) => {
+    if (event.type === 'reading-position') positions.push(view.resumeLocation);
+  });
+  await Promise.resolve();
+  positions.length = 0;
+  root.scrollTop = 400;
+  const resume = view.resumeLocation;
+  expect(resume?.address).toMatch(/:4000$/u);
+  expect(resume).toBe(view.readingAnchor);
+  doc.dispatchEvent(new Event('scroll'));
+  expect(positions).toEqual([resume]);
+});
+
+it('navigates to zero-height fragment boxes above a passage', async () => {
+  const { view, mount, book } = setup();
+  const { root, doc } = await mount();
+  const anchor = doc.createElement('div');
+  anchor.id = 'footnote';
+  doc.body.prepend(anchor);
+  const rect = new DOMRect(10, 512, 490, 0);
+  Object.defineProperties(anchor, {
+    getBoundingClientRect: { value: () => rect },
+    getClientRects: { value: () => [rect] },
+  });
+  vi.spyOn(book, 'resolveHref').mockReturnValueOnce({
+    index: 0,
+    anchor: (page) => page.getElementById('footnote'),
+  });
+  await view.goTo(point('#footnote'));
+  expect(root.scrollTop).toBe(500);
+});
+
+it('keeps the document at the top after moving back to the start, resizing and reopening', async () => {
+  const { view, mount, layout } = setup();
+  layout.top = 64;
+  const { root, win } = await mount();
+  await view.goToFraction(0.6);
+  root.scrollTop = 0;
+  const top = view.readingAnchor;
+  expect(top?.address).toMatch(/:0$/u);
+  layout.top = 112;
+  win.dispatchEvent(new Event('resize'));
+  expect(root.scrollTop).toBe(0);
+  expect(view.readingAnchor).toBe(top);
+  const restored = setup(top);
+  expect((await restored.mount()).root.scrollTop).toBe(0);
+});
+
+it.each(['mount', 'load'])(
+  'expands a full-height article on %s and keeps small embedded scrollers',
+  async (when) => {
+    const { mount, attached, view, layout } = setup(point('html:1:5:12345678:5000'));
+    layout.height = 100;
+    const attach = attached.getMockImplementation();
+    if (attach === undefined) throw new Error();
+    let ready = when === 'mount';
+    attached.mockImplementation((doc, index, frame) => {
+      attach(doc, index, frame);
+      const article = doc.createElement('main');
+      const widget = doc.createElement('aside');
+      article.append(widget);
+      doc.body.append(article);
+      Object.defineProperty(doc, 'elementFromPoint', { value: () => widget });
+      for (const node of [article, widget]) {
+        node.style.overflowY = 'auto';
+        node.style.height = node === article ? '100vh' : '50px';
+        Object.defineProperties(node, {
+          clientWidth: { value: 500 },
+          clientHeight: { value: node === article ? 100 : 50 },
+          scrollHeight: { get: () => (ready ? 1100 : 100) },
+        });
+      }
+      Object.defineProperty(layout, 'height', {
+        get: () => (article.style.overflow === 'visible' ? 1100 : 100),
+      });
+    });
+    const { doc, root } = await mount();
+    if (!ready) {
+      expect(root.scrollTop).toBe(0);
+      ready = true;
+      doc.body.dispatchEvent(new Event('load'));
+    }
+    expect(doc.querySelector('main')?.style.height).toBe('auto');
+    expect(doc.querySelector('aside')?.style.height).toBe('50px');
+    expect(doc.querySelector('aside')?.style.overflowY).toBe('auto');
+    expect(root.scrollTop).toBe(500);
+    expect(view.readingAnchor).toBeNull();
+  },
+);

@@ -100,8 +100,56 @@ interface Destination {
   gap: number;
 }
 
+function destinationRect(target: Range | Element): DOMRect | undefined {
+  const box = target.getBoundingClientRect();
+  // Empty fragment anchors still create a box. Hidden text has no client rects.
+  return box.height > 0 ? box : target.getClientRects()[0];
+}
+
 function limit(root: HTMLElement): number {
   return Math.max(0, root.scrollHeight - root.clientHeight);
+}
+
+// Some snapshots put the entire article in a second viewport. Only flatten
+// a screen-sized scroller covering the center when the document cannot scroll.
+function expandArticle(doc: Document): void {
+  const root = doc.documentElement;
+  const { clientWidth, clientHeight } = root;
+  const win = doc.defaultView;
+  if (
+    limit(root) > 16 ||
+    clientHeight === 0 ||
+    win === null ||
+    typeof doc.elementFromPoint !== 'function'
+  )
+    return;
+  // The default body margins alone can leave a 16px scroll range.
+  const center = doc.elementFromPoint(clientWidth / 2, clientHeight / 2);
+  if (center !== null) expandScroller(center, root, win);
+}
+function expandScroller(center: Element, root: HTMLElement, win: Window & typeof globalThis): void {
+  const { clientWidth, clientHeight } = root;
+  for (
+    let el: Element | null = center;
+    el !== null && el !== root.ownerDocument.body;
+    el = el.parentElement
+  ) {
+    if (
+      !(el instanceof win.HTMLElement) ||
+      el.clientWidth < clientWidth * 0.6 ||
+      el.clientHeight < clientHeight * 0.75
+    )
+      continue;
+    const style = win.getComputedStyle(el);
+    if (limit(el) === 0 || !['auto', 'scroll'].includes(style.overflowY)) continue;
+    const inline = el.style;
+    inline.setProperty('height', 'auto', 'important');
+    inline.setProperty('max-height', 'none', 'important');
+    inline.setProperty('overflow', 'visible', 'important');
+    inline.setProperty('flex-shrink', '0', 'important');
+    if (style.position === 'fixed') inline.setProperty('position', 'static', 'important');
+    return;
+  }
 }
 
 function clamp(value: number, max: number): number {
@@ -128,7 +176,7 @@ export class HtmlViewport implements DocumentViewport {
   private stopped = false;
   private opening: AbortController | null = null;
   private clearArrival: (() => void) | undefined;
-  resumeLocation: TextLocation | null = null;
+  private latest: TextLocation | null = null;
 
   constructor(
     private readonly book: FoliateBook,
@@ -145,6 +193,10 @@ export class HtmlViewport implements DocumentViewport {
     };
   }
 
+  get resumeLocation(): TextLocation | null {
+    this.capture();
+    return this.latest;
+  }
   get readingAnchor(): TextLocation | null {
     this.capture();
     return this.anchor;
@@ -153,7 +205,7 @@ export class HtmlViewport implements DocumentViewport {
     this.anchor = null;
   }
   restoreReadingAnchor(location: DocumentLocation): void {
-    if (location.coordinateSpace === 'text') this.resumeLocation = location;
+    if (location.coordinateSpace === 'text') this.latest = location;
   }
 
   emit(event: ViewportEvent): void {
@@ -162,9 +214,9 @@ export class HtmlViewport implements DocumentViewport {
   onEvent(listener: (event: ViewportEvent) => void): () => void {
     this.listeners.add(listener);
     queueMicrotask(() => {
-      if (this.listeners.has(listener) && this.resumeLocation !== null) {
+      if (this.listeners.has(listener) && this.latest !== null) {
         listener({ type: 'reading-progress', ...this.progress });
-        listener({ type: 'reading-position', location: this.resumeLocation });
+        listener({ type: 'reading-position', location: this.latest });
       }
     });
     return () => this.listeners.delete(listener);
@@ -328,6 +380,13 @@ export class HtmlViewport implements DocumentViewport {
     this.emit({ type: 'geometry-change', reason: 'layout' });
   }
 
+  private destination(range: Range | undefined, fraction: number): Destination {
+    return {
+      element: this.lastTop === 0 ? null : (range ?? null),
+      fraction,
+      gap: range?.getBoundingClientRect().top ?? inset,
+    };
+  }
   private record(surface: Surface, active: boolean, mark = false): void {
     const root = surface.doc.documentElement;
     this.lastTop = root.scrollTop;
@@ -345,14 +404,10 @@ export class HtmlViewport implements DocumentViewport {
       this.taps.cancel();
       this.clearArrival?.();
       this.anchor = location;
-      this.target = {
-        element: range ?? null,
-        fraction,
-        gap: range?.getBoundingClientRect().top ?? inset,
-      };
+      this.target = this.destination(range, fraction);
       if (!mark) this.marks.dismissEditor();
     }
-    this.resumeLocation = location;
+    this.latest = location;
     this.progress = this.nav.progress(0, fraction, location.outlineId);
     this.positionComments(root);
     this.emit({ type: 'reading-progress', ...this.progress });
@@ -368,12 +423,10 @@ export class HtmlViewport implements DocumentViewport {
 
   private move(surface: Surface, destination: Destination, active: boolean, mark = false): void {
     const root = surface.doc.documentElement;
+    expandArticle(surface.doc);
     const { element, fraction, gap } = destination;
-    const rect = element?.getBoundingClientRect();
-    const top =
-      rect !== undefined && rect.height > 0
-        ? root.scrollTop + rect.top - gap
-        : fraction * limit(root);
+    const rect = element === null ? undefined : destinationRect(element);
+    const top = rect !== undefined ? root.scrollTop + rect.top - gap : fraction * limit(root);
     root.scrollTop = clamp(top, limit(root));
     if (!active) this.target = destination;
     this.record(surface, active, mark);
