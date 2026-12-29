@@ -94,6 +94,31 @@ it('round trips a styled Unicode quote, comment edits, and position with no side
   await reopened.close();
 });
 
+it('verifies position checkpoints without parsing the same HTML on close or readback', async () => {
+  const { open, readBinary } = fixture();
+  const original = await open();
+  const edit = original.createNativeEditableSession(vi.fn());
+  edit.edit([mark]);
+  const saved = await edit.prepare(1, signal);
+  await original.close();
+  readBinary.mockResolvedValue(Uint8Array.from(saved.bytes).buffer);
+  const reading = await open();
+  const save = reading.createNativeEditableSession(vi.fn());
+  const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+  try {
+    save.queueReadingPosition(position);
+    const checkpoint = await save.prepare(1, signal);
+    await save.verify(checkpoint.bytes.slice(), signal);
+    expect(parse).not.toHaveBeenCalled();
+    const changed = new TextDecoder().decode(checkpoint.bytes).replace('Title', 'Other');
+    await expect(save.verify(encoder.encode(changed), signal)).rejects.toThrow();
+    expect(parse).toHaveBeenCalled();
+  } finally {
+    parse.mockRestore();
+    await reading.close();
+  }
+});
+
 it('retains the comment without targeting a duplicate at the stale offset', async () => {
   const paragraph = `<p>${'a'.repeat(30)}target${'b'.repeat(30)}</p>`;
   const { open, readBinary } = fixture(paragraph);

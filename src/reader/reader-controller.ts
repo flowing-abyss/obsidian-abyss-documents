@@ -857,7 +857,7 @@ export class ReaderController {
       this.throwIfCancelled(file, signal);
       viewport = await session.createViewport();
       this.throwIfCancelled(file, signal);
-      await viewport.mount(shell.documentHost);
+      await viewport.mount(shell.documentHost, signal);
       this.throwIfCancelled(file, signal);
       unsubscribeViewport = this.activate(session, viewport, shell);
       shell.root.removeAttribute('aria-busy');

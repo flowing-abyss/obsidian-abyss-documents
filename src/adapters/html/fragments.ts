@@ -26,7 +26,8 @@ function spans(chars: string[], marks: readonly EpubMark[]): Span[] {
   const changes = marks.flatMap((m, i) => {
     const prefix = Array.from(m.prefix).length;
     const suffix = Array.from(m.suffix).length;
-    check(m.source === 'body' && m.start >= prefix);
+    check(m.source === 'body');
+    check(prefix === Math.min(24, m.start) && suffix === Math.min(24, chars.length - m.end));
     check(chars.slice(m.start - prefix, m.end + suffix).join('') === m.prefix + m.exact + m.suffix);
     return [
       { at: m.start, i, add: true },

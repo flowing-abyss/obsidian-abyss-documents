@@ -15,7 +15,7 @@ const a: EpubMark = {
   start: 8,
   end: 15,
   exact: 'one 😄&B',
-  prefix: 'old ',
+  prefix: 'one old ',
   suffix: '\nend',
   comment: '</mark>--><script>hidden!</script>',
   created: '2026-01-02T03:04:05Z',
@@ -27,7 +27,7 @@ const b: EpubMark = {
   start: 13,
   end: 18,
   exact: '&B\nen',
-  prefix: '😄',
+  prefix: 'one old one 😄',
   suffix: 'd',
 };
 
@@ -124,7 +124,7 @@ describe('HTML source', () => {
   it('supports tightly adjacent anchors, numeric references and leading text', () => {
     const raw = 'A&#x1F604;&#38;C\r\nD</body></html>';
     const saved = read(raw).write(null, [
-      { ...a, start: 0, end: 2, exact: 'A😄', prefix: '', suffix: '&C' },
+      { ...a, start: 0, end: 2, exact: 'A😄', prefix: '', suffix: '&C\nD' },
       { ...b, start: 2, end: 6, exact: '&C\nD', prefix: 'A😄', suffix: '' },
     ]);
     expect(decoder.decode(saved)).toContain('A&#x1F604;</mark><mark');
@@ -187,6 +187,33 @@ describe('HTML source', () => {
     ]);
     expect(() => stale.write(null, [])).toThrow();
     expect(decoder.decode(bytes)).toBe(edited);
+  });
+
+  it('protects the original when an edit extends the context past the old end', () => {
+    const source = read('<p>hello</p>');
+    const mark = { ...a, start: 0, end: 5, exact: 'hello', prefix: '', suffix: '' };
+    const saved = decoder.decode(source.write(position, [mark]));
+    const changed = read(saved.replace('</p>', '</p><p>world</p>'));
+    expect(changed.state.marks).toEqual([mark]);
+    expect(changed.state.marksWritable).toBe(false);
+    expect(changed.state.positionWritable).toBe(false);
+  });
+
+  it('reuses only a verified projection of the identical marked document', () => {
+    const bytes = read(original).write(null, [a, b]);
+    const source = read(bytes);
+    const moved = source.write(position, [a, b]);
+    const copy = new HtmlSource(moved, project, source);
+    expect(copy.doc).toBe(source.doc);
+    expect(copy.state.position).toBe(position);
+    const html = decoder.decode(moved);
+    const trailer = html.slice(html.indexOf('<!--abyss-'));
+    for (const changed of [html.slice(1), html.replace('old', 'new'), html + trailer, `${html} `]) {
+      const current = new HtmlSource(encoder.encode(changed), project, source);
+      expect(current.doc).not.toBe(source.doc);
+    }
+    const stale = read(html + trailer);
+    expect(new HtmlSource(moved, project, stale).doc).not.toBe(stale.doc);
   });
 
   it('rejects invalid positions, unsafe values and stale anchor writes', () => {

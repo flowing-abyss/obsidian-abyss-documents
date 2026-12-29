@@ -117,7 +117,7 @@ export class BookSave<A> implements NativeEditableSaveSession {
   }
   readonly verify = async (bytes: Uint8Array, signal: AbortSignal): Promise<void> => {
     signal.throwIfAborted();
-    await this.verifyPublication(this.format.parse(bytes), signal);
+    await this.verifyPublication(this.format.parse(bytes, this.archive), signal);
   };
   positionProtected = false;
   pendingRevision = 0;
@@ -192,7 +192,7 @@ export class BookSave<A> implements NativeEditableSaveSession {
     const { position, marks } = snapshot;
     const baseToken = this.baseToken;
     const bytes = this.format.write(this.archive, position, marks);
-    const reopened = this.format.parse(bytes);
+    const reopened = this.format.parse(bytes, this.archive);
     const saved = this.format.state(reopened);
     const expected = new Map(marks.map((m) => [m.id, m]));
     if (

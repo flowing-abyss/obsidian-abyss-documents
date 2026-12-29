@@ -224,19 +224,34 @@ export class HtmlViewport implements DocumentViewport {
     return this.opening;
   }
 
-  async mount(host: HTMLElement): Promise<void> {
-    const section = this.book.sections[0];
-    if (section === undefined) throw new Error('Missing HTML document.');
-    const source = await section.createDocument();
-    if (this.stopped) return;
+  private async openFrame(
+    host: HTMLElement,
+    signal?: AbortSignal,
+  ): Promise<HTMLIFrameElement | null> {
+    if (signal?.aborted === true) return null;
     const opening = this.beginOpening(host);
+    const cancel = (): void => {
+      opening.abort();
+    };
+    signal?.addEventListener('abort', cancel, { once: true });
     const frame = await createFrame(host, opening.signal).finally(() => {
+      signal?.removeEventListener('abort', cancel);
       this.opening = null;
     });
     if (opening.signal.aborted) {
       frame.parentElement?.remove();
-      return;
+      return null;
     }
+    return frame;
+  }
+
+  async mount(host: HTMLElement, signal?: AbortSignal): Promise<void> {
+    const section = this.book.sections[0];
+    if (section === undefined) throw new Error('Missing HTML document.');
+    const source = await section.createDocument();
+    if (this.stopped) return;
+    const frame = await this.openFrame(host, signal);
+    if (frame === null) return;
     try {
       const win = frame.contentDocument?.defaultView;
       if (win == null) throw new Error('HTML frame unavailable.');
@@ -302,6 +317,8 @@ export class HtmlViewport implements DocumentViewport {
     );
     doc.addEventListener('scroll', scroll, { ...options, capture: true });
     owner.addEventListener('visibilitychange', scroll, options);
+    // Obsidian may detach the iframe before the last scroll event and onUnloadFile.
+    doc.defaultView?.addEventListener('pagehide', scroll, options);
     doc.defaultView?.addEventListener('resize', layout, options);
     doc.addEventListener('load', layout, { ...options, capture: true });
     // Cross-document observations can leave pending resize notifications

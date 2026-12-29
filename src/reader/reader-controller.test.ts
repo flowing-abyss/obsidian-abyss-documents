@@ -5567,11 +5567,39 @@ describe('ReaderController', () => {
 
     const documentHost = host.querySelector<HTMLElement>('[data-region="document"]');
     expect(documentHost).not.toBeNull();
-    expect(createdViewport.mount).toHaveBeenCalledWith(documentHost);
+    expect(createdViewport.mount).toHaveBeenCalledWith(documentHost, expect.any(AbortSignal));
     expect(host.querySelector('[data-region="sidebar"]')).toBeNull();
     expect(
       readerPerformanceSnapshot().marks.filter(({ name }) => name === 'reader-intent'),
     ).toHaveLength(1);
+  });
+
+  it('allows close to interrupt a frame awaiting its load event', async () => {
+    const [file] = files('Books/Slow.html');
+    if (file === undefined) throw new Error('Missing fixture');
+    const pending = viewport();
+    const started = deferred<void>();
+    pending.value.mount = async (_host, signal) => {
+      started.resolve();
+      if (signal === undefined) throw new Error('Missing open signal');
+      await new Promise<void>((done) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            done();
+          },
+          { once: true },
+        );
+      });
+    };
+    const adapter = adapterFor(file.path, session(file.path, pending));
+    const controller = new ReaderController(new DocumentAdapterRegistry([adapter.value]));
+    const opening = controller.open(file, createDiv());
+    await started.promise;
+    const closing = controller.close();
+    await expect(opening).rejects.toMatchObject({ name: 'DocumentCancelledError' });
+    await closing;
+    expect(pending.destroy).toHaveBeenCalledOnce();
   });
 
   it('closes the previous viewport and session before loading another file', async () => {

@@ -460,6 +460,28 @@ it('waits for the standards-mode shell and frees it when opening is cancelled', 
   expect(attached).not.toHaveBeenCalled();
 });
 
+it('releases a detached frame before its load when the controller cancels opening', async () => {
+  const { host, view, attached } = setup();
+  const surface = document.createDocumentFragment();
+  const controller = new AbortController();
+  vi.spyOn(host, 'append').mockImplementation((...children) => {
+    surface.append(...children);
+    controller.abort();
+    expect(surface.childElementCount).toBe(0);
+  });
+  await view.mount(host, controller.signal);
+  expect(attached).not.toHaveBeenCalled();
+});
+
+it('captures the last movement on pagehide before Obsidian detaches the iframe', async () => {
+  const { view, mount, host } = setup();
+  const { root, win } = await mount();
+  root.scrollTop = 320;
+  win.dispatchEvent(new Event('pagehide'));
+  host.remove();
+  expect(view.readingAnchor?.address).toMatch(/:3200$/u);
+});
+
 it('removes a shell that failed to load and rejects the mount', async () => {
   const { host, view, attached } = setup();
   const surface = document.createDocumentFragment();

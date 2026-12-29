@@ -81,7 +81,7 @@ function publication(doc: Document): FoliateBook {
 
 const htmlFormat: BookFormat<HtmlSource> = {
   projectsPublicationOnly: true,
-  parse: (bytes) => new HtmlSource(bytes, projectHtml),
+  parse: (bytes, previous) => new HtmlSource(bytes, projectHtml, previous),
   open: async (source) => publication(source.doc),
   state: ({ state }) => {
     if (state.marksWritable) return state;

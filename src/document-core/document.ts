@@ -185,7 +185,7 @@ export interface DocumentViewport {
   readonly annotationEditor?: AnnotationEditor | null;
   readonly annotationInteraction?: AnnotationInteraction | null;
   readonly pageCount: number;
-  mount(host: HTMLElement): Promise<void>;
+  mount(host: HTMLElement, signal?: AbortSignal): Promise<void>;
   goTo(location: DocumentLocation, options?: { readonly passive: boolean }): Promise<void>;
   setScale?(scale: ReaderScale): void;
   stepScale?(direction: -1 | 1): void;

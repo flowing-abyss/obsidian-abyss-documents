@@ -88,6 +88,24 @@ function neutralizeStaleMarks(doc: Document, marks: readonly EpubMark[]): void {
   doc.normalize();
 }
 
+function verifySource(
+  marked: string,
+  comment: string,
+  data: ReaderData,
+  project: Project,
+): { html: string; clean: Document } {
+  const doc = terminal(marked, comment, project);
+  const html = stripFragments(marked);
+  const clean = data.marks.length === 0 ? doc : project(html);
+  clean.normalize();
+  if (data.marks.length === 0) {
+    check(html === marked && doc.querySelector('[data-abyss-id]') === null);
+  } else {
+    check(renderFragments({ html, project, doc: clean }, data.marks, doc) === marked);
+  }
+  return { html, clean };
+}
+
 export class HtmlSource {
   readonly doc: Document;
   readonly state: EpubState;
@@ -99,6 +117,7 @@ export class HtmlSource {
   constructor(
     bytes: Uint8Array,
     private readonly project: Project,
+    previous?: HtmlSource,
   ) {
     const raw = utf8(bytes);
     this.bom = raw.startsWith('\ufeff') ? '\ufeff' : '';
@@ -111,15 +130,17 @@ export class HtmlSource {
       if (index >= 0) {
         data = decode(comment);
       }
-      const doc = terminal(marked, comment, project);
-      const html = stripFragments(marked);
-      const clean = data.marks.length === 0 ? doc : project(html);
-      clean.normalize();
-      if (data.marks.length === 0) {
-        check(html === marked && doc.querySelector('[data-abyss-id]') === null);
-      } else {
-        check(renderFragments({ html, project, doc: clean }, data.marks, doc) === marked);
+      // Check the actual UTF-8 readback including BOM, markup and ordered
+      // annotations. Only the canonical terminal position may differ.
+      if (previous?.matches(this.bom, marked, data, project) === true) {
+        this.html = previous.html;
+        this.marked = previous.marked;
+        this.doc = previous.doc;
+        this.saved = previous.saved;
+        this.state = { ...data, marksWritable: true, positionWritable: true };
+        return;
       }
+      const { html, clean } = verifySource(marked, comment, data, project);
       this.doc = clean;
       this.html = html;
       this.marked = marked;
@@ -132,6 +153,16 @@ export class HtmlSource {
       this.state = { ...data, marksWritable: false, positionWritable: false };
     }
     this.saved = JSON.stringify(data.marks);
+  }
+
+  private matches(bom: string, marked: string, data: ReaderData, project: Project): boolean {
+    return (
+      this.state.marksWritable &&
+      this.project === project &&
+      this.bom === bom &&
+      this.marked === marked &&
+      this.saved === JSON.stringify(data.marks)
+    );
   }
 
   samePublication(other: HtmlSource): boolean {

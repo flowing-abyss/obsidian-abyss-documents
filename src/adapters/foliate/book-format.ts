@@ -16,7 +16,7 @@ import { openPublication } from './publication.js';
 export interface BookFormat<A> {
   // True only when same() guarantees byte-identical input to the decoder.
   readonly projectsPublicationOnly?: true;
-  parse(bytes: Uint8Array): A;
+  parse(bytes: Uint8Array, previous?: A): A;
   open(archive: A): Promise<FoliateBook>;
   state(archive: A): EpubState;
   write(archive: A, position: string | null, marks: readonly EpubMark[]): Uint8Array;
