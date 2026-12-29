@@ -8558,6 +8558,59 @@
   max-inline-size: 100%;
 }
 
+.abyss-documents .abyss-txt.cm-editor {
+  height: 100%;
+  outline: none;
+  background: var(--abyss-txt-paper, var(--background-primary));
+  color: var(--abyss-txt-ink, var(--text-normal));
+  filter: brightness(var(--abyss-reader-brightness, 1)) contrast(var(--abyss-reader-contrast, 1));
+}
+
+.abyss-documents .abyss-txt .cm-scroller {
+  font-family: var(--font-text);
+  font-size: calc(var(--font-text-size, 16px) * var(--abyss-txt-scale, 1));
+  line-height: 1.55;
+  overscroll-behavior: contain;
+}
+
+.abyss-documents .abyss-txt .cm-content {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 74ch;
+  flex: 1 1 auto;
+  margin-inline: auto;
+  padding: 1.5em min(5%, 2ch) 3em;
+  caret-color: currentcolor;
+  user-select: text;
+}
+
+.abyss-documents .abyss-txt .cm-line {
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+
+.abyss-documents .abyss-txt-match {
+  background: var(--text-highlight-bg);
+}
+
+.abyss-documents .abyss-txt-current {
+  box-shadow: inset 0 -2px var(--interactive-accent);
+}
+
+.abyss-documents:is(.is-phone *) .abyss-txt .cm-scroller {
+  --abyss-txt-bottom: max(
+    3em,
+    max(120px, var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) + 1em) -
+      var(--keyboard-height, 0px)
+  );
+
+  scroll-padding-block-end: var(--abyss-txt-bottom);
+}
+
+.abyss-documents:is(.is-phone *) .abyss-txt .cm-content {
+  padding-block-end: var(--abyss-txt-bottom);
+}
+
 .abyss-documents.menu.abyss-reader-menu .menu-scroll {
   max-height: min(50vh, calc(10 * var(--abyss-touch)));
   padding-inline: var(--abyss-space);

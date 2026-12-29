@@ -1,0 +1,112 @@
+import { browser, expect } from '@wdio/globals';
+import { afterEach, describe, it } from 'mocha';
+
+const path = 'Documents/Plain story.txt';
+const viewport = '.abyss-txt [data-document-viewport]';
+const pencil = '[data-control="text-edit"]';
+const progress = '[data-control="progress"]';
+
+async function closeText() {
+  await browser.executeObsidian(async ({ app }) => {
+    for (const leaf of app.workspace.getLeavesOfType('abyss-document-view'))
+      await leaf.setViewState({ type: 'empty' });
+  });
+}
+
+async function openText() {
+  await browser.executeObsidian(async ({ app }, name) => {
+    const file = app.vault.getFileByPath(name);
+    if (file === null) throw new Error('Missing story');
+    await app.workspace.getLeaf(false).openFile(file, { active: true });
+  }, path);
+  await browser.$(viewport).waitForDisplayed();
+}
+
+async function checkEndOfStory() {
+  await browser.execute((selector) => {
+    const scroller = document.querySelector<HTMLElement>(selector);
+    if (scroller === null || scroller.scrollHeight <= scroller.clientHeight)
+      throw new Error('No text to scroll');
+    scroller.scrollTop = scroller.scrollHeight;
+  }, viewport);
+  await browser.waitUntil(async () => (await browser.$(progress).getText()) === '100%', {
+    timeoutMsg: 'Progress did not reach the end of the story',
+  });
+}
+
+describe('Reading and editing an older TXT book', () => {
+  afterEach(closeText);
+
+  it('detects Cyrillic, keeps reading transient and automatically saves edits as UTF-8', async () => {
+    const body = '\r\nThe path crossed the river below the house.'.repeat(400);
+    await browser.executeObsidian(
+      async ({ app }, name, rest) => {
+        const line = new TextEncoder().encode(rest);
+        const bytes = new Uint8Array(6 + line.length);
+        bytes.set([207, 240, 232, 226, 229, 242]);
+        bytes.set(line, 6);
+        await app.vault.createBinary(name, bytes.buffer);
+      },
+      path,
+      body,
+    );
+    await openText();
+    await expect(browser.$('.abyss-txt .cm-line')).toHaveText('Привет');
+    await expect(browser.$(pencil)).toBeDisplayed();
+    const visible = await browser.execute(() =>
+      Array.from(document.querySelectorAll<HTMLElement>('.abyss-documents [data-control]'))
+        .filter((el) => el.getClientRects().length > 0)
+        .map((el) => el.dataset['control']),
+    );
+    for (const control of [
+      'page-field',
+      'page-total',
+      'previous-page',
+      'next-page',
+      'fit',
+      'layout',
+      'ocr',
+    ])
+      expect(visible).not.toContain(control);
+    await expect(browser.$('[data-region="annotation-toolbar"]')).not.toBeDisplayed();
+    await checkEndOfStory();
+    await closeText();
+    const legacy = await browser.executeObsidian(
+      async ({ app }, name) =>
+        Array.from(new Uint8Array(await app.vault.adapter.readBinary(name)).subarray(0, 6)),
+      path,
+    );
+    expect(legacy).toEqual([207, 240, 232, 226, 229, 242]);
+
+    await openText();
+    await expect(browser.$(progress)).toHaveText('0%');
+    const edit = browser.$(pencil);
+    if ((await edit.getAttribute('aria-pressed')) !== 'true') await edit.click();
+    await expect(edit).toHaveAttribute('aria-pressed', 'true');
+    const firstLine = browser.$('.abyss-txt .cm-line');
+    await firstLine.click();
+    await browser.keys('z');
+    await browser.waitUntil(async () => (await firstLine.getText()).includes('z'), {
+      timeoutMsg: 'No keystroke in the TXT editor',
+    });
+    const edited = await firstLine.getText();
+    expect(edited.replace('z', '')).toBe('Привет');
+    await browser.waitUntil(
+      async () =>
+        browser.executeObsidian(
+          async ({ app }, name, expected) => {
+            const saved = await app.vault.adapter.readBinary(name);
+            return new TextDecoder().decode(saved) === expected;
+          },
+          path,
+          edited + body,
+        ),
+      { timeout: 10000, timeoutMsg: 'No complete UTF-8 autosave with preserved CRLF' },
+    );
+    await edit.click();
+    await expect(edit).toHaveAttribute('aria-pressed', 'false');
+    await closeText();
+    await openText();
+    await expect(browser.$('.abyss-txt .cm-line')).toHaveText(edited);
+  });
+});
