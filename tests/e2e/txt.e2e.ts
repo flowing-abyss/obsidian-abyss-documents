@@ -3,6 +3,7 @@ import { afterEach, describe, it } from 'mocha';
 
 const path = 'Documents/Plain story.txt';
 const viewport = '.abyss-txt [data-document-viewport]';
+const firstLine = '.abyss-txt .cm-content > .cm-line:first-child';
 const pencil = '[data-control="text-edit"]';
 const progress = '[data-control="progress"]';
 
@@ -51,7 +52,7 @@ describe('Reading and editing an older TXT book', () => {
       body,
     );
     await openText();
-    await expect(browser.$('.abyss-txt .cm-line')).toHaveText('Привет');
+    await expect(browser.$(firstLine)).toHaveText('Привет');
     await expect(browser.$(pencil)).toBeDisplayed();
     const visible = await browser.execute(() =>
       Array.from(document.querySelectorAll<HTMLElement>('.abyss-documents [data-control]'))
@@ -100,13 +101,12 @@ describe('Reading and editing an older TXT book', () => {
     await expect(edit).toHaveAttribute('aria-pressed', String(!browser.isAndroid));
     if (browser.isAndroid) await edit.click();
     await expect(edit).toHaveAttribute('aria-pressed', 'true');
-    const firstLine = browser.$('.abyss-txt .cm-line');
-    await firstLine.click();
+    await browser.$(firstLine).click();
     await browser.keys('z');
-    await browser.waitUntil(async () => (await firstLine.getText()).includes('z'), {
+    await browser.waitUntil(async () => (await browser.$(firstLine).getText()).includes('z'), {
       timeoutMsg: 'No keystroke in the TXT editor',
     });
-    const edited = await firstLine.getText();
+    const edited = await browser.$(firstLine).getText();
     expect(edited.replace('z', '')).toBe('Привет');
     await browser.waitUntil(
       async () =>
@@ -124,7 +124,7 @@ describe('Reading and editing an older TXT book', () => {
     await expect(edit).toHaveAttribute('aria-pressed', 'false');
     await closeText();
     await openText();
-    await expect(browser.$('.abyss-txt .cm-line')).toHaveText(edited);
+    await expect(browser.$(firstLine)).toHaveText(edited);
     await browser.$('[data-control=sidebar]').click();
     await expect(browser.$('[data-region=sidebar] [role=searchbox]')).toBeDisplayed();
     await expect(browser.$('[data-region=sidebar] .abyss-reader-sidebar-header')).not.toExist();
