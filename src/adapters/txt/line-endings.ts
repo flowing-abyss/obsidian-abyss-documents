@@ -88,8 +88,11 @@ export function lineEndings(text: string): {
       const breaks = state.field(field);
       return () => {
         let i = 0;
-        return doc.toString().replace(/\n/gu, () => {
+        return doc.toString().replace(/\n/gu, (_match: string, offset: number, text: string) => {
           const code = breaks.charAt(i++);
+          // A bare CR next to a bare LF would reopen as one line break.
+          if (code === '\n' && breaks.charAt(i - 2) === '\r' && text[offset - 1] === '\n')
+            return '\r\n';
           return code === crlf ? '\r\n' : code;
         });
       };

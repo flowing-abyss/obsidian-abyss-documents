@@ -14,21 +14,29 @@ import { lineEndings } from './line-endings.js';
 import { TxtSearch, searchMarks } from './search.js';
 import { TxtSelection } from './selection.js';
 
+interface InputObserver {
+  delayedAndroidKey?: unknown;
+  clearDelayedAndroidKey?(): void;
+  forceFlush?(): void;
+}
+
 function mode(editing: boolean): Extension {
   return [
     EditorState.readOnly.of(!editing),
     EditorView.editable.of(editing),
+    editing ? keymap.of(historyKeymap) : [],
     EditorView.contentAttributes.of({ 'aria-label': 'Plain text', tabindex: '0' }),
   ];
 }
 
-function topOffset(editor: EditorView): number {
+function edgeOffset(editor: EditorView, bottom = false): number {
   const { scrollDOM, contentDOM } = editor;
-  if (scrollDOM.scrollTop <= 0) return 0;
+  if (!bottom && scrollDOM.scrollTop <= 0) return 0;
+  const content = contentDOM.getBoundingClientRect();
   return editor.posAtCoords(
     {
-      x: contentDOM.getBoundingClientRect().left + 6,
-      y: scrollDOM.getBoundingClientRect().top + 1,
+      x: bottom ? content.right - 6 : content.left + 6,
+      y: scrollDOM.getBoundingClientRect().top + (bottom ? scrollDOM.clientHeight - 1 : 1),
     },
     false,
   );
@@ -50,6 +58,7 @@ export class TxtViewport implements DocumentViewport {
   private frame: number | undefined;
   private scale = 1;
   private inComposition = false;
+  private detachComposition: (() => void) | undefined;
   private enabled = false;
 
   constructor(
@@ -76,17 +85,18 @@ export class TxtViewport implements DocumentViewport {
       parent: host,
       root: host.doc,
       doc: this.text,
+      dispatchTransactions(transactions, view) {
+        // Selection history can restore text with transaction filters disabled.
+        if (transactions.some((tr) => tr.startState.readOnly && tr.docChanged)) return;
+        view.update(transactions);
+      },
       extensions: [
         EditorView.editorAttributes.of({ class: 'abyss-txt' }),
         EditorView.lineWrapping,
         this.access.of(mode(this.enabled)),
         endings.extension,
         history(),
-        keymap.of([
-          { key: 'Enter', run: insertNewline, shift: insertNewline },
-          ...historyKeymap,
-          ...standardKeymap,
-        ]),
+        keymap.of([{ key: 'Enter', run: insertNewline, shift: insertNewline }, ...standardKeymap]),
         searchMarks,
         EditorView.updateListener.of((update) => {
           this.update(update, endings.snapshot);
@@ -114,15 +124,31 @@ export class TxtViewport implements DocumentViewport {
         passive: true,
       },
     );
-    this.owner.registerDomEvent(editor.contentDOM, 'compositionstart', () => {
-      this.selectionObserver.clear();
-      this.inComposition = true;
-    });
-    this.owner.registerDomEvent(editor.contentDOM, 'compositionend', () => {
-      this.commit();
+    this.observeComposition(editor.contentDOM);
+    this.owner.register(() => {
+      this.detachComposition?.();
+      this.detachComposition = undefined;
     });
     this.selectionObserver.bind(editor, this.owner, () => this.composing);
     this.progress();
+  }
+
+  private observeComposition(content: HTMLElement & { editContext?: EventTarget | null }): void {
+    this.detachComposition?.();
+    const target = content.editContext ?? content;
+    const start = (): void => {
+      this.selectionObserver.clear();
+      this.inComposition = true;
+    };
+    const end = (): void => {
+      this.commit();
+    };
+    target.addEventListener('compositionstart', start);
+    target.addEventListener('compositionend', end);
+    this.detachComposition = () => {
+      target.removeEventListener('compositionstart', start);
+      target.removeEventListener('compositionend', end);
+    };
   }
 
   private update(update: ViewUpdate, snapshot: (state: EditorState) => () => string): void {
@@ -145,8 +171,10 @@ export class TxtViewport implements DocumentViewport {
   flush(): void {
     // CM6 has no public synchronous DOM flush. Drain queued IME mutations on
     // builds with this hook, then commit the latest transaction in all builds.
-    const view = this.editor as (EditorView & { observer?: { forceFlush?(): void } }) | undefined;
-    view?.observer?.forceFlush?.();
+    const observer = (this.editor as (EditorView & { observer?: InputObserver }) | undefined)
+      ?.observer;
+    if (observer?.delayedAndroidKey != null) observer.clearDelayedAndroidKey?.();
+    observer?.forceFlush?.();
     this.commit();
   }
 
@@ -157,6 +185,7 @@ export class TxtViewport implements DocumentViewport {
     if (editor === undefined) return;
     if (!enabled) editor.contentDOM.blur();
     editor.dispatch({ effects: this.access.reconfigure(mode(enabled)) });
+    this.observeComposition(editor.contentDOM);
   }
 
   focus(): void {
@@ -169,8 +198,13 @@ export class TxtViewport implements DocumentViewport {
     const { scrollDOM } = editor;
     const { scrollTop } = scrollDOM;
     const selection = editor.state.selection.main;
-    if (scrollTop > 0 && selection.empty && selection.head < topOffset(editor))
-      editor.dispatch({ selection: { anchor: topOffset(editor) } });
+    const top = edgeOffset(editor);
+    if (
+      selection.empty &&
+      (selection.head < top ||
+        (scrollDOM.clientHeight > 0 && selection.head > edgeOffset(editor, true)))
+    )
+      editor.dispatch({ selection: { anchor: top } });
     editor.focus();
     scrollDOM.scrollTop = scrollTop;
   }
@@ -190,7 +224,7 @@ export class TxtViewport implements DocumentViewport {
 
   get resumeLocation(): TextLocation | null {
     return this.editor !== undefined
-      ? { coordinateSpace: 'text', section: 0, address: String(topOffset(this.editor)) }
+      ? { coordinateSpace: 'text', section: 0, address: String(edgeOffset(this.editor)) }
       : null;
   }
 
@@ -228,7 +262,7 @@ export class TxtViewport implements DocumentViewport {
     this.scale = typeof scale === 'number' ? Math.max(0.7, Math.min(2, scale)) : 1;
     const editor = this.editor;
     if (editor !== undefined) {
-      const offset = topOffset(editor);
+      const offset = edgeOffset(editor);
       editor.dom.style.setProperty('--abyss-txt-scale', String(this.scale));
       editor.requestMeasure();
       if (offset > 0)

@@ -53,9 +53,17 @@ export class TxtSearch {
       .replace(/\s+/gu, '\\s+');
     if (needle.length > 0) {
       const text = this.editor.state.sliceDoc();
-      for (const result of text.matchAll(new RegExp(needle, 'giu'))) {
-        this.ranges.push({ start: result.index, end: result.index + result[0].length });
-        if (this.ranges.length === 2000) break;
+      try {
+        for (const result of text.matchAll(new RegExp(needle, 'giu'))) {
+          this.ranges.push({ start: result.index, end: result.index + result[0].length });
+          if (this.ranges.length === 2000) break;
+        }
+      } catch {
+        // A runtime regexp size error can include the entire query.
+        this.cancel();
+        this.editor.dispatch({ effects: paint.of(Decoration.none) });
+        this.publish({ query, hits: [], complete: true, failed: true });
+        return;
       }
       const preview = createSearchPreview(text, this.ranges);
       this.ranges.forEach((range, matchIndex) => {

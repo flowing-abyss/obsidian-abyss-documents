@@ -1,4 +1,5 @@
 import { redo, undo } from '@codemirror/commands';
+import { EditorState } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { ViewportEvent } from '../../document-core/document.js';
@@ -202,7 +203,9 @@ it('does not expose automatic, incomplete or cancelled selections, and clears on
   const { view, contentDOM, editor } = await setup('book keeper');
   const onSelection = vi.fn();
   view.selectionObserver.onSelection(onSelection);
-  contentDOM.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'pen' }));
+  contentDOM.dispatchEvent(
+    new PointerEvent('pointerdown', { isPrimary: true, pointerType: 'pen' }),
+  );
   selectText(contentDOM, 0, 4);
   expect(onSelection).not.toHaveBeenCalled();
   document.dispatchEvent(new PointerEvent('pointerup'));
@@ -213,7 +216,7 @@ it('does not expose automatic, incomplete or cancelled selections, and clears on
   });
   contentDOM.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: 'v' }));
   expect(onSelection).toHaveBeenLastCalledWith(null);
-  contentDOM.dispatchEvent(new PointerEvent('pointerdown'));
+  contentDOM.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true }));
   selectText(contentDOM, 0, 5);
   document.dispatchEvent(new PointerEvent('pointercancel'));
   document.dispatchEvent(new PointerEvent('pointerup'));
@@ -234,7 +237,9 @@ it('reports deliberate touch and keyboard selections and dismisses on blur or ra
   const onSelection = vi.fn();
   view.selectionObserver.onSelection(onSelection);
   view.textEditor.setEditing(false);
-  contentDOM.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'touch' }));
+  contentDOM.dispatchEvent(
+    new PointerEvent('pointerdown', { isPrimary: true, pointerType: 'touch' }),
+  );
   selectText(contentDOM, 5, 11);
   document.dispatchEvent(new PointerEvent('pointerup'));
   await vi.waitFor(() => {
@@ -262,7 +267,7 @@ it('does not translate whitespace, a caret or a composition', async () => {
   const onSelection = vi.fn();
   view.selectionObserver.onSelection(onSelection);
   for (const end of [4, 5, 9]) {
-    contentDOM.dispatchEvent(new PointerEvent('pointerdown'));
+    contentDOM.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true }));
     selectText(contentDOM, 4, end);
     document.dispatchEvent(new PointerEvent('pointerup'));
     if (end === 9) contentDOM.dispatchEvent(new CompositionEvent('compositionstart'));
@@ -367,4 +372,171 @@ it('does not send an IME candidate range for translation', async () => {
   contentDOM.dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', isComposing: true }));
   await new Promise((resolve) => window.setTimeout(resolve, 110));
   expect(onSelection).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  'keeps read mode immutable through history shortcuts and native history (redo=%s)',
+  async (undone) => {
+    const { view, editor, contentDOM, snapshots } = await setup('word');
+    editor.dispatch({ changes: { from: 4, insert: 's' } });
+    if (undone) undo(editor);
+    view.textEditor.setEditing(false);
+    contentDOM.focus();
+    const expected = undone ? 'word' : 'words';
+    contentDOM.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'u',
+        ctrlKey: !undone,
+        altKey: undone,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(editor.state.sliceDoc()).toBe(expected);
+    contentDOM.dispatchEvent(
+      new InputEvent('beforeinput', {
+        inputType: undone ? 'historyRedo' : 'historyUndo',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    expect(editor.state.sliceDoc()).toBe(expected);
+    editor.dispatch({ changes: { from: 0, insert: 'x' }, filter: false });
+    expect(editor.state.sliceDoc()).toBe(expected);
+    expect(snapshots).toHaveLength(undone ? 2 : 1);
+    view.textEditor.setEditing(true);
+    if (undone) expect(redo(editor)).toBe(true);
+    else expect(undo(editor)).toBe(true);
+    expect(editor.state.sliceDoc()).toBe(undone ? 'words' : 'word');
+  },
+);
+
+it.each([
+  { source: 'a\rb\nc', changes: { from: 2, to: 3 }, written: 'a\r\r\nc', logical: 'a\n\nc' },
+  {
+    source: 'a\rb\nc\nd',
+    changes: { from: 2, insert: '\n' },
+    written: 'a\r\r\nb\nc\nd',
+    logical: 'a\n\nb\nc\nd',
+  },
+])(
+  'keeps independent CR and LF when they become adjacent (%#)',
+  async ({ source, changes, written, logical }) => {
+    const { editor, snapshots } = await setup(source);
+    editor.dispatch({ changes });
+    expect(editor.state.sliceDoc()).toBe(logical);
+    undo(editor);
+    redo(editor);
+    const saves = snapshots.map((read) => read());
+    expect(saves).toEqual([written, source, written]);
+    expect(saves.map((doc) => EditorState.create({ doc }).sliceDoc())).toEqual([
+      logical,
+      source.replace(/\r/gu, '\n'),
+      logical,
+    ]);
+  },
+);
+
+it.each(['touch', 'pen'])(
+  'follows native Android %s handles across long-press cancellation and suspends on input',
+  async (pointerType) => {
+    const { view, contentDOM, editor } = await setup('word choice');
+    const onSelection = vi.fn();
+    view.selectionObserver.onSelection(onSelection);
+    view.textEditor.setEditing(false);
+    contentDOM.dispatchEvent(new PointerEvent('pointerdown', { isPrimary: true, pointerType }));
+    if (pointerType === 'touch')
+      contentDOM.dispatchEvent(
+        Object.assign(new Event('touchstart', { bubbles: true }), { targetTouches: [] }),
+      );
+    selectText(contentDOM, 0, 4);
+    contentDOM.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    contentDOM.dispatchEvent(new PointerEvent('pointercancel', { pointerType, bubbles: true }));
+    if (pointerType === 'touch')
+      contentDOM.dispatchEvent(new Event('touchcancel', { bubbles: true }));
+    await vi.waitFor(() => {
+      expect(onSelection).toHaveBeenLastCalledWith(
+        expect.objectContaining({ input: 'touch', text: 'word', adjustable: true }),
+      );
+    });
+    selectText(contentDOM, 0, 7);
+    document.dispatchEvent(new Event('selectionchange'));
+    expect(onSelection).toHaveBeenLastCalledWith(null);
+    selectText(contentDOM, 0, 11);
+    document.dispatchEvent(new Event('selectionchange'));
+    await vi.waitFor(() => {
+      expect(onSelection).toHaveBeenLastCalledWith(
+        expect.objectContaining({ text: 'word choice', adjustable: true }),
+      );
+    });
+    expect(onSelection).toHaveBeenCalledTimes(3);
+    view.textEditor.setEditing(true);
+    editor.dispatch({ changes: { from: 0, insert: 'x' }, selection: { anchor: 0, head: 2 } });
+    selectText(contentDOM, 0, 2);
+    document.dispatchEvent(new Event('selectionchange'));
+    await new Promise((resolve) => window.setTimeout(resolve, 110));
+    expect(onSelection).toHaveBeenLastCalledWith(null);
+    expect(onSelection).toHaveBeenCalledTimes(4);
+  },
+);
+
+it.each(['tap', 'scroll'])('does not republish a stale selection on %s', async (gesture) => {
+  const { view, contentDOM } = await setup('word choice');
+  const onSelection = vi.fn();
+  view.selectionObserver.onSelection(onSelection);
+  view.textEditor.setEditing(false);
+  selectText(contentDOM, 0, 4);
+  contentDOM.dispatchEvent(
+    new PointerEvent('pointerdown', { isPrimary: true, pointerType: 'touch' }),
+  );
+  if (gesture === 'scroll') {
+    selectText(contentDOM, 0, 6);
+    window.dispatchEvent(new PointerEvent('pointercancel', { pointerType: 'touch' }));
+    contentDOM.dispatchEvent(new Event('touchend', { bubbles: true }));
+  }
+  document.dispatchEvent(new PointerEvent('pointerup'));
+  document.dispatchEvent(new Event('selectionchange'));
+  await new Promise((resolve) => window.setTimeout(resolve, 110));
+  expect(onSelection).not.toHaveBeenCalled();
+});
+
+it.each([
+  { button: 2, isPrimary: true },
+  { button: 0, isPrimary: false },
+])('ignores a secondary button or pointer (%#)', async (options) => {
+  const { view, contentDOM } = await setup('word choice');
+  const onSelection = vi.fn();
+  view.selectionObserver.onSelection(onSelection);
+  selectText(contentDOM, 0, 4);
+  contentDOM.dispatchEvent(new PointerEvent('pointerdown', { pointerType: 'mouse', ...options }));
+  if (options.button === 0) selectText(contentDOM, 0, 11);
+  document.dispatchEvent(new PointerEvent('pointerup', { pointerType: 'mouse', ...options }));
+  await new Promise((resolve) => window.setTimeout(resolve, 110));
+  expect(onSelection).not.toHaveBeenCalled();
+});
+
+it('clears matches and reports an oversized search without throwing', async () => {
+  const { view, events, contentDOM } = await setup('SYNTHETIC.'.repeat(4100));
+  view.search('SYNTHETIC.');
+  expect(contentDOM.querySelector('.abyss-txt-match')).not.toBeNull();
+  const query = 'SYNTHETIC.'.repeat(4000);
+  view.search(query);
+  expect(events.pop()).toEqual({
+    type: 'search-results',
+    results: { query, hits: [], complete: true, failed: true },
+  });
+  expect(contentDOM.querySelector('.abyss-txt-match')).toBeNull();
+});
+
+it('starts editing in the visible text after reading back toward the beginning', async () => {
+  const { view, editor, scrollDOM } = await setup('word\nchapter\nend');
+  editor.dispatch({ selection: { anchor: 16 } });
+  view.textEditor.setEditing(false);
+  scrollDOM.scrollTop = 0;
+  Object.defineProperty(scrollDOM, 'clientHeight', { value: 120 });
+  vi.spyOn(editor, 'posAtCoords').mockReturnValue(11);
+  view.textEditor.setEditing(true);
+  view.focus();
+  expect(editor.state.selection.main.anchor).toBe(0);
+  expect(scrollDOM.scrollTop).toBe(0);
 });
