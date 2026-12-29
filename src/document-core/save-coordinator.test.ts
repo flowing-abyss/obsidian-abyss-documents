@@ -389,3 +389,17 @@ it('binds the book verifier to save and recovery and re-prepares a rebased revis
   await coordinator.save({ ...request, baseToken: tokenB }, signal);
   expect(book.prepare).toHaveBeenCalledTimes(2);
 });
+
+it('captures edits synchronously and drops path-bound preparations on rename', async () => {
+  const write = vi.fn().mockRejectedValueOnce(new Error('moved')).mockResolvedValueOnce(verified());
+  const coordinator = new DocumentSaveCoordinator({ write }, vi.fn());
+  const writer = { ...source(1), captureRevision: vi.fn() };
+  const request = { path: 'First.txt', revision: 1, baseToken: tokenA, source: writer };
+  const signal = new AbortController().signal;
+  const first = coordinator.save(request, signal);
+  const captured = writer.captureRevision.mock.calls.length;
+  await expect(first).rejects.toThrow('moved');
+  await coordinator.save({ ...request, path: 'Second.txt' }, signal);
+  expect(captured).toBe(1);
+  expect(writer.prepare).toHaveBeenCalledTimes(2);
+});

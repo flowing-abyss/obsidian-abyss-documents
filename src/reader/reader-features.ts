@@ -14,6 +14,8 @@ export interface ReaderFeatures {
   readonly tabs: readonly ReaderSidebarTab[];
   readonly pages: boolean;
   readonly reflow?: boolean;
+  readonly textEdit?: boolean;
+  readonly savesPosition?: boolean;
   readonly zoom: boolean;
   readonly layout: boolean;
   readonly appearance: boolean;
@@ -51,6 +53,7 @@ export function readerFeatures(
     ...readingDirection(session),
     pages: capabilities.has('page-navigation'),
     ...flowFeature(session, viewport),
+    ...textFeature(session, viewport),
     zoom: supportsZoom(session, viewport),
     layout: capabilities.has('page-layout') && viewport.setLayout !== undefined,
     appearance: capabilities.has('reading-colors') && viewport.setReadingColors !== undefined,
@@ -149,13 +152,26 @@ function translationFeature(
     : {};
 }
 
+function textFeature(
+  session: DocumentSession,
+  viewport: DocumentViewport,
+): Pick<ReaderFeatures, 'textEdit'> {
+  return session.capabilities.has('text-write') &&
+    session.annotationCapabilities?.readOnlyReason == null &&
+    viewport.textEditor != null &&
+    'createNativeEditableSession' in session &&
+    typeof session.createNativeEditableSession === 'function'
+    ? { textEdit: true }
+    : {};
+}
+
 function flowFeature(
   session: DocumentSession,
   viewport: DocumentViewport,
-): Pick<ReaderFeatures, 'reflow'> {
+): Pick<ReaderFeatures, 'reflow' | 'savesPosition'> {
   return session.capabilities.has('reflow') &&
     viewport.turn !== undefined &&
     viewport.goToFraction !== undefined
-    ? { reflow: true }
+    ? { reflow: true, savesPosition: session.capabilities.has('position-write') }
     : {};
 }

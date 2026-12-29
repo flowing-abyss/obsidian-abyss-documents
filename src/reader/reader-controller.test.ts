@@ -10110,3 +10110,158 @@ it('navigates a text book and keeps type size, spread and progress independent o
   });
   await reader.close();
 });
+
+describe('plain text editing', () => {
+  async function mount() {
+    const [file] = files('Books/Story.txt');
+    if (file === undefined) throw new Error('Missing fixture');
+    const vp = viewport(0);
+    const editor = {
+      editing: true,
+      composing: false,
+      setEditing: vi.fn((v: boolean) => {
+        editor.editing = v;
+      }),
+      flush: vi.fn(),
+    };
+    Object.assign(vp.value, { textEditor: editor });
+    const book = session(file.path, vp);
+    const baseToken = { sha256: 'first', byteSize: file.stat.size, mtime: file.stat.mtime };
+    const native = {
+      baseToken,
+      isDirty: false,
+      pendingRevision: 0,
+      prepare: vi.fn(),
+      commit: vi.fn(),
+      destroy: vi.fn(),
+      recoveryBytes: new Uint8Array([75]),
+    };
+    const change = { notify: vi.fn<(revision: number) => void>() as (revision: number) => void };
+    Object.assign(book.value, {
+      capabilities: new Set(['text-write']),
+      createNativeEditableSession(onRevision: (revision: number) => void) {
+        change.notify = onRevision;
+        return native;
+      },
+    });
+    const edit = () => {
+      native.isDirty = true;
+      change.notify(++native.pendingRevision);
+    };
+    const save = vi.fn(async () => {
+      native.isDirty = false;
+      return {} as never;
+    });
+    const resolveSaveConflict = vi
+      .fn<() => Promise<'save-copy' | 'cancel' | 'overwrite'>>()
+      .mockResolvedValue('save-copy');
+    const saveTextCopy = vi.fn(async () => undefined);
+    const offerTextCopy = vi.fn(async () => undefined);
+    const shell = capturingShellFactory();
+    const adapter = adapterFor(file.path, book);
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapter.value]),
+      shell.createShell,
+      undefined,
+      {
+        saveCoordinator: { save },
+        resolveSaveConflict,
+        saveTextCopy,
+        offerTextCopy,
+      },
+    );
+    const host = createDiv();
+    await controller.open(file, host);
+    const conflict = new SaveConflictError(file.path, baseToken, {
+      ...baseToken,
+      sha256: 'foreign',
+    });
+    return {
+      controller,
+      host,
+      file,
+      native,
+      editor,
+      shell,
+      save,
+      edit,
+      resolveSaveConflict,
+      saveTextCopy,
+      offerTextCopy,
+      conflict,
+      adapter,
+    };
+  }
+  it('only writes committed revisions, flushing changes at mode switches and blur', async () => {
+    const r = await mount();
+    expect(r.controller.canSaveDocument()).toBe(true);
+    expect(r.controller.editsText()).toBe(true);
+    expect(r.host.querySelector('[data-control=text-edit]')?.getAttribute('aria-pressed')).toBe(
+      'true',
+    );
+    await r.controller.saveDocument();
+    expect(r.save).not.toHaveBeenCalled();
+    r.edit();
+    r.shell.send({ type: 'text-edit' });
+    expect(r.editor.editing).toBe(false);
+    await vi.waitFor(() => {
+      expect(r.save).toHaveBeenCalledOnce();
+    });
+    r.shell.send({ type: 'text-edit' });
+    expect(r.editor.editing).toBe(true);
+    r.edit();
+    r.controller.checkpointReadingPosition();
+    await vi.waitFor(() => {
+      expect(r.save).toHaveBeenCalledTimes(2);
+    });
+    r.editor.flush.mockImplementationOnce(r.edit);
+    await r.controller.close();
+    expect(r.save).toHaveBeenCalledTimes(3);
+  });
+  it('writes a separate copy before a conflicting reload', async () => {
+    const r = await mount();
+    r.save.mockRejectedValueOnce(r.conflict);
+    r.edit();
+    await expect(r.controller.saveDocument()).rejects.toThrow();
+    expect(r.resolveSaveConflict).toHaveBeenCalledWith(r.file.path, 'text');
+    expect(r.saveTextCopy).toHaveBeenCalledWith(r.file.path, r.native.recoveryBytes);
+    expect(r.save).toHaveBeenCalledOnce();
+    expect(r.adapter.open).toHaveBeenCalledTimes(2);
+    await r.controller.close();
+  });
+  it('retains the latest draft in the running plugin on a failed close', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const r = await mount();
+    r.save.mockRejectedValueOnce(new Error('disk full'));
+    r.edit();
+    await r.controller.close();
+    expect(r.offerTextCopy).toHaveBeenCalledWith(r.host, r.file.path, r.native.recoveryBytes);
+    expect(r.native.destroy).toHaveBeenCalled();
+  });
+  it('protects edits made while a recovery copy is being written', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const r = await mount();
+    r.save.mockRejectedValueOnce(r.conflict);
+    r.saveTextCopy.mockImplementationOnce(async () => {
+      r.edit();
+    });
+    r.edit();
+    await expect(r.controller.saveDocument()).rejects.toThrow();
+    expect(r.adapter.open).toHaveBeenCalledTimes(1);
+    expect(r.native.pendingRevision).toBe(2);
+    await r.controller.close();
+    expect(r.offerTextCopy).toHaveBeenCalledOnce();
+  });
+  it('checks a same-stat external revision and keeps editing mode on replacement', async () => {
+    const r = await mount();
+    r.shell.send({ type: 'text-edit' });
+    r.editor.composing = true;
+    await r.controller.refreshChangedFile(r.file);
+    expect(r.adapter.open).toHaveBeenCalledTimes(1);
+    r.editor.composing = false;
+    await r.controller.refreshChangedFile(r.file);
+    expect(r.adapter.open).toHaveBeenCalledTimes(2);
+    expect(r.editor.editing).toBe(false);
+    await r.controller.close();
+  });
+});

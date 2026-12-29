@@ -54,10 +54,12 @@ export interface ReaderViewController {
   checkpointReadingPosition?(): void;
   canSaveDocument?(): boolean;
   savesPositionOnly?(): boolean;
+  editsText?(): boolean;
   saveDocument(): Promise<void>;
 }
 
 export interface AbyssDocumentViewServices {
+  displayName?: (file: TFile) => string;
   createController: (leaf: WorkspaceLeaf) => ReaderViewController;
 }
 
@@ -190,7 +192,10 @@ export class AbyssDocumentView extends FileView {
     subpath: string;
   } | null = null;
 
-  constructor(leaf: WorkspaceLeaf, services: AbyssDocumentViewServices) {
+  constructor(
+    leaf: WorkspaceLeaf,
+    private readonly services: AbyssDocumentViewServices,
+  ) {
     super(leaf);
     this.controller = services.createController(leaf);
     const owner = this.contentEl.doc;
@@ -333,17 +338,15 @@ export class AbyssDocumentView extends FileView {
             this.showOutline();
           }),
       );
-    const saveLabel = book ? 'Save position and notes in this document' : 'Save PDF';
     if (this.controller.canSaveDocument?.() === true)
       menu.addItem((item) =>
         item
-          .setTitle(
-            this.controller.savesPositionOnly?.() === true ? 'Save reading position' : saveLabel,
-          )
+          .setTitle(this.saveLabel(book))
           .setIcon('save')
           .onClick(() => this.saveAtBoundary()),
       );
     if (
+      this.controller.editsText?.() !== true &&
       this.contentEl.doc.body.hasClass('is-mobile') &&
       typeof this.contentEl.showPopover === 'function'
     )
@@ -355,8 +358,16 @@ export class AbyssDocumentView extends FileView {
       );
   }
 
+  private saveLabel(book: boolean): string {
+    if (this.controller.editsText?.() === true) return 'Save text';
+    if (this.controller.savesPositionOnly?.() === true) return 'Save reading position';
+    return book ? 'Save position and notes in this document' : 'Save PDF';
+  }
+
   override getDisplayText(): string {
-    return this.file?.basename ?? 'Document';
+    return this.file == null
+      ? 'Document'
+      : (this.services.displayName?.(this.file) ?? this.file.basename);
   }
 
   override async onLoadFile(file: TFile): Promise<void> {

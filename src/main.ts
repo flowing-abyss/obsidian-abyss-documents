@@ -18,6 +18,7 @@ import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { installPdfEditorDocumentMetrics, PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
 import { createPdfDocumentViewport } from './adapters/pdf/pdf-viewport.js';
 import { baseTokenFor, PdfWriteBoundary } from './adapters/pdf/pdf-write-boundary.js';
+import { TxtAdapter } from './adapters/txt/session.js';
 import { AnnotationCache } from './annotation-cache.js';
 import { AnnotationExportFlow } from './annotation-export.js';
 import { DocumentAdapterRegistry } from './document-core/document-adapter.js';
@@ -416,6 +417,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
         ...MobiAdapter.extensions,
         ...HtmlAdapter.extensions,
         ...ComicAdapter.extensions,
+        TxtAdapter.extension,
       ]) {
         try {
           this.registerExtensions([extension], DOCUMENT_VIEW_TYPE);
@@ -441,6 +443,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       new MobiAdapter(this.app.vault),
       new HtmlAdapter(this.app.vault),
       new ComicAdapter(this.app.vault),
+      new TxtAdapter(this.app.vault),
     ]);
   }
 
@@ -469,13 +472,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
     const saveCoordinator = new DocumentSaveCoordinator(saveBoundary, verify);
     const ocrStorage = { queue: saveCoordinator, boundary: saveBoundary, verify };
     const annotationTransfer = this.createAnnotationIntegration();
-    const annotationExporter = new AnnotationExportFlow({
-      app: this.app,
-      vault: this.app.vault,
-      fileManager: this.app.fileManager,
-      template: () => this.data.annotationFormat,
-      palette: () => this.data.palette,
-    });
+    const annotationExporter = this.createExporter();
     const profileState = this.createReaderState(store);
     const editPreferences = this.preferenceEditor(store);
     const translation = {
@@ -489,6 +486,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       runtimeLoader.dispose();
     });
     return {
+      displayName: TxtAdapter.displayName,
       createController: (leaf) =>
         new ReaderController(
           registry,
@@ -507,6 +505,8 @@ export default class AbyssDocumentsPlugin extends Plugin {
             annotationTransfer,
             saveFailureBoundary,
             offerRecoveryCopy: recovery.offer,
+            saveTextCopy: recovery.saveDraft,
+            offerTextCopy: recovery.offerDraft,
             saveCoordinator,
             resolveSaveConflict: (path, rebase) => {
               const modal = new SaveConflictModal(this.app, path.split('/').pop() ?? path, rebase);
@@ -523,6 +523,16 @@ export default class AbyssDocumentsPlugin extends Plugin {
           },
         ),
     };
+  }
+
+  private createExporter(): AnnotationExportFlow {
+    return new AnnotationExportFlow({
+      app: this.app,
+      vault: this.app.vault,
+      fileManager: this.app.fileManager,
+      template: () => this.data.annotationFormat,
+      palette: () => this.data.palette,
+    });
   }
 
   private ocrAction(
@@ -752,19 +762,43 @@ class RecoveryCopies {
     for (const cancel of this.offers.values()) cancel();
   }
 
+  readonly saveDraft = async (path: string, bytes: Uint8Array): Promise<void> => {
+    await this.write(path, bytes, await baseTokenFor(bytes, 0), true);
+  };
+
+  readonly offerDraft = async (
+    host: HTMLElement,
+    path: string,
+    bytes: Uint8Array,
+  ): Promise<void> => {
+    const token = await baseTokenFor(bytes, 0);
+    this.show(host, path, bytes, { token, draft: true });
+  };
+
   readonly offer = (
     host: HTMLElement,
     path: string,
     source: Uint8Array,
     token: BaseToken,
   ): void => {
+    this.show(host, path, source, { token, draft: false });
+  };
+
+  private show(
+    host: HTMLElement,
+    path: string,
+    source: Uint8Array,
+    { token, draft }: { token: BaseToken; draft: boolean },
+  ): void {
     const key = `${path}\0${token.sha256}`;
     if (this.closed.signal.aborted || this.offers.has(key)) return;
     const message = host.doc.createDocumentFragment();
     const save = createTextButton(host, 'recover-copy', 'Save recovery copy');
     const dismiss = createTextButton(host, 'dismiss-copy', 'Dismiss');
     message.append(
-      `Could not verify the reading position in ${path}. Save the last verified version as a separate file? `,
+      draft
+        ? `Unsaved edits to ${path} are held in memory until the plugin unloads. Save a separate copy before restarting Obsidian. `
+        : `Could not verify the reading position in ${path}. Save the last verified version as a separate file? `,
       save,
       dismiss,
     );
@@ -777,7 +811,7 @@ class RecoveryCopies {
     dismiss.onclick = finish;
     save.onclick = () => {
       save.disabled = dismiss.disabled = true;
-      this.write(path, source, token)
+      this.write(path, source, token, draft)
         .then(finish)
         .catch((cause: unknown) => {
           if (this.closed.signal.aborted) return;
@@ -787,9 +821,10 @@ class RecoveryCopies {
         });
     };
     this.offers.set(key, finish);
-  };
+  }
 
-  private destination(path: string): string {
+  private destination(original: string, draft: boolean): string {
+    const path = draft && !original.toLowerCase().endsWith('.txt') ? `${original}.txt` : original;
     const dot = path.lastIndexOf('.');
     for (let n = 1; n < 1000; n++) {
       const suffix = n === 1 ? '' : ` ${n}`;
@@ -798,12 +833,17 @@ class RecoveryCopies {
     }
     throw new Error('No free recovery name.');
   }
-  private async write(path: string, source: Uint8Array, token: BaseToken): Promise<void> {
+  private async write(
+    path: string,
+    source: Uint8Array,
+    token: BaseToken,
+    draft = false,
+  ): Promise<void> {
     const { signal } = this.closed;
     if (!tokensEqual(token, await baseTokenFor(source, token.mtime)))
       throw new Error('Recovery source changed.');
     signal.throwIfAborted();
-    const destination = this.destination(path);
+    const destination = this.destination(path, draft);
     const copy = await this.vault.createBinary(destination, source.slice().buffer);
     signal.throwIfAborted();
     try {
@@ -812,6 +852,7 @@ class RecoveryCopies {
         throw new Error('Recovery verification failed.');
       if (!signal.aborted) new Notice(`Saved recovery copy to ${destination}.`);
     } catch (cause) {
+      if (draft) throw cause;
       console.error('[abyss-documents] Could not verify created recovery copy', {
         destination,
         cause,

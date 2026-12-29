@@ -90,6 +90,7 @@ export interface PreparedNativeSave {
 }
 
 export interface NativeSaveSource {
+  captureRevision?(revision: number): void;
   readonly verify?: PdfReopenVerifier;
   canRebase?(signal: AbortSignal): Promise<boolean>;
   rebase?(signal: AbortSignal): Promise<BaseToken>;
@@ -148,6 +149,7 @@ export type VerifiedReloadListener = (
 export type PdfReopenVerifier = (bytes: Uint8Array, signal: AbortSignal) => Promise<void>;
 
 interface RetainedPreparation {
+  readonly path: string;
   readonly revision: number;
   readonly prepared: PreparedNativeSave;
 }
@@ -225,6 +227,7 @@ export class DocumentSaveCoordinator {
 
   save(request: NativeDocumentSaveRequest, signal: AbortSignal): Promise<VerifiedSaveResult> {
     const snapshot = normalizeRequest(request);
+    snapshot.source.captureRevision?.(snapshot.revision);
     const key = normalizeDocumentPath(snapshot.path);
     return this.enqueue(key, async () => {
       throwIfAborted(signal);
@@ -335,12 +338,17 @@ export class DocumentSaveCoordinator {
     const retained = this.retained.get(request.source);
     if (
       retained?.revision === request.revision &&
+      retained.path === request.path &&
       tokensEqual(retained.prepared.baseToken, request.baseToken)
     )
       return retained.prepared;
     const prepared = await request.source.prepare(request.revision, signal);
     if (request.source.isReadingPositionOnly?.(request.revision) === true) return prepared;
-    const retainedPreparation = Object.freeze({ revision: request.revision, prepared });
+    const retainedPreparation = Object.freeze({
+      path: request.path,
+      revision: request.revision,
+      prepared,
+    });
     this.retained.set(request.source, retainedPreparation);
     return prepared;
   }

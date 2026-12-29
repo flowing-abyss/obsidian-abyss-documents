@@ -127,3 +127,55 @@ it('keeps progress and numeric zoom without page controls for continuous documen
   toolbar.destroy();
   host.remove();
 });
+
+it('separates text editing, font controls and transient progress from book markup', () => {
+  const session = {
+    capabilities: new Set(['reflow', 'zoom', 'text-write']),
+    createNativeEditableSession: vi.fn(),
+  } as unknown as DocumentSession;
+  const viewport = {
+    turn: vi.fn(),
+    goToFraction: vi.fn(),
+    setScale: vi.fn(),
+    stepScale: vi.fn(),
+    textEditor: { editing: true, composing: false, setEditing: vi.fn(), flush: vi.fn() },
+  } as unknown as DocumentViewport;
+  const features = readerFeatures(session, viewport, false);
+  expect(features.textEdit).toBe(true);
+  expect(features.annotationTools).toBe(false);
+  expect(features.writable).toBe(false);
+  expect(readerFeatures({ ...session }, {} as DocumentViewport, false).textEdit).toBeFalsy();
+  expect(
+    readerFeatures(
+      { ...session, annotationCapabilities: { readOnlyReason: { message: 'Blocked' } } },
+      viewport,
+      false,
+    ).textEdit,
+  ).toBeFalsy();
+  expect(
+    readerFeatures({ capabilities: session.capabilities } as DocumentSession, viewport, false)
+      .textEdit,
+  ).toBeFalsy();
+  const host = document.body.createDiv();
+  vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 48));
+  const send = vi.fn();
+  const toolbar = new ReaderToolbar(host, send);
+  toolbar.setFeatures(features);
+  toolbar.setEditing(true);
+  const control = host.querySelector<HTMLButtonElement>('[data-control=text-edit]');
+  expect(control?.getAttribute('aria-pressed')).toBe('true');
+  control?.click();
+  expect(send).toHaveBeenCalledWith({ type: 'text-edit' });
+  toolbar.setEditing(false);
+  expect(control?.getAttribute('aria-pressed')).toBe('false');
+  expect(host.querySelector('[data-control=progress]')?.hasAttribute('aria-description')).toBe(
+    false,
+  );
+  expect(host.querySelector('[aria-label="Increase font size"]')).toBeTruthy();
+  expect(host.querySelector<HTMLButtonElement>('[data-control=next-page]')?.hidden).toBe(true);
+  const entries = captureMenuItems();
+  host.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+  expect(entries.map((item) => item.title)).toContain('Reset font size');
+  toolbar.destroy();
+  host.remove();
+});

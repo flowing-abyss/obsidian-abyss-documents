@@ -441,7 +441,7 @@ describe('AbyssDocumentsPlugin', () => {
     await plugin.onload();
 
     expect(registerExtensions).toHaveBeenCalledWith(['epub'], DOCUMENT_VIEW_TYPE);
-    for (const ext of ['fb2', 'mobi', 'prc', 'azw3', 'cbz', 'cbr', 'html', 'htm'])
+    for (const ext of ['fb2', 'mobi', 'prc', 'azw3', 'cbz', 'cbr', 'html', 'htm', 'txt'])
       expect(registerExtensions).toHaveBeenCalledWith([ext], DOCUMENT_VIEW_TYPE);
     const registration = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE);
     expect(registration).toBeDefined();
@@ -2576,4 +2576,117 @@ it('stops position writes when an open comic is renamed to a read-only extension
   await current.close();
   expect(write).not.toHaveBeenCalled();
   plugin.unload();
+});
+
+describe('TXT reader in a vault', () => {
+  async function fixture() {
+    const path = 'Books/îá¬¿áóÑ½½¿ ì¿¬¬«½«. â«ßπñáα∞.TXT';
+    const app = App.createConfigured__({ files: { [path]: '' } });
+    const file = pdfFile(app, path);
+    const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+    const registered = vi.spyOn(plugin, 'registerView');
+    vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
+    const vault = plugin.app.vault;
+    const state = {
+      bytes: Uint8Array.of(207, 240, 232, 226, 229, 242, 13, 10, 49),
+      copy: new Uint8Array(),
+      corrupt: false,
+    };
+    Object.defineProperty(file.stat, 'size', { get: () => state.bytes.byteLength });
+    vi.spyOn(vault, 'readBinary').mockImplementation(async (f) =>
+      f === file ? state.bytes.slice().buffer : state.copy.slice().buffer,
+    );
+    const write = vi.spyOn(vault, 'modifyBinary').mockImplementation(async (f, data) => {
+      expect(f).toBe(file);
+      state.bytes = new Uint8Array(data).slice();
+    });
+    const create = vi.spyOn(vault, 'createBinary').mockImplementation(async (name, data) => {
+      state.copy = state.corrupt ? new Uint8Array() : new Uint8Array(data).slice();
+      return { ...file, path: name };
+    });
+    plugin.load();
+    const open = async () => {
+      const make = registered.mock.calls.find(([id]) => id === DOCUMENT_VIEW_TYPE)?.[1];
+      const view = make?.(WorkspaceLeaf.create2__(app).asOriginalType3__());
+      if (!(view instanceof AbyssDocumentView)) throw new Error('View unavailable');
+      view.load();
+      await view.setState({ file: path }, { history: false });
+      const surface = view.contentEl.querySelector('.abyss-txt .cm-content');
+      const cm = surface === null ? null : EditorView.findFromDOM(surface as HTMLElement);
+      if (cm == null) throw new Error(`Missing text editor ${view.contentEl.textContent}`);
+      const controller = (view as unknown as { controller: ReaderController }).controller;
+      return {
+        view,
+        cm,
+        controller,
+        close: async () => {
+          await view.onUnloadFile(file);
+          view.unload();
+        },
+      };
+    };
+    return { path, file, state, write, create, plugin, open };
+  }
+
+  it('loads a legacy story without saving, then commits the edited UTF-8 bytes and reopens them', async () => {
+    const r = await fixture();
+    const first = await r.open();
+    expect(first.view.getDisplayText()).toBe('Макиавелли Никколо. Государь');
+    expect(first.cm.state.doc.toString()).toBe('Привет\n1');
+    expect(first.view.supportsTab('search')).toBe(true);
+    expect(first.view.supportsTab('outline')).toBe(false);
+    await first.close();
+    expect(r.write).not.toHaveBeenCalled();
+    const second = await r.open();
+    second.cm.dispatch({ changes: { from: 6, insert: ' 🌲' } });
+    await second.close();
+    expect(r.write).toHaveBeenCalledOnce();
+    expect(new TextDecoder('utf-8', { fatal: true }).decode(r.state.bytes)).toBe('Привет 🌲\r\n1');
+    const third = await r.open();
+    expect(third.cm.state.doc.toString()).toBe('Привет 🌲\n1');
+    await third.close();
+    r.plugin.unload();
+  });
+
+  it.each(['rename', 'disk full'])(
+    'retains a draft after %s and a failed recovery readback',
+    async (failure) => {
+      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const notices = vi.spyOn(Notice.prototype, 'constructor__');
+      const r = await fixture();
+      const tab = await r.open();
+      tab.cm.dispatch({ changes: { from: 6, insert: ' Мир' } });
+      if (failure === 'rename') Object.assign(r.file, { path: 'Books/moved.md' });
+      else r.write.mockRejectedValueOnce(new Error('Disk full'));
+      await tab.close();
+      expect(r.write).toHaveBeenCalledTimes(failure === 'rename' ? 0 : 1);
+      expect(log).toHaveBeenCalledWith(
+        '[abyss-documents] Failed to save text',
+        expect.objectContaining({ path: r.file.path }),
+      );
+      const offer = notices.mock.calls
+        .map(([m]) =>
+          m instanceof DocumentFragment
+            ? m.querySelector<HTMLButtonElement>('[data-action=recover-copy]')
+            : null,
+        )
+        .find((m) => m !== null);
+      if (offer == null) throw new Error('Missing draft offer');
+      Object.assign(r.state, { corrupt: true });
+      offer.click();
+      await vi.waitFor(() => {
+        expect(offer.disabled).toBe(false);
+      });
+      Object.assign(r.state, { corrupt: false });
+      offer.click();
+      await vi.waitFor(() => {
+        expect(r.create).toHaveBeenCalledTimes(2);
+      });
+      if (failure === 'rename')
+        expect(r.create.mock.calls[0]?.[0]).toBe('Books/moved.md (recovered).txt');
+      expect(new TextDecoder().decode(r.state.copy)).toBe('Привет Мир\r\n1');
+      expect(r.state.bytes[0]).toBe(207);
+      r.plugin.unload();
+    },
+  );
 });

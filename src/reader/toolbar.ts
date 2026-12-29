@@ -24,6 +24,7 @@ export type ReaderToolbarIntent =
       readonly section: 'palette' | 'custom' | 'tools' | 'annotationFormat' | 'translation';
     }
   | { readonly type: 'ocr' }
+  | { readonly type: 'text-edit' }
   | { readonly type: 'toggle-image-inversion' }
   | { readonly type: 'toggle-sidebar'; readonly focus?: boolean }
   | { readonly type: 'go-to-page'; readonly pageIndex: number }
@@ -77,6 +78,7 @@ export class ReaderToolbar {
   private destroyed = false;
   private pageCount = 0;
   private progress?: HTMLButtonElement;
+  private editButton?: HTMLButtonElement;
 
   constructor(
     host: HTMLElement,
@@ -205,18 +207,39 @@ export class ReaderToolbar {
     return this.available;
   }
 
+  private configureTextEdit(enabled: boolean): void {
+    if (this.editButton !== undefined) {
+      this.editButton.hidden = !enabled;
+      return;
+    }
+    if (!enabled) return;
+    const button = this.iconButton('text-edit', 'Edit text', 'pencil', this.root);
+    this.overflow.before(button);
+    this.editButton = button;
+    this.listen(button, 'click', () => {
+      this.onIntent({ type: 'text-edit' });
+    });
+    this.bindFocus();
+  }
+
+  setEditing(enabled: boolean): void {
+    this.editButton?.setAttribute('aria-pressed', String(enabled));
+  }
+
   private configureProgress(): void {
     const book = this.available.layout;
+    const font = book || this.available.textEdit === true;
     if (!book) this.currentScale = 1;
     const label = book ? 'book' : 'document';
     this.previousButton.hidden = this.nextButton.hidden = !book;
     this.root.dataset['reflow'] = '';
     this.pageInput.hidden = this.pageTotal.hidden = true;
     this.progress = this.valueButton(this.navigation, 'progress', 'Reading progress', '0%');
-    this.progress.setAttribute(
-      'aria-description',
-      `Anyone with the saved ${label} can read your position and notes.`,
-    );
+    if (this.available.savesPosition === true)
+      this.progress.setAttribute(
+        'aria-description',
+        `Anyone with the saved ${label} can read your position and notes.`,
+      );
     this.menus.bind(this.progress, (menu) => {
       for (const [title, icon, fraction] of [
         [`Beginning of ${label}`, 'chevrons-left', 0],
@@ -233,7 +256,7 @@ export class ReaderToolbar {
       }
     });
     this.nextButton.before(this.progress);
-    if (book)
+    if (font)
       for (const [id, label, icon] of [
         ['zoom-out', 'Decrease font size', 'a-arrow-down'],
         ['zoom-in', 'Increase font size', 'a-arrow-up'],
@@ -246,7 +269,7 @@ export class ReaderToolbar {
     const reset = this.valueButton(
       this.zoom,
       'reset-font',
-      book ? 'Reset font size' : 'Reset zoom',
+      font ? 'Reset font size' : 'Reset zoom',
       '100%',
     );
     this.listen(reset, 'click', () => {
@@ -258,6 +281,7 @@ export class ReaderToolbar {
   }
   setFeatures(features: ReaderFeatures): void {
     this.available = features;
+    this.configureTextEdit(features.textEdit === true);
     this.sidebarButton.hidden = features.tabs.length === 0;
     this.navigation.hidden = !(features.pages || features.reflow === true);
     if (features.reflow === true && this.progress === undefined) {
@@ -270,7 +294,8 @@ export class ReaderToolbar {
       this.sidebarButton.hidden &&
       this.navigation.hidden &&
       this.annotationHost.hidden &&
-      this.overflow.hidden;
+      this.overflow.hidden === true &&
+      features.textEdit !== true;
     this.focus?.refresh();
   }
 
@@ -620,7 +645,8 @@ export class ReaderToolbar {
   }
 
   private addCompactZoomChoices(menu: Menu): void {
-    const font = this.available.reflow === true && this.available.layout;
+    const font =
+      this.available.reflow === true && (this.available.layout || this.available.textEdit === true);
     menu.addItem((item) =>
       item
         .setSection(ZOOM_SECTION)

@@ -10,6 +10,7 @@ import type { ReaderLayout, ReaderScale, ReadingAppearance } from './reading.js'
 export type DocumentCapability =
   | 'reflow'
   | 'position-write'
+  | 'text-write'
   | 'page-previews'
   | 'page-navigation'
   | 'zoom'
@@ -164,6 +165,12 @@ export type AnnotationDrag = (
 ) => ((data: DataTransfer) => boolean) | null;
 
 export interface DocumentViewport {
+  readonly textEditor?: {
+    readonly editing: boolean;
+    readonly composing: boolean;
+    setEditing(enabled: boolean): void;
+    flush(): void;
+  };
   turn?(direction: -1 | 1): Promise<void>;
   goToFraction?(fraction: number): Promise<void>;
   setAnnotationDrag?(prepare: AnnotationDrag): void;

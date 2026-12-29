@@ -215,6 +215,8 @@ interface ReaderControllerServices {
     path: string,
     rebase?: MergeAvailability,
   ) => Promise<SaveConflictAction>;
+  readonly saveTextCopy?: (path: string, bytes: Uint8Array) => Promise<void>;
+  readonly offerTextCopy?: (host: HTMLElement, path: string, bytes: Uint8Array) => Promise<void>;
   readonly offerRecoveryCopy?: (
     host: HTMLElement,
     path: string,
@@ -313,6 +315,7 @@ const ANNOTATION_SELECTION_RETRY_LIMIT = 3;
 const ANNOTATION_SELECTION_RETRY_TIMEOUT_MS = 2_000;
 
 interface ReaderResumeState {
+  readonly editing: boolean | undefined;
   readonly readingMode: boolean;
   readonly location: DocumentLocation;
   readonly scale: ReaderScale;
@@ -400,7 +403,11 @@ class AutomaticSaveDeferredError extends Error {
 }
 
 function supportsNativeSave(session: DocumentSession): boolean {
-  return canWriteAnnotations(session) || session.capabilities.has('position-write');
+  return (
+    canWriteAnnotations(session) ||
+    session.capabilities.has('position-write') ||
+    session.capabilities.has('text-write')
+  );
 }
 
 function needsPositionRecovery(cause: unknown): boolean {
@@ -555,7 +562,21 @@ export class ReaderController {
     this.lifecycleRequestGeneration += 1;
     this.activeOpen?.abort();
     this.activeOpen = null;
-    await this.enqueue(() => this.releaseCurrent());
+    await this.enqueue(async () => {
+      try {
+        await this.releaseCurrent();
+      } catch (cause) {
+        const host = this.currentHost;
+        const path = this.session?.descriptor.path;
+        const offer = this.services.offerTextCopy;
+        if (!this.editsText() || host === null || path === undefined || offer === undefined)
+          throw cause;
+        const bytes = this.nativeSaveSession?.recoveryBytes;
+        if (bytes === undefined) throw cause;
+        await offer(host, path, bytes);
+        await this.releaseCurrent(true);
+      }
+    });
   }
 
   annotationSaveLifecycleSnapshot(): AnnotationSaveLifecycleSnapshot | null {
@@ -674,6 +695,22 @@ export class ReaderController {
     }
   }
 
+  private flushText(): void {
+    this.viewport?.textEditor?.flush();
+  }
+
+  private composingText(): boolean {
+    return this.viewport?.textEditor?.composing === true;
+  }
+
+  private textEditing(): boolean | undefined {
+    return this.viewport?.textEditor?.editing;
+  }
+
+  editsText(): boolean {
+    return this.shell?.features.textEdit === true;
+  }
+
   savesPositionOnly(): boolean {
     return (
       this.session?.capabilities.has('position-write') === true &&
@@ -697,6 +734,7 @@ export class ReaderController {
 
   async saveDocument(includePosition = true): Promise<void> {
     if (!this.canSaveDocument()) return;
+    this.flushText();
     if (this.deletingRows.size > 0) await this.deletionQueue;
     this.manualSaveOverrideDepth += 1;
     this.wakeDeferredAutomaticSave();
@@ -926,6 +964,7 @@ export class ReaderController {
       this.services.annotationExporter !== undefined,
     );
     shell.configureSurface(features, viewport.annotationTargets);
+
     this.configurePreferences(shell);
     this.configureReading(session, viewport, shell, features);
     if (session.readingWarning !== undefined) new Notice(session.readingWarning);
@@ -951,8 +990,16 @@ export class ReaderController {
     if (features.writable) this.activateAnnotationInteraction(session, viewport, shell);
     this.activateTranslation(viewport, shell);
     if (supportsNativeSave(session)) this.activateNativeSave(session, shell);
+    this.initializeTextEditor(viewport, shell);
     this.observeEditorClose(session, shell);
     return unsubscribeViewport;
+  }
+
+  private initializeTextEditor(viewport: DocumentViewport, shell: ReaderShell): void {
+    if (viewport.textEditor === undefined) return;
+    if (!this.editsText() || this.nativeSaveSession === null)
+      throw new Error('Text saving is unavailable.');
+    shell.toolbar.setEditing(viewport.textEditor.editing);
   }
 
   private activateTranslation(viewport: DocumentViewport, shell: ReaderShell): void {
@@ -1038,7 +1085,7 @@ export class ReaderController {
           if (cause instanceof SaveDiscardedError) return;
           this.reportSaveFailure(session.descriptor.path, cause, reason);
         },
-        shouldDeferAutomaticSave: () => this.automaticSaveBlocked(),
+        shouldDeferAutomaticSave: () => this.automaticSaveBlocked() || this.composingText(),
       },
     );
     this.nativeSaveSession = native;
@@ -1083,6 +1130,7 @@ export class ReaderController {
   checkpointReadingPosition(): void {
     const scheduler = this.autosave;
     if (this.lifecycleFlushActive) return;
+    if (this.editsText()) this.flushText();
     if (scheduler === null) {
       // A switch can land between unmount and mount during a peer refresh.
       this.positionCheckpointPending = true;
@@ -1506,6 +1554,10 @@ export class ReaderController {
   ): Promise<void> {
     const resolver = this.optionsConflictResolver;
     if (!(cause instanceof SaveConflictError) || resolver === null) throw cause;
+    if (this.editsText()) {
+      await this.resolveTextConflict(request, cause, resolver, signal);
+      return;
+    }
     const action = await this.chooseConflictAction(resolver, request, signal);
     if (action === 'rebase') return this.retryMergedSave(request, signal);
     if (action === 'overwrite') {
@@ -1517,6 +1569,31 @@ export class ReaderController {
       throw new SaveDiscardedError(cause);
     }
     throw cause;
+  }
+
+  private canReloadDraft(): boolean {
+    return !this.lifecycleFlushActive;
+  }
+
+  private async resolveTextConflict(
+    request: NativeDocumentSaveRequest,
+    cause: SaveConflictError,
+    resolver: NonNullable<ReaderControllerServices['resolveSaveConflict']>,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const native = this.nativeSaveSession;
+    if (native === null || !this.canReloadDraft()) throw cause;
+    const revision = native.pendingRevision;
+    const action = await resolver(request.path, 'text');
+    signal.throwIfAborted();
+    if (action === 'save-copy') {
+      const bytes = native.recoveryBytes;
+      if (bytes === undefined || this.services.saveTextCopy === undefined) throw cause;
+      await this.services.saveTextCopy(request.path, bytes);
+    } else if (action !== 'reload-discard') throw cause;
+    if (native.pendingRevision !== revision || this.composingText()) throw cause;
+    if (this.canReloadDraft()) await this.reloadCurrentAfterConflict();
+    throw new SaveDiscardedError(cause);
   }
 
   private async chooseConflictAction(
@@ -1638,6 +1715,7 @@ export class ReaderController {
       scheduler.discardPending(pending);
       native.discardReadingPosition?.(pending);
     }
+    if (this.composingText()) return;
     if (native.isDirty || this.shell?.annotationEditorPendingChanges === true) {
       scheduler.pauseForFailure(
         new SaveConflictError(session.descriptor.path, native.baseToken, token),
@@ -1920,12 +1998,19 @@ export class ReaderController {
     if (this.fileChange === change) this.fileChange = null;
   }
 
+  private positionChanged(change: FileChange): boolean {
+    return (
+      this.positionTimer !== null &&
+      (change.movement !== this.movement ||
+        (this.positionTimer.hasLocalMotion && this.ownsReadingPosition()))
+    );
+  }
+
   private needsRefresh(file: TFile, change: FileChange): boolean {
     if (this.fileChange !== change || change.path !== file.path) return false;
     const token = this.nativeSaveSession?.baseToken;
-    if (this.positionTimer === null) return !metadataMatches(file, token);
-    if (change.movement !== this.movement) return false;
-    if (this.positionTimer.hasLocalMotion && this.ownsReadingPosition()) return false;
+    if (!this.preflightPeer()) return !metadataMatches(file, token);
+    if (this.positionChanged(change)) return false;
     return (
       change.verified === undefined ||
       !metadataMatches(file, token) ||
@@ -1966,6 +2051,7 @@ export class ReaderController {
   private hasLocalWork(): boolean {
     return (
       this.deletingRows.size > 0 ||
+      this.composingText() ||
       this.nativeSaveSession?.isDirty === true ||
       this.autosave?.lifecycleSnapshot().inFlight === true ||
       this.shell?.annotationEditorPendingChanges === true ||
@@ -2062,6 +2148,7 @@ export class ReaderController {
     if (shell === null) throw new Error('Cannot resume an unmounted reader.');
     const sidebar = shell.sidebar;
     return {
+      editing: this.textEditing(),
       readingMode: shell.root.hasAttribute('popover'),
       location: this.viewport?.resumeLocation ?? this.readingPosition,
       scale: shell.toolbar.scale,
@@ -2072,6 +2159,7 @@ export class ReaderController {
   }
 
   private restoreReader(state: ReaderResumeState): void {
+    this.setTextEditing(state.editing);
     if (state.readingMode) this.setReadingMode(true);
     if (state.tab !== undefined) this.openSidebar(state.tab, state.focused, state.location);
     if (state.query.length > 0) this.shell?.sidebar?.searchPanel?.restoreQuery(state.query);
@@ -2168,6 +2256,10 @@ export class ReaderController {
     });
   }
 
+  private preflightPeer(): boolean {
+    return this.positionTimer !== null || this.editsText();
+  }
+
   private async remountCleanPeer(
     context: CleanPeerReloadContext,
     abort: AbortController,
@@ -2177,7 +2269,7 @@ export class ReaderController {
     const timer = this.positionTimer;
     // Keep the old viewport live through parsing. A peer can scroll while
     // the file is being read, or sync can replace the verified bytes.
-    const candidate = timer === null ? null : await this.registry.open(file, abort.signal);
+    const candidate = this.preflightPeer() ? await this.registry.open(file, abort.signal) : null;
     let adopted = false;
     try {
       if (!this.isCleanPeerReloadCurrent(context)) return;
@@ -2263,7 +2355,10 @@ export class ReaderController {
   }
 
   private reportSaveFailure(path: string, cause: unknown, reason: SaveReason): void {
-    const failureReason = this.reason(cause);
+    const text = this.editsText();
+    const failureReason = text
+      ? 'Your edits are still open. Retry to save them.'
+      : this.reason(cause);
     const key = `${path}\u0000${failureReason}`;
     if (key !== this.lastAutosaveFailureKey) {
       incrementReaderCounter('annotationSaveFailures');
@@ -2280,17 +2375,14 @@ export class ReaderController {
             const retrying = this.autosave?.retry();
             if (retrying !== undefined) void retrying.catch(() => undefined);
           },
-          ...saveLabel(path, reason),
+          ...(text ? { label: 'Could not save text' } : saveLabel(path, reason)),
         });
       }
       this.lastAutosaveFailureKey = key;
     }
-    console.error(
-      reason === 'manual'
-        ? '[abyss-documents] Failed to save PDF annotations'
-        : '[abyss-documents] Failed to autosave PDF annotations',
-      { path, cause },
-    );
+    const action = reason === 'manual' ? 'save' : 'autosave';
+    const target = text ? 'text' : 'PDF annotations';
+    console.error(`[abyss-documents] Failed to ${action} ${target}`, { path, cause });
   }
 
   private markAnnotationSaveRecovered(): void {
@@ -2322,6 +2414,7 @@ export class ReaderController {
   private recoveryFailure(cause: unknown): NativeSaveRecoveryFailure | null {
     const coordinator = this.saveCoordinator;
     if (
+      this.editsText() ||
       !isNativeSaveRecoveryFailure(cause) ||
       cause.restored ||
       cause.preimage === null ||
@@ -2453,6 +2546,7 @@ export class ReaderController {
     const host = this.currentHost;
     const hostWasInert = host?.inert ?? false;
     try {
+      this.flushText();
       await this.prepareInteractionForRelease(interaction, host);
       this.queueReadingPosition();
       await this.autosave?.flush();
@@ -2551,6 +2645,22 @@ export class ReaderController {
     return failure;
   }
 
+  private setTextEditing(enabled: boolean | undefined): void {
+    if (enabled === undefined) return;
+    const editor = this.viewport?.textEditor;
+    if (editor === undefined || !this.editsText() || editor.editing === enabled) return;
+    if (!enabled) editor.flush();
+    editor.setEditing(enabled);
+    this.shell?.toolbar.setEditing(editor.editing);
+    if (!enabled) this.checkpointReadingPosition();
+  }
+
+  private toggleTextEditing(): void {
+    if (!this.editsText()) return;
+    this.setTextEditing(this.textEditing() !== true);
+    if (this.textEditing() === true) this.viewport?.focus();
+  }
+
   private handleToolbarIntent(intent: ReaderShellIntent): void {
     const features = this.shell?.features;
     if (features === undefined || this.session === null) return;
@@ -2564,6 +2674,7 @@ export class ReaderController {
       return;
     }
     const allowed = {
+      'text-edit': features.textEdit === true,
       ocr: features.ocr === true,
       'export-annotations': features.exportAnnotations,
       'toggle-image-inversion': features.appearance,
@@ -2619,6 +2730,7 @@ export class ReaderController {
       ReaderShellIntent,
       {
         type:
+          | 'text-edit'
           | 'toggle-sidebar'
           | 'open-sidebar'
           | 'previous-page'
@@ -2631,6 +2743,9 @@ export class ReaderController {
     >,
   ): void {
     switch (intent.type) {
+      case 'text-edit':
+        this.toggleTextEditing();
+        return;
       case 'toggle-sidebar':
         this.toggleSidebar(intent.focus);
         return;

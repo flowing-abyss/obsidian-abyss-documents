@@ -1,8 +1,8 @@
 import type { App } from 'obsidian';
 import { ChoiceModal } from './choice-modal.js';
 
-export type MergeAvailability = 'compatible' | 'incompatible';
-export type SaveConflictAction = 'reload-discard' | 'rebase' | 'overwrite' | 'cancel';
+export type MergeAvailability = 'compatible' | 'incompatible' | 'text';
+export type SaveConflictAction = 'reload-discard' | 'rebase' | 'overwrite' | 'cancel' | 'save-copy';
 
 export class SaveConflictModal extends ChoiceModal<SaveConflictAction> {
   constructor(
@@ -14,6 +14,21 @@ export class SaveConflictModal extends ChoiceModal<SaveConflictAction> {
   }
 
   override onOpen(): void {
+    if (this.rebase === 'text') {
+      this.setTitle('Text changed in another editor');
+      this.warning(
+        `${this.documentName} has changed. Save your edits as a separate file or cancel to keep editing.`,
+        [
+          { label: 'Save a copy and reload', action: 'save-copy', value: 'save-copy' },
+          {
+            label: 'Reload and discard changes',
+            action: 'reload-discard',
+            value: 'reload-discard',
+          },
+        ],
+      );
+      return;
+    }
     this.setTitle(
       this.rebase !== undefined ? 'Book changed outside Obsidian' : 'PDF changed outside Obsidian',
     );
