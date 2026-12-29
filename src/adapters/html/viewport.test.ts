@@ -121,6 +121,7 @@ it('validates versioned offsets and normalized fractions', () => {
 it('mounts a restricted copy, replays progress and frees the frame', async () => {
   const { mount, view, events, attached, host } = setup(null, false);
   const { frame, doc } = await mount();
+  expect(frame.srcdoc).toMatch(/^<!doctype html>/iu);
   expect(frame.getAttribute('sandbox')).toBe('allow-same-origin');
   const policy = doc.head.querySelector('meta')?.content;
   for (const clause of [
@@ -425,4 +426,33 @@ it('updates comment placement during horizontal motion without taking over progr
   expect(position).toHaveBeenCalled();
   expect(events).toHaveBeenCalledWith({ type: 'geometry-change', reason: 'layout' });
   expect(view.readingAnchor).toBeNull();
+});
+
+it('waits for the standards-mode shell and frees it when opening is cancelled', async () => {
+  const { host, view, attached } = setup();
+  const surface = document.createDocumentFragment();
+  vi.spyOn(host, 'append').mockImplementation((...children) => {
+    surface.append(...children);
+  });
+  const pending = view.mount(host);
+  await vi.waitFor(() => {
+    expect(surface.querySelector('iframe')).toBeTruthy();
+  });
+  expect(attached).not.toHaveBeenCalled();
+  await view.destroy();
+  await pending;
+  expect(surface.childElementCount).toBe(0);
+  expect(attached).not.toHaveBeenCalled();
+});
+
+it('removes a shell that failed to load and rejects the mount', async () => {
+  const { host, view, attached } = setup();
+  const surface = document.createDocumentFragment();
+  vi.spyOn(host, 'append').mockImplementation((...children) => {
+    surface.append(...children);
+    surface.querySelector('iframe')?.dispatchEvent(new Event('error'));
+  });
+  await expect(view.mount(host)).rejects.toThrow('Could not load');
+  expect(surface.childElementCount).toBe(0);
+  expect(attached).not.toHaveBeenCalled();
 });

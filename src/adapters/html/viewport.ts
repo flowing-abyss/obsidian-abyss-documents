@@ -14,7 +14,7 @@ import type { BookEdits } from '../foliate/save.js';
 import { BookTap, ReadingTaps } from '../foliate/tap.js';
 import { HtmlPositions, inset, parseHtmlPosition } from './position.js';
 
-function createFrame(host: HTMLElement): HTMLIFrameElement {
+async function createFrame(host: HTMLElement, signal: AbortSignal): Promise<HTMLIFrameElement> {
   const owner = host.ownerDocument;
   const frame = owner.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-same-origin');
@@ -24,7 +24,23 @@ function createFrame(host: HTMLElement): HTMLIFrameElement {
   const surface = owner.createElement('div');
   surface.className = 'abyss-book-surface';
   surface.append(frame);
-  host.append(surface);
+  // Chromium uses quirks mode for about:blank. Load only a constant shell
+  // so the root, rather than the body, owns scrolling and viewport metrics.
+  frame.srcdoc = '<!doctype html><html></html>';
+  await new Promise<void>((resolve, reject) => {
+    const done = (event: Event): void => {
+      frame.removeEventListener('load', done);
+      frame.removeEventListener('error', done);
+      signal.removeEventListener('abort', done);
+      if (event.type !== 'load') surface.remove();
+      if (event.type === 'error') reject(new Error('Could not load the HTML reader.'));
+      else resolve();
+    };
+    frame.addEventListener('load', done);
+    frame.addEventListener('error', done);
+    signal.addEventListener('abort', done);
+    host.append(surface);
+  });
   return frame;
 }
 
@@ -110,6 +126,7 @@ export class HtmlViewport implements DocumentViewport {
   private progress = { fraction: 0, chapter: '' };
   private scale = 1;
   private stopped = false;
+  private opening: AbortController | null = null;
   private clearArrival: (() => void) | undefined;
   resumeLocation: TextLocation | null = null;
 
@@ -153,12 +170,26 @@ export class HtmlViewport implements DocumentViewport {
     return () => this.listeners.delete(listener);
   }
 
+  private beginOpening(host: HTMLElement): AbortController {
+    const owner = host.ownerDocument.defaultView;
+    if (owner === null) throw new Error('Missing HTML reader window.');
+    this.opening = new owner.AbortController();
+    return this.opening;
+  }
+
   async mount(host: HTMLElement): Promise<void> {
     const section = this.book.sections[0];
     if (section === undefined) throw new Error('Missing HTML document.');
     const source = await section.createDocument();
     if (this.stopped) return;
-    const frame = createFrame(host);
+    const opening = this.beginOpening(host);
+    const frame = await createFrame(host, opening.signal).finally(() => {
+      this.opening = null;
+    });
+    if (opening.signal.aborted) {
+      frame.parentElement?.remove();
+      return;
+    }
     try {
       const win = frame.contentDocument?.defaultView;
       if (win == null) throw new Error('HTML frame unavailable.');
@@ -449,6 +480,7 @@ export class HtmlViewport implements DocumentViewport {
   async destroy(): Promise<void> {
     if (this.stopped) return;
     this.stopped = true;
+    this.opening?.abort();
     this.guard(() => {
       this.capture();
     });
