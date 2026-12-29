@@ -32,7 +32,7 @@ async function setup(marks: EpubMark[] = [], writable = true) {
   const events: ViewportEvent[] = [];
   const latest = vi.fn(async () => ({ archive, token }));
   const save = new BookSave(epubFormat, { archive, token }, latest, () => {
-    annotations.refresh();
+    annotations.refreshOrder();
   });
   const annotations = new BookAnnotations(book, save, writable, (event) => events.push(event));
   onTestFinished(() => {
@@ -788,4 +788,40 @@ it('prefers a direct touch over the extended touch area of a neighbouring highli
   pointer('pointerup', 'touch');
   click(39, 25);
   expect(focuses[0]?.annotations[0]?.selectedText).toBe('🌙');
+});
+
+it('does not replace the highlight stylesheet on idle scroll dismissals', async () => {
+  const { annotations } = await setup([mark]);
+  const { doc, outer } = chapter();
+  annotations.attach(doc, 0, outer);
+  const style = doc.head.querySelector('style');
+  const initial = style?.firstChild;
+  expect(initial).toBeTruthy();
+  annotations.dismissEditor();
+  expect(style?.firstChild).toBe(initial);
+  annotations.selectAnnotation(mark.id);
+  expect(style?.textContent).toContain('underline');
+  annotations.dismissEditor();
+  expect(style?.textContent).not.toContain('underline');
+  const cleared = style?.firstChild;
+  annotations.dismissEditor();
+  expect(style?.firstChild).toBe(cleared);
+});
+
+it('paints and selects the topmost overlapping local highlight after a rebase', async () => {
+  const { annotations, save, archive, latest, token } = await setup();
+  const { outer, doc, click, highlights } = chapter();
+  const { focuses } = observe(annotations);
+  save.edit([mark]);
+  annotations.attach(doc, 0, outer);
+  const remote = { ...mark, id: crypto.randomUUID(), color: '#123456' };
+  latest.mockResolvedValue({
+    archive: new EpubArchive(writeState(archive, null, [remote])),
+    token,
+  });
+  await save.rebase(new AbortController().signal);
+  expect(save.marks).toEqual([remote, mark]);
+  expect([...highlights.keys()]).toEqual([`abyss-${remote.id}`, `abyss-${mark.id}`]);
+  click();
+  expect(focuses[0]?.annotations[0]?.color).toBe(mark.color);
 });

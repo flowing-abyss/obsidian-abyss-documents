@@ -74,18 +74,21 @@ export class BookOutline {
     return this.activeEntry(entries, visible)?.heading;
   }
   private activeEntry(entries: Entry[], visible: Range): Entry | undefined {
-    let current = entries[0];
-    let visibleStart: Text | undefined;
-    // The first heading entering the spread wins. Between headings, follow the
-    // preceding one. Duplicate anchors resolve to the innermost TOC entry.
-    for (const entry of entries) {
-      const side = visible.comparePoint(entry.start, 0);
-      if (side > 0) break;
-      if (visibleStart !== undefined && entry.start !== visibleStart) break;
-      if (side === 0) visibleStart = entry.start;
-      current = entry;
+    // Find the first heading in the spread, or the preceding one between headings.
+    let low = 0;
+    let high = entries.length;
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2);
+      const entry = entries[mid];
+      if (entry !== undefined && visible.comparePoint(entry.start, 0) < 0) low = mid + 1;
+      else high = mid;
     }
-    return current;
+    const first = entries[low];
+    if (first === undefined || visible.comparePoint(first.start, 0) > 0)
+      return entries[Math.max(0, low - 1)];
+    // Coincident anchors resolve to the innermost TOC entry.
+    while (entries[low + 1]?.start === first.start) low++;
+    return entries[low];
   }
   arrival(location: TextLocation, doc: Document): Range | null {
     const entry = this.entries(location.section, doc).find(

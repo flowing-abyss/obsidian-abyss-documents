@@ -215,3 +215,25 @@ it('resolves heading targets and encoded fragments after mounting the sanitized 
     host.remove();
   }
 });
+
+it('resolves many heading jumps with a single scan of the mounted document', async () => {
+  const session = await fixture('<h1>Title</h1><p>Text</p>'.repeat(32)).open();
+  const view = await session.createViewport();
+  const host = document.body.createDiv();
+  try {
+    await view.mount(host);
+    const doc = host.querySelector('iframe')?.contentDocument;
+    if (doc == null) throw new Error();
+    const scans = vi.spyOn(doc, 'querySelectorAll');
+    const outline = await session.getOutline?.();
+    expect(outline).toHaveLength(32);
+    for (const item of outline ?? []) {
+      if (item.target !== null) await view.goTo(item.target);
+    }
+    expect(scans.mock.calls.length).toBeLessThanOrEqual(1);
+  } finally {
+    await view.destroy();
+    await session.close();
+    host.remove();
+  }
+});

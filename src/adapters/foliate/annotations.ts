@@ -191,6 +191,12 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     this.chapter?.positionComments();
   }
 
+  refreshOrder(): void {
+    // Both CSS highlight precedence and hit testing follow registration order.
+    this.chapter?.clearMarks();
+    this.refresh();
+  }
+
   refresh(): void {
     if (this.destroyed) {
       return;
@@ -239,6 +245,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
   }
 
   private indicate(id: string | null): void {
+    if (this.selectedId === id) return;
     this.selectedId = id;
     this.chapter?.indicate(id);
   }
@@ -396,8 +403,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
       const ordered = [...marks.values()];
       change.after.forEach((mark, i) => ordered.splice(restore[i] ?? ordered.length, 0, mark));
       this.save.edit(ordered);
-      this.chapter?.clearMarks();
-      this.refresh();
+      this.refreshOrder();
       return;
     }
     for (const mark of change.after) marks.set(mark.id, mark);

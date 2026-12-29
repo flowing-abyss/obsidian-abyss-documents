@@ -117,7 +117,7 @@ async function createSession<A>(
   let viewport: BookSurface | undefined;
   const save = new BookSave(format, { archive, token, book }, read, () => {
     viewport?.clearReadingAnchor();
-    marks.refresh();
+    marks.refreshOrder();
   });
   save.motion = () => viewport?.readingAnchor ?? null;
   save.positionProtected = stale;

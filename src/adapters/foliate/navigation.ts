@@ -21,6 +21,10 @@ export function typography(
   const columns = facing && width * 0.88 >= 48 * font ? 2 : 1;
   return { font, columns };
 }
+interface SearchText {
+  raw: string;
+  starts: Array<{ offset: number; label: string }>;
+}
 interface Match {
   section: number;
   start: number;
@@ -32,6 +36,7 @@ export class Navigation {
   private readonly labels = new Map<number | string, string>();
   private readonly starts: number[] = [0];
   private readonly matches = new Map<string, Match>();
+  private readonly texts = new WeakMap<Document, SearchText>();
   private query = '';
   private generation = 0;
   constructor(private readonly book: FoliateBook) {
@@ -92,23 +97,32 @@ export class Navigation {
       [...this.matches.values()].filter((m) => m.section === section),
     );
   }
-  private collect(doc: Document, section: number, hits: SearchHit[]): void {
-    const query = this.query,
-      generation = this.generation;
+  private searchText(doc: Document, section: number): SearchText {
+    const cached = this.texts.get(doc);
+    if (cached !== undefined) return cached;
     const headings = this.bookOutline.searchHeadings(section, doc);
-    const starts: Array<{ offset: number; label: string }> = [];
+    const starts: SearchText['starts'] = [];
     let raw = '';
     for (const node of searchNodes(doc)) {
       const label = headings.get(node);
       if (label !== undefined) starts.push({ offset: raw.length, label });
       raw += node.nodeValue ?? '';
     }
-    starts.reverse();
+    const text = { raw, starts };
+    this.texts.set(doc, text);
+    return text;
+  }
+  private collect(doc: Document, section: number, hits: SearchHit[]): void {
+    const { query, generation } = this;
+    const { raw, starts } = this.searchText(doc, section);
     const ranges = locate(raw, query);
     const preview = createSearchPreview(raw, ranges);
-    const fallback = this.progress(section, 0).chapter;
+    let chapter = this.progress(section, 0).chapter;
+    let heading = 0;
     for (const [matchIndex, range] of ranges.entries()) {
-      const chapter = starts.find((h) => h.offset <= range.start)?.label ?? fallback;
+      while ((starts[heading]?.offset ?? Infinity) <= range.start) {
+        chapter = starts[heading++]?.label ?? chapter;
+      }
       const { text, matches } = preview(range);
       const id = [generation, section, matchIndex].join('-');
       hits.push({ id, chapter, matchIndex, preview: text, previewMatches: matches });

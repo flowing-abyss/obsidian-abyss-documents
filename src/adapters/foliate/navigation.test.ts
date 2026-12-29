@@ -189,3 +189,51 @@ it('resolves coincident and unsorted anchors and ignores trailing empty targets'
   expect(nav.bookOutline.arrival({ ...current.target, outlineId: 'toc-2' }, doc)).toBeNull();
   book.destroy();
 });
+
+it('locates the reading point near the end without comparing every preceding heading', async () => {
+  const ids = Array.from({ length: 128 }, (_, i) => `h${String(i)}`);
+  const body = ids.map((id) => `<span id="${id}">${id}</span>`).join('');
+  const book = await openPublication(new EpubArchive(sampleBook(body)));
+  book.toc = ids.map((id) => ({ label: id, href: `a.xhtml#${id}` }));
+  const nav = new Navigation(book);
+  const doc = await book.sections[0]?.createDocument();
+  const text = doc?.getElementById('h125')?.firstChild;
+  if (doc === undefined || text == null) throw new Error();
+  const range = doc.createRange();
+  range.setStart(text, 2);
+  range.collapse(true);
+  const comparisons = vi.spyOn(range, 'comparePoint');
+  expect(nav.bookOutline.current(0, range)?.label).toBe('h125');
+  expect(comparisons.mock.calls.length).toBeLessThan(16);
+  book.destroy();
+});
+
+it('reuses unchanged source text and assigns hits to headings in reading order', async () => {
+  const book = await openPublication(
+    new EpubArchive(
+      sampleBook('intro sky<span id="one">moon sky</span><span id="two">sun sky sky</span>'),
+    ),
+  );
+  const first = book.sections[0];
+  if (first === undefined) throw new Error();
+  const doc = await first.createDocument();
+  first.createDocument = async () => doc;
+  book.toc = [
+    { label: 'Intro', href: 'a.xhtml' },
+    { label: 'Moon', href: 'a.xhtml#one' },
+    { label: 'Sun', href: 'a.xhtml#two' },
+  ];
+  const nav = new Navigation(book);
+  const publish = vi.fn<(results: SearchResultSet) => void>();
+  await nav.search('moon', publish);
+  const walks = vi.spyOn(doc, 'createTreeWalker');
+  await nav.search('sky', publish);
+  expect(publish.mock.lastCall?.[0].hits.map((hit) => hit.chapter)).toEqual([
+    'Intro',
+    'Moon',
+    'Sun',
+    'Sun',
+  ]);
+  expect(walks).not.toHaveBeenCalled();
+  book.destroy();
+});

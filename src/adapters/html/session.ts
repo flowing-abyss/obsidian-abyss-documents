@@ -8,12 +8,21 @@ import { projectHtml } from './projection.js';
 import { HtmlSource } from './source.js';
 import { HtmlViewport } from './viewport.js';
 
-const selector = 'h1,h2,h3,h4,h5,h6';
+// The detached snapshot and the mounted copy each have a fixed heading list.
+const headingLists = new WeakMap<Document, NodeListOf<Element>>();
+
+function headings(doc: Document): NodeListOf<Element> {
+  const cached = headingLists.get(doc);
+  if (cached !== undefined) return cached;
+  const list = doc.querySelectorAll('h1,h2,h3,h4,h5,h6');
+  headingLists.set(doc, list);
+  return list;
+}
 
 function outline(doc: Document): BookHeading[] {
   const roots: BookHeading[] = [];
   const stack: Array<{ depth: number; items: BookHeading[] }> = [];
-  for (const [index, heading] of doc.querySelectorAll(selector).entries()) {
+  for (const [index, heading] of headings(doc).entries()) {
     const label = heading.textContent.trim().replace(/\s+/gu, ' ');
     if (label === '' || heading.closest('[hidden],[aria-hidden=true]') !== null) continue;
     const depth = Number(heading.localName.slice(1));
@@ -50,7 +59,7 @@ function resolveHref(href: string): BookTarget | null {
   if (href.startsWith('#')) return { index: 0, anchor: (doc) => findFragment(doc, fragment(href)) };
   if (/^heading:\d+$/u.test(href)) {
     const index = Number(href.slice(8));
-    return { index: 0, anchor: (doc) => doc.querySelectorAll(selector).item(index) };
+    return { index: 0, anchor: (doc) => headings(doc).item(index) };
   }
   return parseHtmlPosition(href) === null ? null : { index: 0 };
 }
