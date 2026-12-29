@@ -1,6 +1,15 @@
 import { expect, it } from 'vitest';
 import { projectHtml } from './projection.js';
 
+it('keeps inline images in SVG without activating links or external sources', () => {
+  const image = 'data:image/png;base64,Zm9v';
+  const doc = projectHtml(`<svg><image href="${image}"/><image xlink:href="${image}"/>
+    <image href="file:///img"/><a href="${image}"/><use href="${image}"/></svg>`);
+  expect(doc.querySelector('image')?.getAttribute('href')).toBe(image);
+  expect(doc.querySelector('image:nth-child(2)')?.getAttribute('xlink:href')).toBe(image);
+  expect(doc.querySelectorAll('[href]')).toHaveLength(1);
+});
+
 it('preserves the layout, inline assets, local fragments and actual trailing comment in an inert document', () => {
   const image = 'data:image/png;base64,Zm9v';
   const doc =

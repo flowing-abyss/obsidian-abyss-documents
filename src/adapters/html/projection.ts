@@ -57,9 +57,14 @@ const unsafe = new Set([
   'nonce',
 ]);
 
+function keepReference(tag: string, value: string): boolean {
+  if (value.startsWith('#')) return tag === 'use' || tag === 'image';
+  return tag === 'image' && /^data:image\//iu.test(value);
+}
+
 function keepAttribute(attr: Attr, tag: string): boolean {
   const name = attr.localName.toLowerCase();
-  if (name === 'href') return (tag === 'use' || tag === 'image') && attr.value.startsWith('#');
+  if (name === 'href') return keepReference(tag, attr.value);
   if (name === 'src') return tag === 'img' && /^data:image\//iu.test(attr.value);
   return !name.startsWith('on') && !unsafe.has(name);
 }

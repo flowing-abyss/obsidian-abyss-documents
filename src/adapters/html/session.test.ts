@@ -94,6 +94,33 @@ it('round trips a styled Unicode quote, comment edits, and position with no side
   await reopened.close();
 });
 
+it('retains the comment without targeting a duplicate at the stale offset', async () => {
+  const paragraph = `<p>${'a'.repeat(30)}target${'b'.repeat(30)}</p>`;
+  const { open, readBinary } = fixture(paragraph);
+  const session = await open();
+  const save = session.createNativeEditableSession(vi.fn());
+  save.edit([
+    {
+      ...mark,
+      start: 30,
+      end: 36,
+      exact: 'target',
+      prefix: 'a'.repeat(24),
+      suffix: 'b'.repeat(24),
+    },
+  ]);
+  const raw = new TextDecoder().decode((await save.prepare(1, signal)).bytes);
+  await session.close();
+  readBinary.mockResolvedValue(encoder.encode(paragraph + raw).buffer);
+  const reopened = await open();
+  const list = vi.fn();
+  await reopened.listAnnotations?.(signal, list);
+  expect(reopened.capabilities.has('annotation-write')).toBe(false);
+  expect(list.mock.calls[0]?.[0]).toMatchObject([{ comment: 'note', selectedText: 'target' }]);
+  expect(list.mock.calls[0]?.[0]).not.toHaveProperty('0.anchor.location');
+  await reopened.close();
+});
+
 it('preserves independent edits and rejects competing changes to a mark or the page', async () => {
   const { open, readBinary } = fixture();
   const a = await open(),
@@ -137,7 +164,7 @@ it('protects invalid data, rejects an empty script shell and supports image snap
 
 it('resolves heading targets and encoded fragments after mounting the sanitized file', async () => {
   const input =
-    '<html dir=rtl><h1>One</h1><h2 hidden>Hidden</h2><h1>Two</h1><h2></h2><p id="a b">Target</p><p id="%">Percent</p>';
+    '<html dir=rtl><h1>One</h1><h2 hidden>Hidden</h2><h1>Two</h1><h2></h2><p id="a b">Target</p><p id="%">Percent</p><a name="fn">Footnote</a>';
   const session = await fixture(input).open();
   const view = await session.createViewport();
   const host = document.body.createDiv();
@@ -152,6 +179,10 @@ it('resolves heading targets and encoded fragments after mounting the sanitized 
     await view.goTo(target);
     await view.goTo({ ...position, address: '#a%20b' });
     await view.goTo({ ...position, address: '#%' });
+    await view.goTo({ ...position, address: '#fn' });
+    await view.goTo({ ...position, address: '#TOP' });
+    await view.goTo({ ...position, address: '#' });
+    await expect(view.goTo({ ...position, address: '#missing' })).rejects.toThrow();
     await expect(view.goTo({ ...position, address: 'bad' })).rejects.toThrow();
   } finally {
     await view.destroy();

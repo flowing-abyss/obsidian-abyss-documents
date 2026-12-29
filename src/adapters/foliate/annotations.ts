@@ -39,6 +39,7 @@ const unsupported: AnnotationCapability = {
 interface Change {
   before: readonly EpubMark[];
   after: readonly EpubMark[];
+  deletedAt?: number[];
 }
 
 function supported(action: SelectionAction | AnnotationUpdate): boolean {
@@ -370,7 +371,9 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     if (before === null) {
       return false;
     }
-    this.edit({ before, after: [] });
+    const deleted = new Set(before);
+    const deletedAt = this.save.marks.flatMap((m, i) => (deleted.has(m) ? [i] : []));
+    this.edit({ before, after: [], deletedAt });
     return true;
   }
 
@@ -380,7 +383,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     this.future.length = 0;
   }
 
-  private apply(change: Change): void {
+  private apply(change: Change, restore?: number[]): void {
     const marks = new Map(this.save.marks.map((mark) => [mark.id, mark]));
     // A rebase may replace a committed mark that an older undo entry still references.
     if (
@@ -389,9 +392,15 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     ) {
       throw new Error('This highlight changed in another copy. Reopen the book before editing it.');
     }
-    for (const mark of change.after) {
-      marks.set(mark.id, mark);
+    if (restore !== undefined) {
+      const ordered = [...marks.values()];
+      change.after.forEach((mark, i) => ordered.splice(restore[i] ?? ordered.length, 0, mark));
+      this.save.edit(ordered);
+      this.chapter?.clearMarks();
+      this.refresh();
+      return;
     }
+    for (const mark of change.after) marks.set(mark.id, mark);
     if (change.after.length === 0) {
       for (const mark of change.before) {
         marks.delete(mark.id);
@@ -405,7 +414,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
   async undo(): Promise<void> {
     const change = this.past.pop();
     if (change !== undefined) {
-      this.apply({ before: change.after, after: change.before });
+      this.apply({ before: change.after, after: change.before }, change.deletedAt);
       this.future.push(change);
     }
   }

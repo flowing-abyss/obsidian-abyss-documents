@@ -44,6 +44,20 @@ function read(input: string | Uint8Array): HtmlSource {
 }
 
 describe('HTML source', () => {
+  it.each(['a < b > c', '< 42', '3 < 5', 'x<2', 'one <'])(
+    'preserves literal comparisons in text: %s',
+    (exact) => {
+      const input = `<p>${exact}</p>`;
+      const mark = { ...a, start: 0, end: exact.length, exact, prefix: '', suffix: '' };
+      const saved = read(input).write(position, [mark]);
+      const parsed = project(decoder.decode(saved));
+      expect(Array.from(parsed.querySelectorAll('mark'), (el) => el.textContent).join('')).toBe(
+        exact,
+      );
+      expect(decoder.decode(read(saved).write(null, []))).toBe(input);
+    },
+  );
+
   it('splits overlapping portable highlights at links and restores every original byte', () => {
     const source = read(original);
     const bytes = source.write(position, [a, b]);

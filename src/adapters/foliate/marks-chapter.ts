@@ -358,7 +358,7 @@ export class ChapterMarks {
     return found;
   }
 
-  private clearMarks(keep?: Set<string>): void {
+  clearMarks(keep?: Set<string>): void {
     for (const id of this.ranges.keys()) {
       if (keep?.has(id) === true) {
         continue;

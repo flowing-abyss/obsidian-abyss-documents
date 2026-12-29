@@ -15,7 +15,7 @@ function check(condition: boolean): asserts condition {
 // complete regeneration and a native DOM comparison against the marked input.
 export function stripFragments(html: string): string {
   const clean = html.replace(
-    /<mark data-abyss-id="[\da-fA-F -]+" style="background-color:#[\da-fA-F]{6};color:inherit">([^<]+)<\/mark>/gu,
+    /<mark data-abyss-id="[\da-fA-F -]+" style="background-color:#[\da-fA-F]{6};color:inherit">((?:[^<]|<(?![a-zA-Z!/?]))+)<\/mark>/gu,
     '$1',
   );
   check(!/data-abyss-id[\t\n\f\r ]*=/iu.test(clean));
@@ -76,7 +76,7 @@ function includeWhitespace(html: string, probe: Probe, chars: string[]): Probe {
 function probes({ html, project }: Publication, chars: string[]): Probe[] {
   const token = crypto.randomUUID();
   const marked = html.replace(
-    /(?:^|>)[\t\n\f\r ]*(?=[^<\t\n\f\r ])/gu,
+    /(?:^|>)[\t\n\f\r ]*(?=[^\t\n\f\r ])(?!<[a-zA-Z!/?])/gu,
     (before: string, index: number) => `${before}${token}${index + before.length}:`,
   );
   const body = project(marked).body.textContent;
@@ -128,7 +128,8 @@ function sliceRun(run: Span, { offset, at }: Probe, stop: number, map: number[])
 
 function sourceEnd(html: string, at: number, next: Probe | undefined): number {
   const limit = next !== undefined && next.at > at ? next.at : html.length;
-  const tag = html.slice(at, limit).indexOf('<');
+  // In HTML data, '<' is text unless followed by a tag or declaration opener.
+  const tag = html.slice(at, limit).search(/<[a-zA-Z!/?]/u);
   return tag === -1 ? limit : at + tag;
 }
 

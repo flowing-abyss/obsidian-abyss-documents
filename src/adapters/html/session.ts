@@ -38,9 +38,16 @@ function fragment(href: string): string {
   }
 }
 
+function findFragment(doc: Document, id: string): Element | number | null {
+  const target =
+    doc.getElementById(id) ??
+    Array.from(doc.getElementsByName(id)).find((el) => el.localName === 'a');
+  const fallback = id.toLowerCase() === 'top' ? 0 : null;
+  return id === '' ? 0 : (target ?? fallback);
+}
+
 function resolveHref(href: string): BookTarget | null {
-  if (href.startsWith('#'))
-    return { index: 0, anchor: (doc) => doc.getElementById(fragment(href)) };
+  if (href.startsWith('#')) return { index: 0, anchor: (doc) => findFragment(doc, fragment(href)) };
   if (/^heading:\d+$/u.test(href)) {
     const index = Number(href.slice(8));
     return { index: 0, anchor: (doc) => doc.querySelectorAll(selector).item(index) };
@@ -76,7 +83,16 @@ const htmlFormat: BookFormat<HtmlSource> = {
   projectsPublicationOnly: true,
   parse: (bytes) => new HtmlSource(bytes, projectHtml),
   open: async (source) => publication(source.doc),
-  state: (source) => source.state,
+  state: ({ state }) => {
+    if (state.marksWritable) return state;
+    // The old offset can still match a duplicate passage. Keep unverified
+    // quotes and comments in the list without assigning them to a section.
+    return {
+      ...state,
+      position: null,
+      marks: state.marks.map((mark) => ({ ...mark, source: '' })),
+    };
+  },
   write: (source, position, marks) => source.write(position, marks),
   same: (left, right) => left.samePublication(right),
 };

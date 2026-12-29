@@ -578,6 +578,20 @@ it('uses saved code point offsets to disambiguate identical passages', () => {
   expect(resolveMark(doc, { ...mark, start: 20, end: 21 })?.startOffset).toBe(21);
 });
 
+it('restores overlapping marks in their original paint and hit order after undo', async () => {
+  const other = { ...mark, id: crypto.randomUUID(), color: '#123456' };
+  const { annotations, save } = await setup([mark, other]);
+  const { doc, outer, highlights } = chapter();
+  annotations.attach(doc, 0, outer);
+  const order = [...highlights.keys()];
+  expect(annotations.deleteAnnotations(annotations.list().slice(0, 1))).toBe(true);
+  await annotations.undo();
+  expect(save.marks).toEqual([mark, other]);
+  expect([...highlights.keys()]).toEqual(order);
+  await annotations.redo();
+  expect(save.marks).toEqual([other]);
+});
+
 it('rejects a stale batch atomically and ignores publications after disposal', async () => {
   const other = { ...mark, id: crypto.randomUUID() };
   const { annotations, save, events } = await setup([mark, other]);
