@@ -91,6 +91,17 @@ it.each([
   },
 );
 
+it('keeps the UTF-16 preimage after undoing edits to a literal leading U+FEFF', async () => {
+  const original = Uint8Array.of(255, 254, 255, 254, 97, 0);
+  const { source, state, save } = await setup(original);
+  source.edit(() => 'changed');
+  source.edit(() => '\uFEFFa');
+  await save();
+  expect(state.writes).toBe(0);
+  expect(state.bytes).toEqual(original);
+  expect(source.isDirty).toBe(false);
+});
+
 it('preserves original legacy bytes and mtime when undone before saving', async () => {
   const { file, source, state, save } = await setup();
   const before = file.stat.mtime;
@@ -139,17 +150,37 @@ it('pins only requested snapshots and keeps the newest draft recoverable during 
   expect(source.isDirty).toBe(false);
 });
 
-it.each(['\ud800', '\udfff', '\0'])(
-  'refuses lossy or unreadable edits (case %#)',
-  async (invalid) => {
-    const { source, state, save } = await setup();
-    source.edit(() => `private${invalid}text`);
-    await expect(save()).rejects.toThrow(expect.not.stringContaining('private'));
-    expect(() => source.recoveryBytes).toThrow();
-    expect(state.writes).toBe(0);
-    expect(source.isDirty).toBe(true);
+it.each(['\uFEFFtext', '%PDF-1.4 is the header of a PDF document.', 'GIF89a is a GIF signature.'])(
+  'preserves a literal leading signature in a save and recovery copy (case %#)',
+  async (text) => {
+    const { source, save, state } = await setup();
+    source.edit(() => text);
+    expect(new Uint8Array(source.recoveryBytes)).toEqual(utf8(`\uFEFF${text}`));
+    await save();
+    expect(state.bytes).toEqual(utf8(`\uFEFF${text}`));
+    expect(decodeTxt(state.bytes).text).toBe(text);
   },
 );
+
+it.each(['\0', '\u001b'])(
+  'keeps recovery possible for a rejected control character (case %#)',
+  async (control) => {
+    const { source, save, state } = await setup(utf8('\uFEFFinitial'));
+    source.edit(() => `draft${control}`);
+    await expect(save()).rejects.toThrow();
+    expect(state.writes).toBe(0);
+    expect(new Uint8Array(source.recoveryBytes)).toEqual(utf8(`\uFEFFdraft${control}`));
+  },
+);
+
+it.each(['\ud800', '\udfff'])('refuses lossy or unreadable edits (case %#)', async (invalid) => {
+  const { source, state, save } = await setup();
+  source.edit(() => `private${invalid}text`);
+  await expect(save()).rejects.toThrow(expect.not.stringContaining('private'));
+  expect(() => source.recoveryBytes).toThrow();
+  expect(state.writes).toBe(0);
+  expect(source.isDirty).toBe(true);
+});
 
 it('rejects unknown, aborted, and discarded revisions', async () => {
   const { source, state } = await setup();

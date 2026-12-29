@@ -6,7 +6,7 @@ import {
   type PreparedNativeSave,
 } from '../../document-core/save-coordinator.js';
 import { baseTokenFor } from '../binary-write-boundary.js';
-import { decodeTxt } from './source.js';
+import { decodeTxt, hasBinarySignature } from './source.js';
 
 type Source = ReturnType<typeof decodeTxt>;
 type Snapshot = () => string;
@@ -22,11 +22,14 @@ function checkText(bytes: Uint8Array, { text, bom }: Source): void {
     throw new Error('TXT content did not round-trip.');
 }
 
+function editedSource(text: string, bom: boolean): Source {
+  // An explicit BOM keeps a pasted leading U+FEFF or binary signature
+  // literal when the file is opened again.
+  return { text, bom: bom || text.startsWith('\uFEFF') || hasBinarySignature(text) };
+}
+
 function encode(source: Source): Uint8Array {
-  const bytes = new TextEncoder().encode(`${source.bom ? '\uFEFF' : ''}${source.text}`);
-  // TextEncoder replaces lone surrogates. Detect that before touching the vault.
-  checkText(bytes, source);
-  return bytes;
+  return new TextEncoder().encode(source.bom ? `\uFEFF${source.text}` : source.text);
 }
 
 function checkBytes(actual: Uint8Array, expected: Uint8Array): void {
@@ -82,7 +85,13 @@ export class TxtSave implements NativeEditableSaveSession {
   }
 
   get recoveryBytes(): Uint8Array {
-    return encode({ text: this.latest?.() ?? this.source.text, bom: this.source.bom });
+    const source = editedSource(this.latest?.() ?? this.source.text, this.source.bom);
+    const bytes = encode(source);
+    // Recovery must retain even drafts that fail TXT file checks. Reject
+    // only a lossy encoding, e.g. replacement of an unpaired surrogate.
+    if (new TextDecoder('utf-8', { fatal: true }).decode(bytes) !== source.text)
+      throw new Error('TXT recovery would lose text.');
+    return bytes;
   }
 
   get verify(): (bytes: Uint8Array, signal: AbortSignal) => Promise<void> {
@@ -117,9 +126,11 @@ export class TxtSave implements NativeEditableSaveSession {
       file: { path },
     } = this;
     if (!path.toLowerCase().endsWith('.txt')) throw new Error('The TXT file changed format.');
-    const source = { text: snapshot(), bom: this.source.bom };
-    const unchanged = source.text === this.source.text;
+    const text = snapshot();
+    const unchanged = text === this.source.text;
+    const source = unchanged ? this.source : editedSource(text, this.source.bom);
     const bytes = unchanged ? this.original.slice() : encode(source);
+    if (!unchanged) checkText(bytes, source);
     const token = await baseTokenFor(bytes, baseToken.mtime);
     signal.throwIfAborted();
     if (unchanged && !tokensEqual(token, baseToken)) throw new Error('TXT source bytes changed.');

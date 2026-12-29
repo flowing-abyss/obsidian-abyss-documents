@@ -1,6 +1,6 @@
 const controls = /(?![\t\n\r\f])\p{Cc}/u;
 const commonPairs = new Set(
-  'ст но то на ен ов ни ра во ко пр ро по ос го не ал ли от ре та за ер ве ск ка ан ел ор ла ит ет ри те ть ки ле од ол де ий из'.split(
+  'ст но то на ен ов ни ра во ко пр ро по ос го не ал ли от ре та за ер ве ск ка ан ел ор ла ит ет ри те ть ки ле од ол де ий из нё ём сё'.split(
     ' ',
   ),
 );
@@ -26,7 +26,7 @@ function russian(text: string): number {
   for (const word of text.match(/[а-яё]+/giu) ?? []) {
     if (commonWords.has(word.toLowerCase())) score += 4;
     if (/[а-яё][А-ЯЁ]/u.test(word)) score -= word.length * 2;
-    if (/^[А-ЯЁ]{2,}$/u.test(word)) score -= word.length / 2;
+    if (/^[А-ЯЁ]{2,}$/u.test(word)) score -= word.length / 3;
   }
   score -= 6 * count(text, /[a-z][а-яё]|[а-яё][a-z]/giu);
   return score;
@@ -35,11 +35,12 @@ function russian(text: string): number {
 function plausibility(text: string, western: boolean): number {
   // A Latin word with a single accented letter is evidence against a
   // Cyrillic reading. Whole runs of accents usually mean the opposite.
+  // ASCII words are weak context only. Every candidate preserves them.
   if (!/[^\p{ASCII}]/u.test(text)) return 0;
   const language = western
     ? 5 * count(text, /[A-Za-z][À-ÿŒœ]|[À-ÿŒœ][A-Za-z]/gu) -
       3 * count(text, /[À-ÿ]{2}/gu) +
-      3 * count(text, /[A-Za-z]{2,}/gu) +
+      3 * Math.min(2, count(text, /[A-Za-z]{2,}/gu)) +
       6 * count(text, /[€£]/gu)
     : russian(text);
   return language - 8 * count(text, /[─-▟ЀЂ-Џѐђ-џ¬®¤]|(?![\t\n\r\f])\p{Cc}/gu);
@@ -85,19 +86,29 @@ function unmarked(bytes: Uint8Array): string {
     const diagnostic = new TextDecoder().decode(bytes);
     const broken = count(diagnostic, /\ufffd/gu);
     const intact = count(diagnostic, /[^\p{ASCII}\ufffd]/gu);
-    const tail = String.fromCharCode(...bytes.subarray(-3));
-    if (intact >= 2 * broken || /(?:[\xf0-\xf4][\x80-\xbf]{1,2}|\xe2[\x80-\x82])$/u.test(tail))
-      throw new Error('Damaged UTF-8 text.');
-    return legacy(bytes);
+    // A single final replacement after an otherwise valid prefix suggests
+    // truncation if the prefix or the partial character was multibyte. A
+    // lone high byte after ASCII is also common in legacy text (e.g. café).
+    const damagedEnd =
+      broken === 1 && diagnostic.endsWith('\uFFFD') && bytes.length > diagnostic.length;
+    if (intact >= 2 * broken) throw new Error('Damaged UTF-8 text.');
+    const text = legacy(bytes);
+    // Short legacy words can also begin with one valid UTF-8 sequence.
+    // Require corroborating language evidence before accepting that reading.
+    if (damagedEnd && pairCount(text) < 2) throw new Error('Damaged UTF-8 text.');
+    return text;
   }
+}
+
+export function hasBinarySignature(prefix: string): boolean {
+  return prefix.startsWith('%PDF-') || prefix.startsWith('GIF89a');
 }
 
 export function decodeTxt(bytes: Uint8Array): { text: string; bom: boolean } {
   const prefix = String.fromCharCode(...bytes.subarray(0, 8));
   if (prefix.startsWith('\xff\xfe\0\0') || prefix.startsWith('\0\0\xfe\xff'))
     throw new Error('UTF-32 text is unsupported.');
-  if (prefix.startsWith('%PDF-') || prefix.startsWith('GIF89a'))
-    throw new Error('Binary data in TXT file.');
+  if (hasBinarySignature(prefix)) throw new Error('Binary data in TXT file.');
   const bom = prefix.startsWith('\xef\xbb\xbf');
   let text: string;
   if (prefix.startsWith('\xff\xfe'))

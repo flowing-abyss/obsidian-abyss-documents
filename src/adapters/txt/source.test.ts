@@ -46,6 +46,12 @@ describe('TXT decoding', () => {
     ['English', '9348656c6c6f94976974927320a33132', '“Hello”—it’s £12'],
     ['Spanish', '4c61206e69f161206c6579f320756e206c6962726f2e', 'La niña leyó un libro.'],
     ['accented initial', 'e0206c61206361727465', 'à la carte'],
+    ['accented final', '436166e9', 'Café'],
+    ['short KOI8-R with ё', 'cea3cd', 'нём'],
+    ['KOI8-R with a currency lookalike', 'cf20cea3cd', 'о нём'],
+    ['short IBM866 in capitals', 'f086', 'ЁЖ'],
+    ['Windows-1251 ending in всё', 'ddf2ee20e5f9b820ede520e2f1b8', 'Это ещё не всё'],
+    ['IBM866 ending in нём', '8ceb20a3aea2aee0a8aba820ae20adf1ac', 'Мы говорили о нём'],
   ])('recognizes %s automatically', (_name, bytes, text) => {
     expect(decodeTxt(hex(bytes))).toEqual({ text, bom: false });
   });
@@ -70,6 +76,15 @@ describe('TXT decoding', () => {
     );
   });
 
+  it('keeps a short Cyrillic phrase intact before or after a long English passage', () => {
+    const passage = '\r\nThe path crossed the river below the house.'.repeat(400);
+    const ascii = new TextEncoder().encode(passage);
+    const before = Uint8Array.from([...hex('cff0e8e2e5f2'), ...ascii]);
+    const after = Uint8Array.from([...ascii, ...hex('0d0acff0e8e2e5f220ece8f0')]);
+    expect(decodeTxt(before).text).toBe(`Привет${passage}`);
+    expect(decodeTxt(after).text).toBe(`${passage}\r\nПривет мир`);
+  });
+
   it('uses the whole file when the samples contain only ASCII', () => {
     const bytes = hex(`${'61'.repeat(5000)}20f0d2c9d7c5d420${'61'.repeat(20000)}`);
     expect(decodeTxt(bytes).text).toContain(' Привет ');
@@ -80,6 +95,9 @@ describe('TXT decoding', () => {
     ['UTF-32BE', '0000feff00000061'],
     ['damaged UTF-8 BOM text', 'efbbbfc328'],
     ['truncated UTF-8 after Cyrillic', 'd09fd180d0'],
+    ['truncated two-letter UTF-8', 'd09fd0'],
+    ['incomplete UTF-8 after a dash', '54686520656e6420e28094d0'],
+    ['invalid byte after an emoji', 'f09f9a80ff'],
     ['incomplete emoji', '6869f09f9a'],
     ['incomplete euro', '6869e282'],
     ['broken UTF-8 between valid sequences', 'd09fd180ffD0b8d0b2d0b5d182'],
