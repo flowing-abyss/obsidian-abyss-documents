@@ -568,6 +568,26 @@ it('stays exactly at the end on resize and reopen, even with text visible at the
   expect(restored.view.readingAnchor).toBeNull();
 });
 
+it.each(['hidden', 'clip'])(
+  'unlocks a clipped full-height body with overflow %s',
+  async (overflow) => {
+    const { mount, layout, view } = setup();
+    layout.height = 100;
+    const { doc, root } = await mount();
+    doc.body.style.setProperty('overflow-y', overflow, 'important');
+    Object.defineProperties(doc.body, {
+      clientWidth: { value: 500 },
+      clientHeight: { value: 100 },
+      scrollHeight: { value: 1100 },
+    });
+    Object.defineProperty(doc, 'elementFromPoint', { value: () => doc.body });
+    await view.goToFraction(1);
+    expect(doc.body.style.overflowY).toBe('auto');
+    expect(doc.body.scrollTop).toBe(1000);
+    expect(root.scrollTop).toBe(0);
+  },
+);
+
 it('retains the native scroller in a clipping wrapper', async () => {
   const { mount, layout, view } = setup();
   layout.height = 116;

@@ -125,9 +125,21 @@ function articleScroller(doc: Document): HTMLElement {
       Math.max(el.clientHeight, rect.height) < clientHeight * 0.75
     )
       continue;
-    if (['auto', 'scroll'].includes(win.getComputedStyle(el).overflowY)) return el;
+    if (canScroll(el, win.getComputedStyle(el).overflowY)) return el;
   }
   return root;
+}
+
+function canScroll(el: HTMLElement, overflow: string): boolean {
+  // Snapshot capture can leave a modal's scroll lock on the page body.
+  // Unlock only the body, once we know there is no inner reading panel.
+  if (el === el.ownerDocument.body && ['hidden', 'clip'].includes(overflow)) {
+    // Must take precedence over the page's inline !important declaration.
+    const body = el.style;
+    body.setProperty('overflow-y', 'auto', 'important');
+    return true;
+  }
+  return ['auto', 'scroll'].includes(overflow);
 }
 
 function clamp(value: number, max: number): number {
