@@ -11,6 +11,7 @@ export class SaveFailureNoticeBoundary {
     readonly path: string;
     readonly reason: string;
     readonly retryAction: () => void;
+    readonly copyAction?: () => void;
     readonly label?: string;
     readonly actionLabel?: string;
   }): void {
@@ -29,14 +30,19 @@ export class SaveFailureNoticeBoundary {
     const text = owner.createSpan();
     const retry = createTextButton(host, 'retry-save', details.actionLabel ?? 'Retry');
     retry.classList.add('abyss-documents');
-    retry.onclick = () => {
-      const retries = this.active.get(key)?.owners.values();
-      if (retries === undefined) return;
-      let latest: SaveFailureNoticeOwner | undefined;
-      for (const retryOwner of retries) latest = retryOwner;
-      latest?.action();
+    retry.onclick = (event) => {
+      event.stopPropagation();
+      this.latest(owners)?.action();
     };
     message.append(text, retry);
+    if (details.copyAction !== undefined) {
+      const copy = createTextButton(host, 'save-text-copy', 'Save a copy');
+      copy.onclick = (event) => {
+        event.stopPropagation();
+        this.latest(owners)?.copyAction?.();
+      };
+      message.append(copy);
+    }
     const notice = new Notice(message, 0);
     const entry = { notice, owners, reason, text, action: retry };
     this.active.set(key, entry);
@@ -70,19 +76,26 @@ export class SaveFailureNoticeBoundary {
 
   private owner(details: {
     readonly retryAction: () => void;
+    readonly copyAction?: () => void;
     readonly label?: string;
     readonly actionLabel?: string;
   }): SaveFailureNoticeOwner {
     return {
       action: details.retryAction,
+      copyAction: details.copyAction,
       actionLabel: details.actionLabel ?? 'Retry',
       label: details.label ?? 'Could not autosave PDF annotations',
     };
   }
 
-  private refresh(entry: ActiveSaveFailureNotice): void {
+  private latest(owners: Map<object, SaveFailureNoticeOwner>): SaveFailureNoticeOwner | undefined {
     let latest: SaveFailureNoticeOwner | undefined;
-    for (const owner of entry.owners.values()) latest = owner;
+    for (const owner of owners.values()) latest = owner;
+    return latest;
+  }
+
+  private refresh(entry: ActiveSaveFailureNotice): void {
+    const latest = this.latest(entry.owners);
     if (latest === undefined) return;
     entry.text.textContent = `${latest.label}. ${entry.reason} `;
     entry.action.textContent = latest.actionLabel;
@@ -95,6 +108,7 @@ export class SaveFailureNoticeBoundary {
 
 interface SaveFailureNoticeOwner {
   readonly action: () => void;
+  readonly copyAction: (() => void) | undefined;
   readonly actionLabel: string;
   readonly label: string;
 }

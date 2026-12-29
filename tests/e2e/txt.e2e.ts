@@ -39,13 +39,13 @@ describe('Reading and editing an older TXT book', () => {
 
   it('detects Cyrillic, keeps reading transient and automatically saves edits as UTF-8', async () => {
     const body = '\r\nThe path crossed the river below the house.'.repeat(400);
-    await browser.executeObsidian(
+    const originalMtime = await browser.executeObsidian(
       async ({ app }, name, rest) => {
         const line = new TextEncoder().encode(rest);
         const bytes = new Uint8Array(6 + line.length);
         bytes.set([207, 240, 232, 226, 229, 242]);
         bytes.set(line, 6);
-        await app.vault.createBinary(name, bytes.buffer);
+        return (await app.vault.createBinary(name, bytes.buffer)).stat.mtime;
       },
       path,
       body,
@@ -71,17 +71,34 @@ describe('Reading and editing an older TXT book', () => {
     await expect(browser.$('[data-region="annotation-toolbar"]')).not.toBeDisplayed();
     await checkEndOfStory();
     await closeText();
-    const legacy = await browser.executeObsidian(
-      async ({ app }, name) =>
-        Array.from(new Uint8Array(await app.vault.adapter.readBinary(name)).subarray(0, 6)),
+    const unchanged = await browser.executeObsidian(
+      async ({ app }, name, rest) => {
+        const original = new Uint8Array([
+          207,
+          240,
+          232,
+          226,
+          229,
+          242,
+          ...new TextEncoder().encode(rest),
+        ]);
+        const actual = new Uint8Array(await app.vault.adapter.readBinary(name));
+        return {
+          bytes:
+            actual.length === original.length && actual.every((byte, i) => byte === original[i]),
+          mtime: app.vault.getFileByPath(name)?.stat.mtime,
+        };
+      },
       path,
+      body,
     );
-    expect(legacy).toEqual([207, 240, 232, 226, 229, 242]);
+    expect(unchanged).toEqual({ bytes: true, mtime: originalMtime });
 
     await openText();
     await expect(browser.$(progress)).toHaveText('0%');
     const edit = browser.$(pencil);
-    if ((await edit.getAttribute('aria-pressed')) !== 'true') await edit.click();
+    await expect(edit).toHaveAttribute('aria-pressed', String(!browser.isAndroid));
+    if (browser.isAndroid) await edit.click();
     await expect(edit).toHaveAttribute('aria-pressed', 'true');
     const firstLine = browser.$('.abyss-txt .cm-line');
     await firstLine.click();

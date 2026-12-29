@@ -747,11 +747,21 @@ export default class AbyssDocumentsPlugin extends Plugin {
 }
 
 class RecoveryCopies {
+  private readonly drafts = new Map<string, () => void>();
   private readonly offers = new Map<string, () => void>();
   private readonly closed = new AbortController();
   private readonly vault: Vault;
   constructor(plugin: Plugin) {
     this.vault = plugin.app.vault;
+    plugin.addCommand({
+      id: 'recover-text-drafts',
+      name: 'Recover unsaved text',
+      checkCallback: (checking) => {
+        if (this.drafts.size === 0) return false;
+        if (!checking) for (const show of [...this.drafts.values()]) show();
+        return true;
+      },
+    });
     plugin.register(() => {
       this.destroy();
     });
@@ -760,6 +770,7 @@ class RecoveryCopies {
   destroy(): void {
     this.closed.abort();
     for (const cancel of this.offers.values()) cancel();
+    this.drafts.clear();
   }
 
   readonly saveDraft = async (path: string, bytes: Uint8Array): Promise<void> => {
@@ -797,7 +808,7 @@ class RecoveryCopies {
     const dismiss = createTextButton(host, 'dismiss-copy', 'Dismiss');
     message.append(
       draft
-        ? `Unsaved edits to ${path} are held in memory until the plugin unloads. Save a separate copy before restarting Obsidian. `
+        ? `Unsaved edits to ${path} are in memory. Save a copy now or use “Recover unsaved text” before restarting Obsidian or unloading the plugin. `
         : `Could not verify the reading position in ${path}. Save the last verified version as a separate file? `,
       save,
       dismiss,
@@ -808,11 +819,26 @@ class RecoveryCopies {
       notice.hide();
       this.offers.delete(key);
     };
-    dismiss.onclick = finish;
-    save.onclick = () => {
+    // Obsidian can dismiss a notice independently of the action buttons.
+    if (draft)
+      this.drafts.set(key, () => {
+        if (save.disabled) return;
+        finish();
+        this.show(activeDocument.body, path, source, { token, draft });
+      });
+    dismiss.onclick = draft
+      ? () => {
+          notice.hide();
+        }
+      : finish;
+    save.onclick = (event) => {
+      event.stopPropagation();
       save.disabled = dismiss.disabled = true;
       this.write(path, source, token, draft)
-        .then(finish)
+        .then(() => {
+          this.drafts.delete(key);
+          finish();
+        })
         .catch((cause: unknown) => {
           if (this.closed.signal.aborted) return;
           save.disabled = dismiss.disabled = false;

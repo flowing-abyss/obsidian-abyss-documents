@@ -72,13 +72,21 @@ export class TxtSave implements NativeEditableSaveSession {
   onRevision: (revision: number) => void = () => {};
   private latest: Snapshot | undefined;
   private readonly queued = new Map<number, Snapshot>();
+  private attempt: PreparedNativeSave | undefined;
   private readonly prepared = new WeakMap<PreparedNativeSave, Revision>();
+  private original: Uint8Array;
+  private source: Source;
+  baseToken: BaseToken;
+
   constructor(
+    private readonly vault: Parameters<BinarySave['read']>[0],
     private readonly file: TFile,
-    private original: Uint8Array,
-    public baseToken: BaseToken,
-    private source: Source,
-  ) {}
+    initial: { bytes: Uint8Array; token: BaseToken; source: Source },
+  ) {
+    this.original = initial.bytes;
+    this.baseToken = initial.token;
+    this.source = initial.source;
+  }
 
   get isDirty(): boolean {
     return this.committedRevision < this.pendingRevision;
@@ -146,7 +154,30 @@ export class TxtSave implements NativeEditableSaveSession {
     };
     const prepared = Object.freeze({ revision, bytes, baseToken, binary: Object.freeze(binary) });
     this.prepared.set(prepared, result);
+    this.attempt = prepared;
     return prepared;
+  }
+
+  async reconcileMove(revision: number, signal: AbortSignal): Promise<boolean> {
+    const { file, attempt } = this;
+    const { path } = file;
+    if (!path.toLowerCase().endsWith('.txt')) return false;
+    const { token, bytes } = await readRevision(file, path)(this.vault, file, signal);
+    if (sameContent(this.baseToken, token)) {
+      this.baseToken = token;
+      return true;
+    }
+    if (attempt?.revision !== revision) return false;
+    const result = this.prepared.get(attempt);
+    if (result === undefined || !sameContent(result.token, token)) return false;
+    // The write landed at the new path. Re-enter the normal queue there:
+    // identical content skips the write but still verifies and notifies peers.
+    checkBytes(bytes, attempt.bytes);
+    checkText(bytes, result.source);
+    this.baseToken = token;
+    this.original = bytes;
+    this.source = result.source;
+    return true;
   }
 
   commit(prepared: PreparedNativeSave, token: BaseToken): void {
@@ -160,6 +191,7 @@ export class TxtSave implements NativeEditableSaveSession {
     )
       throw new Error('Unverified TXT save.');
     this.prepared.delete(prepared);
+    this.attempt = undefined;
     this.original = result.readback;
     this.source = result.source;
     this.baseToken = token;
@@ -183,6 +215,7 @@ export class TxtSave implements NativeEditableSaveSession {
   }
 
   destroy(): void {
+    this.attempt = undefined;
     this.queued.clear();
     this.latest = undefined;
   }

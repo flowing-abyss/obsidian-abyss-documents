@@ -29,7 +29,10 @@ describe('SaveFailureNoticeBoundary', () => {
 
     expect(notice).toHaveBeenCalledOnce();
     const message = notice.mock.calls[0]?.[0] as DocumentFragment;
+    const dismiss = vi.fn();
+    message.addEventListener('click', dismiss);
     message.querySelector<HTMLButtonElement>('button')?.click();
+    expect(dismiss).not.toHaveBeenCalled();
     expect(retryA).not.toHaveBeenCalled();
     expect(retryB).toHaveBeenCalledOnce();
     boundary.release(ownerB);

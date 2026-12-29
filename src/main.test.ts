@@ -2648,6 +2648,26 @@ describe('TXT reader in a vault', () => {
     r.plugin.unload();
   });
 
+  it.each(['written', 'unchanged'])('verifies a TXT moved during a write (%s)', async (result) => {
+    const r = await fixture();
+    const tab = await r.open();
+    const next = 'Books/moved.txt';
+    const vault = r.plugin.app.vault;
+    vi.spyOn(vault, 'getFileByPath').mockImplementation((p) => (p === r.file.path ? r.file : null));
+    r.write.mockImplementationOnce(async (file, data) => {
+      Object.assign(file, { path: next, name: 'moved.txt' });
+      if (result === 'written') r.state.bytes = new Uint8Array(data).slice();
+      tab.controller.fileRenamed(file);
+    });
+    tab.cm.dispatch({ changes: { from: 6, insert: ' мир' } });
+    await tab.controller.saveDocument();
+    expect(r.write).toHaveBeenCalledTimes(result === 'written' ? 1 : 2);
+    expect(new TextDecoder().decode(r.state.bytes)).toBe('Привет мир\r\n1');
+    expect(tab.controller.annotationSaveLifecycleSnapshot()?.isDirty).toBe(false);
+    await tab.close();
+    r.plugin.unload();
+  });
+
   it.each(['rename', 'disk full'])(
     'retains a draft after %s and a failed recovery readback',
     async (failure) => {
@@ -2672,15 +2692,25 @@ describe('TXT reader in a vault', () => {
         )
         .find((m) => m !== null);
       if (offer == null) throw new Error('Missing draft offer');
+      const dismiss = vi.fn();
+      offer.parentNode?.addEventListener('click', dismiss);
       Object.assign(r.state, { corrupt: true });
       offer.click();
+      expect(dismiss).not.toHaveBeenCalled();
       await vi.waitFor(() => {
         expect(offer.disabled).toBe(false);
       });
+      const recover = commandCheck(registeredCommands(r.plugin), 'recover-text-drafts');
+      expect(recover(true)).toBe(true);
+      expect(recover(false)).toBe(true);
+      const message = notices.mock.calls[notices.mock.calls.length - 1]?.[0] as DocumentFragment;
+      const again = message.querySelector<HTMLButtonElement>('[data-action=recover-copy]');
+      expect(again).not.toBe(offer);
       Object.assign(r.state, { corrupt: false });
-      offer.click();
+      again?.click();
       await vi.waitFor(() => {
         expect(r.create).toHaveBeenCalledTimes(2);
+        expect(recover(true)).toBe(false);
       });
       if (failure === 'rename')
         expect(r.create.mock.calls[0]?.[0]).toBe('Books/moved.md (recovered).txt');

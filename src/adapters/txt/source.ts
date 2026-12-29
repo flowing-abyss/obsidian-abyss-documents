@@ -41,7 +41,7 @@ function plausibility(text: string, western: boolean): number {
     ? 5 * count(text, /[A-Za-z][À-ÿŒœ]|[À-ÿŒœ][A-Za-z]/gu) -
       3 * count(text, /[À-ÿ]{2}/gu) +
       3 * Math.min(2, count(text, /[A-Za-z]{2,}/gu)) +
-      6 * count(text, /[€£]/gu)
+      6 * count(text, /[€£]\s?\d|\d\s?[€£]/gu)
     : russian(text);
   return language - 8 * count(text, /[─-▟ЀЂ-Џѐђ-џ¬®¤]|(?![\t\n\r\f])\p{Cc}/gu);
 }

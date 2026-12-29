@@ -220,7 +220,7 @@ export class AbyssDocumentView extends FileView {
     this.scope.register(['Mod'], 's', () => {
       if (this.controller.canSaveDocument?.() === false) return true;
       this.saveAtBoundary().catch((cause: unknown) => {
-        console.error('[abyss-documents] Failed to contain PDF save boundary', { cause });
+        console.error('[abyss-documents] Failed to contain document save boundary', { cause });
       });
       return false;
     });
@@ -468,6 +468,9 @@ export class AbyssDocumentView extends FileView {
     try {
       await this.controller.saveDocument();
     } catch (cause) {
+      // Text failures are already reported by the scheduler. Resolving a
+      // conflict by reloading also ends that save without a new write.
+      if (this.controller.editsText?.() === true) return;
       const path = this.file?.path ?? null;
       console.error('[abyss-documents] Failed to save PDF annotations', { path, cause });
     }

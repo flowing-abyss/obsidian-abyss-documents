@@ -29,6 +29,11 @@ describe('TXT decoding', () => {
     ['IBM866', '8fe0a8a2a5e2', 'Привет'],
     ['IBM866 with ё', '88a4f1e220a4aea6a4ec', 'Идёт дождь'],
     ['IBM866 with several vowels', '82e1f120e5aee0aee8ae2e', 'Всё хорошо.'],
+    [
+      'IBM866 after an English label',
+      '4669727374206e616d653a2080aba5aae1a5a9',
+      'First name: Алексей',
+    ],
     ['pound sign', 'a335', '£5'],
     ['euro sign', '32302080', '20 €'],
     ['ambiguous Cyrillic', 'df', 'Я'],

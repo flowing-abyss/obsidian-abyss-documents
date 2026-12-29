@@ -42,7 +42,7 @@ export class TxtAdapter implements DocumentAdapter {
       )
         throw new Error('Text file changed while opening.');
       const source = decodeTxt(bytes);
-      const save = new TxtSave(file, bytes, token, source);
+      const save = new TxtSave(this.vault, file, { bytes, token, source });
       return {
         descriptor: {
           get path() {

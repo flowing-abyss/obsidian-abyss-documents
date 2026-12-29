@@ -749,10 +749,15 @@ export class ReaderController {
         this.positionTimer?.retryFailedMotion();
         this.queueReadingPosition();
       }
-      await this.autosave?.flush();
+      await this.flushManualSave();
     } finally {
       this.manualSaveOverrideDepth -= 1;
     }
+  }
+
+  private async flushManualSave(): Promise<void> {
+    if (this.editsText() && this.autosave?.isPaused === true) await this.autosave.retry();
+    else await this.autosave?.flush();
   }
 
   setAnnotationLoadTestFault(fault: AnnotationLoadTestFault | null): void {
@@ -1503,8 +1508,24 @@ export class ReaderController {
         return;
       }
       if (native.isReadingPositionOnly?.(revision) === true) throw cause;
+      if (await this.retryMovedFile(write, request, signal)) return;
       await this.resolveNativeSaveConflict(request, cause, signal);
     }
+  }
+
+  private async retryMovedFile(
+    { native, revision, session }: NativeRevisionWrite,
+    request: NativeDocumentSaveRequest,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (request.path === session.descriptor.path || native.reconcileMove === undefined)
+      return false;
+    if (!(await native.reconcileMove(revision, signal))) return false;
+    await this.saveCoordinator?.save(
+      { ...request, path: session.descriptor.path, baseToken: native.baseToken },
+      signal,
+    );
+    return true;
   }
 
   private requireAutomaticSaveWindow(): void {
@@ -1513,6 +1534,7 @@ export class ReaderController {
   }
 
   private automaticSaveBlocked(): boolean {
+    if (this.editsText()) return false;
     return (
       this.deletingRows.size > 0 ||
       this.shell?.annotationEditorOpen === true ||
@@ -2354,6 +2376,19 @@ export class ReaderController {
     });
   }
 
+  private readonly copyTextDraft = (): void => {
+    const path = this.session?.descriptor.path;
+    if (path === undefined || !this.editsText()) return;
+    this.flushText();
+    const bytes = this.nativeSaveSession?.recoveryBytes;
+    const save = this.services.saveTextCopy;
+    if (bytes === undefined || save === undefined) return;
+    void save(path, bytes).catch((cause: unknown) => {
+      console.error('[abyss-documents] Could not save text copy', { path, cause });
+      new Notice('Could not save a separate copy. Your edits are still open.');
+    });
+  };
+
   private reportSaveFailure(path: string, cause: unknown, reason: SaveReason): void {
     const text = this.editsText();
     const failureReason = text
@@ -2375,7 +2410,9 @@ export class ReaderController {
             const retrying = this.autosave?.retry();
             if (retrying !== undefined) void retrying.catch(() => undefined);
           },
-          ...(text ? { label: 'Could not save text' } : saveLabel(path, reason)),
+          ...(text
+            ? { label: 'Could not save text', copyAction: this.copyTextDraft }
+            : saveLabel(path, reason)),
         });
       }
       this.lastAutosaveFailureKey = key;

@@ -10218,6 +10218,41 @@ describe('plain text editing', () => {
     await r.controller.close();
     expect(r.save).toHaveBeenCalledTimes(3);
   });
+  it('provides a copy of the latest draft and allows manual retry after write errors', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const notices = vi.spyOn(Notice.prototype, 'constructor__');
+    const r = await mount();
+    r.save.mockRejectedValueOnce(new Error('disk full'));
+    r.edit();
+    await expect(r.controller.saveDocument()).rejects.toThrow('disk full');
+    r.edit();
+    Object.assign(r.native, { recoveryBytes: Uint8Array.of(42) });
+    const copy = notices.mock.calls.flatMap(([m]) =>
+      m instanceof DocumentFragment
+        ? Array.from(m.querySelectorAll<HTMLButtonElement>('[data-action=save-text-copy]'))
+        : [],
+    );
+    expect(copy).toHaveLength(1);
+    copy[0]?.click();
+    expect(r.saveTextCopy).toHaveBeenCalledWith(r.file.path, r.native.recoveryBytes);
+    await r.controller.saveDocument();
+    expect(r.save).toHaveBeenCalledTimes(2);
+    expect(r.controller.annotationSaveLifecycleSnapshot()?.paused).toBe(false);
+    await r.controller.close();
+  });
+  it('saves text even when the translation popup is visible', async () => {
+    const r = await mount();
+    vi.spyOn(r.shell.created, 'annotationEditorOpen', 'get').mockReturnValue(true);
+    vi.useFakeTimers();
+    try {
+      r.edit();
+      await vi.advanceTimersByTimeAsync(5100);
+      expect(r.save).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+      await r.controller.close();
+    }
+  });
   it('writes a separate copy before a conflicting reload', async () => {
     const r = await mount();
     r.save.mockRejectedValueOnce(r.conflict);

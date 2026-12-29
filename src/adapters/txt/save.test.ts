@@ -46,7 +46,7 @@ async function setup(bytes: Uint8Array = legacy) {
     },
   };
   const baseToken = await baseTokenFor(bytes, file.stat.mtime);
-  const source = new TxtSave(file, bytes, baseToken, decodeTxt(bytes));
+  const source = new TxtSave(vault, file, { bytes, token: baseToken, source: decodeTxt(bytes) });
   const revisions: number[] = [];
   source.onRevision = (n) => {
     revisions.push(n);
@@ -297,5 +297,24 @@ it('never rolls back different content that arrived during the write', async () 
   await expect(save()).rejects.toMatchObject({ restored: false });
   expect(state.writes).toBe(1);
   expect(state.bytes).toEqual(utf8('other'));
+  expect(source.isDirty).toBe(true);
+});
+
+it('only resumes a moved save on a verified file with the same contents or exact attempt', async () => {
+  const { source, file, state } = await setup();
+  source.edit(() => 'New text');
+  const prepared = await source.prepare(1, signal);
+  file.path = 'Books/moved.md';
+  expect(await source.reconcileMove(1, signal)).toBe(false);
+  file.path = 'Books/moved.txt';
+  state.bytes = utf8('Other');
+  expect(await source.reconcileMove(1, signal)).toBe(false);
+  expect(await source.reconcileMove(2, signal)).toBe(false);
+  state.file = { ...file };
+  await expect(source.reconcileMove(1, signal)).rejects.toThrow();
+  state.file = file;
+  expect(await source.reconcileMove(1, signal)).toBe(false);
+  state.bytes = prepared.bytes.slice();
+  expect(await source.reconcileMove(1, signal)).toBe(true);
   expect(source.isDirty).toBe(true);
 });
