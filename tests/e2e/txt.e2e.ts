@@ -24,22 +24,34 @@ async function openText() {
 }
 
 async function checkEndOfStory() {
-  await browser.execute((selector) => {
-    const scroller = document.querySelector<HTMLElement>(selector);
-    if (scroller === null || scroller.scrollHeight <= scroller.clientHeight)
-      throw new Error('No text to scroll');
-    scroller.scrollTop = scroller.scrollHeight;
-  }, viewport);
-  await browser.waitUntil(async () => (await browser.$(progress).getText()) === '100%', {
-    timeoutMsg: 'Progress did not reach the end of the story',
-  });
+  // CodeMirror refines the estimated height as wrapped lines enter the viewport.
+  // Keep scrolling until the measured end stays in view across consecutive polls.
+  let previousHeight = 0;
+  await browser.waitUntil(
+    async () => {
+      const { height, remaining } = await browser.execute((selector) => {
+        const scroller = document.querySelector<HTMLElement>(selector);
+        if (scroller === null) throw new Error('Missing TXT viewport');
+        const height = scroller.scrollHeight - scroller.clientHeight;
+        const remaining = height - scroller.scrollTop;
+        if (remaining > 1) scroller.scrollTop = scroller.scrollHeight;
+        return { height, remaining };
+      }, viewport);
+      const settled = height > 0 && height === previousHeight && remaining <= 1;
+      previousHeight = height;
+      return settled;
+    },
+    { timeout: 10000, timeoutMsg: 'The TXT viewport did not settle at the bottom' },
+  );
+  await expect(browser.$('.abyss-txt .cm-content > .cm-line:last-child')).toHaveText('The end.');
+  await expect(browser.$(progress)).toHaveText('100%');
 }
 
 describe('Reading and editing an older TXT book', () => {
   afterEach(closeText);
 
   it('detects Cyrillic, keeps reading transient and automatically saves edits as UTF-8', async () => {
-    const body = '\r\nThe path crossed the river below the house.'.repeat(400);
+    const body = `${'\r\nThe path crossed the river below the house.'.repeat(400)}\r\nThe end.`;
     const originalMtime = await browser.executeObsidian(
       async ({ app }, name, rest) => {
         const line = new TextEncoder().encode(rest);
