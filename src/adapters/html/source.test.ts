@@ -110,6 +110,14 @@ describe('HTML source', () => {
     expect(await read(saved).write(null, [])).toEqual(encoder.encode(input));
   });
 
+  it('rejects a saved trailer swallowed by raw text even if a declaration mimics it', async () => {
+    const saved = decoder.decode(await read('<p>Hello').write(position, []));
+    const trailer = saved.slice(saved.indexOf('<!--abyss-'));
+    const source = read(`<p>Hello<!${trailer.slice(4, -3)}><textarea>unfinished${trailer}`);
+    expect(source.state.positionWritable).toBe(false);
+    await expect(source.write(position, [])).rejects.toThrow();
+  });
+
   it('updates only the trailer when reading further', async () => {
     const saved = await read(original).write(null, [a]);
     const next = await read(saved).write(position, [a]);

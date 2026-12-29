@@ -44,11 +44,14 @@ function decode(comment: string): ReaderData {
 
 // EOF can be inside an unclosed tag or raw-text element. The HTML parser
 // must see our exact standalone comment, even when body/html end tags are omitted.
-function terminal(input: string, comment: string, project: Project): Document {
-  const doc = project(input + comment);
+function terminal(input: string, project: Project): Document {
+  // A malformed declaration elsewhere can parse as a copy of the saved
+  // comment. Use a fresh probe even when the file already has a trailer.
+  const probe = `abyss-documents:reader:1:${crypto.randomUUID()}`;
+  const doc = project(`${input}<!--${probe}-->`);
   const comments = doc.createTreeWalker(doc, NodeFilter.SHOW_COMMENT);
   for (let node = comments.nextNode(); node !== null; node = comments.nextNode()) {
-    if (node.textContent === comment.slice(4, -3)) {
+    if (node.textContent === probe) {
       node.parentNode?.removeChild(node);
       doc.normalize();
       return doc;
@@ -90,11 +93,10 @@ function neutralizeStaleMarks(doc: Document, marks: readonly EpubMark[]): void {
 
 function verifySource(
   marked: string,
-  comment: string,
   data: ReaderData,
   project: Project,
 ): { html: string; clean: Document } {
-  const doc = terminal(marked, comment, project);
+  const doc = terminal(marked, project);
   const html = stripFragments(marked);
   const clean = data.marks.length === 0 ? doc : project(html);
   clean.normalize();
@@ -136,11 +138,8 @@ export class HtmlSource {
     try {
       const index = input.indexOf(prefix);
       const marked = index < 0 ? input : input.slice(0, index);
-      // A malformed declaration can parse as a comment without our prefix.
-      // It must never be mistaken for the probe appended to an untouched page.
-      const comment = index < 0 ? `${version}${crypto.randomUUID()}-->` : input.slice(index);
       if (index >= 0) {
-        data = decode(comment);
+        data = decode(input.slice(index));
       }
       // Reuse a projection only after matching the actual UTF-8 readback
       // against a verified input or output, including BOM and ordered marks.
@@ -152,7 +151,7 @@ export class HtmlSource {
         this.state = { ...data, marksWritable: true, positionWritable: true };
         return;
       }
-      const { html, clean } = verifySource(marked, comment, data, project);
+      const { html, clean } = verifySource(marked, data, project);
       this.doc = clean;
       this.html = html;
       this.marked = marked;
@@ -196,7 +195,7 @@ export class HtmlSource {
       if (marks.length > 0) {
         const result = renderFragments({ html, project: this.project, doc: this.doc }, marks);
         await yieldForInput(signal);
-        result.verify(terminal(result.html, comment, this.project));
+        result.verify(terminal(result.html, this.project));
         await yieldForInput(signal);
         html = result.html;
         this.rendered = { marked: html, saved };
