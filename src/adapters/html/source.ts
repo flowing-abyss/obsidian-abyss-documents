@@ -5,6 +5,7 @@ import {
   maxReaderStateBytes,
 } from '../foliate/reader-state.js';
 import { renderFragments, stripFragments } from './fragments.js';
+import { parseHtmlPosition } from './position.js';
 
 const prefix = '<!--abyss-documents:reader:';
 const version = `${prefix}1:`;
@@ -17,16 +18,8 @@ function check(ok: boolean): asserts ok {
   }
 }
 
-function validPosition(position: string | null): boolean {
-  if (position === null) {
-    return true;
-  }
-  const match = /^html:1:(0|[1-9]\d*):[\da-fA-F]{8}:(0|[1-9]\d*)$/u.exec(position);
-  return match !== null && Number.isSafeInteger(Number(match[1])) && Number(match[2]) <= 10000;
-}
-
 function encode(position: string | null, marks: readonly EpubMark[]): string {
-  check(validPosition(position));
+  check(position === null || parseHtmlPosition(position) !== null);
   if (position === null && marks.length === 0) {
     return '';
   }

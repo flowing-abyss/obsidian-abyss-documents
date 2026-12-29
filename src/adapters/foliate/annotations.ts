@@ -136,7 +136,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     this.chapter?.destroy();
     this.chapter = new ChapterMarks(doc, section.id, outerFrame, {
       writable: this.writable,
-      strict: this.book.point !== undefined,
+      strict: section.sourceText !== undefined,
       selection: (selection) => {
         this.selections.emit(selection);
       },

@@ -96,3 +96,34 @@ it('shows spreads only for paged books and skips customization for a single tool
   toolbar.destroy();
   host.remove();
 });
+
+it('keeps progress and numeric zoom without page controls for continuous documents', () => {
+  const features = readerFeatures(
+    { capabilities: new Set(['reflow', 'zoom']) } as unknown as DocumentSession,
+    {
+      turn: vi.fn(),
+      goToFraction: vi.fn(),
+      setScale: vi.fn(),
+      stepScale: vi.fn(),
+    } as unknown as DocumentViewport,
+    false,
+  );
+  const host = document.body.createDiv();
+  vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 48));
+  const toolbar = new ReaderToolbar(host, vi.fn());
+  toolbar.setFeatures(features);
+  expect(toolbar.scale).toBe(1);
+  toolbar.setScale(1.3);
+  const entries = captureMenuItems();
+  for (const id of ['previous-page', 'next-page', 'page-field', 'page-total', 'fit'])
+    expect(host.querySelector(`[data-control="${id}"]:not([hidden])`)).toBeNull();
+  expect(host.querySelector('[aria-label="Reset zoom"]')?.textContent).toBe('130%');
+  host.querySelector<HTMLButtonElement>('[data-control=progress]')?.click();
+  expect(entries.map((x) => x.title)).toEqual(['Beginning of document', 'End of document']);
+  entries.length = 0;
+  host.querySelector<HTMLButtonElement>('[data-control=overflow]')?.click();
+  expect(entries.map((x) => x.title)).toContain('Zoom in');
+  expect(entries.map((x) => x.title)).not.toContain('Fit page');
+  toolbar.destroy();
+  host.remove();
+});

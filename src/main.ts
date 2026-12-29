@@ -13,6 +13,7 @@ import {
 } from 'obsidian';
 import { ComicAdapter } from './adapters/foliate/cbz-session.js';
 import { EpubAdapter, Fb2Adapter, MobiAdapter } from './adapters/foliate/session.js';
+import { HtmlAdapter } from './adapters/html/session.js';
 import { PdfDocumentAdapter } from './adapters/pdf/pdf-adapter.js';
 import { installPdfEditorDocumentMetrics, PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
 import { createPdfDocumentViewport } from './adapters/pdf/pdf-viewport.js';
@@ -413,6 +414,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
         'epub',
         'fb2',
         ...MobiAdapter.extensions,
+        ...HtmlAdapter.extensions,
         ...ComicAdapter.extensions,
       ]) {
         try {
@@ -437,6 +439,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       new EpubAdapter(this.app.vault),
       new Fb2Adapter(this.app.vault),
       new MobiAdapter(this.app.vault),
+      new HtmlAdapter(this.app.vault),
       new ComicAdapter(this.app.vault),
     ]);
   }
@@ -597,7 +600,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
 
   private registerAnnotationCacheInvalidation(cache: AnnotationCache): void {
     const invalidate = (path: string): void => {
-      if (!/\.(?:pdf|epub|fb2|mobi|prc|azw3)$/iu.test(path)) return;
+      if (!/\.(?:pdf|epub|fb2|mobi|prc|azw3|html?)$/iu.test(path)) return;
       void cache.invalidate(path).catch((cause: unknown) => {
         console.error('[abyss-documents] Failed to invalidate PDF annotation cache', {
           path,

@@ -24,9 +24,14 @@ interface BookSession<A> extends DocumentSession {
   createNativeEditableSession(onRevision: (revision: number) => void): BookSave<A>;
 }
 
-abstract class BookAdapter<A> implements DocumentAdapter {
+type BookSurface = DocumentViewport &
+  Pick<FoliateViewport, 'emit' | 'clearReadingAnchor' | 'readingAnchor'>;
+type BookViewport = new (...args: ConstructorParameters<typeof FoliateViewport>) => BookSurface;
+
+export abstract class BookAdapter<A> implements DocumentAdapter {
   abstract readonly id: string;
   protected abstract readonly format: BookFormat<A>;
+  protected readonly viewport: BookViewport = FoliateViewport;
   protected abstract readonly openError: string;
   constructor(private readonly vault: Pick<Vault, 'readBinary'>) {}
   supports(file: TFile): boolean {
@@ -48,7 +53,7 @@ abstract class BookAdapter<A> implements DocumentAdapter {
         return await createSession(
           book,
           file,
-          { format: this.format, archive, token, read },
+          { format: this.format, archive, token, read, Viewport: this.viewport },
           signal,
         );
       } catch (error) {
@@ -95,7 +100,8 @@ async function createSession<A>(
     archive,
     token,
     read,
-  }: Source<A> & { format: BookFormat<A>; read: () => Promise<Source<A>> },
+    Viewport,
+  }: Source<A> & { Viewport: BookViewport; format: BookFormat<A>; read: () => Promise<Source<A>> },
   signal: AbortSignal,
 ): Promise<BookSession<A>> {
   const nav = new Navigation(book);
@@ -105,10 +111,10 @@ async function createSession<A>(
   const stale = state.position !== null && initialReadingPosition === null;
   const fixed = book.rendition.layout === 'pre-paginated';
   const writable = !fixed && state.marksWritable;
-  const capabilities = bookCapabilities(fixed, writable);
+  const capabilities = bookCapabilities(fixed, writable, Viewport === FoliateViewport);
   if (nav.outline.length > 0) capabilities.add('outline');
   if (state.positionWritable && !stale) capabilities.add('position-write');
-  let viewport: FoliateViewport | undefined;
+  let viewport: BookSurface | undefined;
   const save = new BookSave(format, { archive, token, book }, read, () => {
     viewport?.clearReadingAnchor();
     marks.refresh();
@@ -137,7 +143,7 @@ async function createSession<A>(
     annotationCapabilities: {
       canCopyText: !fixed,
       readOnlyReason:
-        fixed || writable ? null : { message: 'This book cannot safely store highlights.' },
+        fixed || writable ? null : { message: 'This document cannot safely store highlights.' },
     },
     getOutline: async () => nav.outline,
     listAnnotations: async (abort, sink) => {
@@ -145,7 +151,7 @@ async function createSession<A>(
       sink(marks.list());
     },
     createViewport: async (): Promise<DocumentViewport> => {
-      viewport = new FoliateViewport(book, nav, marks, {
+      viewport = new Viewport(book, nav, marks, {
         save,
         writable,
         start: initialReadingPosition,
@@ -163,26 +169,28 @@ async function createSession<A>(
   };
 }
 
-function bookCapabilities(fixed: boolean, writable: boolean): Set<DocumentCapability> {
+function bookCapabilities(
+  fixed: boolean,
+  writable: boolean,
+  paginated: boolean,
+): Set<DocumentCapability> {
   const capabilities = new Set<DocumentCapability>(['zoom']);
   if (fixed) capabilities.add('page-navigation');
   else {
-    capabilities
-      .add('reflow')
-      .add('page-layout')
-      .add('reading-colors')
-      .add('existing-annotations')
-      .add('text-search')
-      .add('text-selection');
+    capabilities.add('reflow').add('existing-annotations').add('text-search').add('text-selection');
+    if (paginated) capabilities.add('page-layout').add('reading-colors');
     if (writable) capabilities.add('annotation-write');
   }
   return capabilities;
 }
 
 function readingWarning(book: FoliateBook, state: EpubState, stale: boolean): string | null {
-  if (book.point !== undefined && !state.marksWritable)
-    return 'This book has unsupported metadata. Highlights and reading progress cannot be saved.';
-  if (book.point !== undefined && state.marks.some((mark) => markSection(book, mark) < 0))
+  if (book.sections[0]?.sourceText !== undefined && !state.marksWritable)
+    return 'This document has unsupported metadata. Highlights and reading progress cannot be saved.';
+  if (
+    book.sections[0]?.sourceText !== undefined &&
+    state.marks.some((mark) => markSection(book, mark) < 0)
+  )
     return 'Some highlights no longer match the text. They will be preserved as read-only.';
   return stale ? 'The saved position could not be located. It will be preserved.' : null;
 }

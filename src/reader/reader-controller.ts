@@ -977,7 +977,7 @@ export class ReaderController {
   ): void {
     this.currentProfile = features.appearance ? this.initialProfile() : 'default';
     this.currentLayout = features.layout ? this.initialLayout() : DEFAULT_READER_LAYOUT;
-    if (features.reflow === true) {
+    if (usesBookLayout(features)) {
       const pref = this.profileState.reflow ?? DEFAULT_TEXT_PREFERENCES;
       this.currentLayout = pref.layout;
       this.textScale = pref.scale;
@@ -4221,7 +4221,7 @@ export class ReaderController {
     else this.handleDisplayEvent(viewport, shell, event);
   }
   private saveTextScale(scale: ReaderScale, shell: ReaderShell): void {
-    if (shell.features.reflow !== true || typeof scale !== 'number' || scale === this.textScale)
+    if (!usesBookLayout(shell.features) || typeof scale !== 'number' || scale === this.textScale)
       return;
     this.textScale = scale;
     this.persistLayout(this.currentLayout, shell);
@@ -4822,6 +4822,10 @@ function abortableDelay(delayMs: number, signal: AbortSignal): Promise<void> {
     }, delayMs);
     signal.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+function usesBookLayout(features: ReaderFeatures): boolean {
+  return features.reflow === true && features.layout;
 }
 
 function canTurn(features: ReaderFeatures): boolean {

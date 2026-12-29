@@ -441,7 +441,7 @@ describe('AbyssDocumentsPlugin', () => {
     await plugin.onload();
 
     expect(registerExtensions).toHaveBeenCalledWith(['epub'], DOCUMENT_VIEW_TYPE);
-    for (const ext of ['fb2', 'mobi', 'prc', 'azw3', 'cbz', 'cbr'])
+    for (const ext of ['fb2', 'mobi', 'prc', 'azw3', 'cbz', 'cbr', 'html', 'htm'])
       expect(registerExtensions).toHaveBeenCalledWith([ext], DOCUMENT_VIEW_TYPE);
     const registration = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE);
     expect(registration).toBeDefined();

@@ -206,21 +206,25 @@ export class ReaderToolbar {
   }
 
   private configureProgress(): void {
+    const book = this.available.layout;
+    if (!book) this.currentScale = 1;
+    const label = book ? 'book' : 'document';
+    this.previousButton.hidden = this.nextButton.hidden = !book;
     this.root.dataset['reflow'] = '';
     this.pageInput.hidden = this.pageTotal.hidden = true;
     this.progress = this.valueButton(this.navigation, 'progress', 'Reading progress', '0%');
     this.progress.setAttribute(
       'aria-description',
-      'Anyone with the saved book can read your position and notes.',
+      `Anyone with the saved ${label} can read your position and notes.`,
     );
     this.menus.bind(this.progress, (menu) => {
-      for (const [label, icon, fraction] of [
-        ['Beginning of book', 'chevrons-left', 0],
-        ['End of book', 'chevrons-right', 1],
+      for (const [title, icon, fraction] of [
+        [`Beginning of ${label}`, 'chevrons-left', 0],
+        [`End of ${label}`, 'chevrons-right', 1],
       ] as const) {
         menu.addItem((item) =>
           item
-            .setTitle(label)
+            .setTitle(title)
             .setIcon(icon)
             .onClick(() => {
               this.onIntent({ type: 'go-to-fraction', fraction });
@@ -229,16 +233,22 @@ export class ReaderToolbar {
       }
     });
     this.nextButton.before(this.progress);
-    for (const [id, label, icon] of [
-      ['zoom-out', 'Decrease font size', 'a-arrow-down'],
-      ['zoom-in', 'Increase font size', 'a-arrow-up'],
-    ] as const) {
-      const button = this.zoom.querySelector<HTMLButtonElement>(`[data-control="${id}"]`);
-      if (button === null) continue;
-      updateIconButtonLabel(button, label);
-      setIcon(button, icon);
-    }
-    const reset = this.valueButton(this.zoom, 'reset-font', 'Reset font size', '100%');
+    if (book)
+      for (const [id, label, icon] of [
+        ['zoom-out', 'Decrease font size', 'a-arrow-down'],
+        ['zoom-in', 'Increase font size', 'a-arrow-up'],
+      ] as const) {
+        const button = this.zoom.querySelector<HTMLButtonElement>(`[data-control="${id}"]`);
+        if (button === null) continue;
+        updateIconButtonLabel(button, label);
+        setIcon(button, icon);
+      }
+    const reset = this.valueButton(
+      this.zoom,
+      'reset-font',
+      book ? 'Reset font size' : 'Reset zoom',
+      '100%',
+    );
     this.listen(reset, 'click', () => {
       this.onIntent({ type: 'set-scale', scale: 1 });
     });
@@ -610,18 +620,17 @@ export class ReaderToolbar {
   }
 
   private addCompactZoomChoices(menu: Menu): void {
+    const font = this.available.reflow === true && this.available.layout;
     menu.addItem((item) =>
       item
         .setSection(ZOOM_SECTION)
-        .setTitle(
-          `${this.available.reflow === true ? 'Font size' : 'Zoom'} · ${scaleLabel(this.currentScale)}`,
-        )
+        .setTitle(`${font ? 'Font size' : 'Zoom'} · ${scaleLabel(this.currentScale)}`)
         .setIsLabel(true),
     );
     menu.addItem((item) => {
       item
         .setSection(ZOOM_SECTION)
-        .setTitle(this.available.reflow === true ? 'Decrease font size' : 'Zoom out')
+        .setTitle(font ? 'Decrease font size' : 'Zoom out')
         .setIcon('minus')
         .onClick(() => {
           this.onIntent({ type: 'zoom-step', direction: -1 });
@@ -630,7 +639,7 @@ export class ReaderToolbar {
     menu.addItem((item) => {
       item
         .setSection(ZOOM_SECTION)
-        .setTitle(this.available.reflow === true ? 'Reset font size' : 'Reset zoom')
+        .setTitle(font ? 'Reset font size' : 'Reset zoom')
         .setIcon('rotate-ccw')
         .setChecked(this.currentScale === 1)
         .onClick(() => {
@@ -640,7 +649,7 @@ export class ReaderToolbar {
     menu.addItem((item) => {
       item
         .setSection(ZOOM_SECTION)
-        .setTitle(this.available.reflow === true ? 'Increase font size' : 'Zoom in')
+        .setTitle(font ? 'Increase font size' : 'Zoom in')
         .setIcon('plus')
         .onClick(() => {
           this.onIntent({ type: 'zoom-step', direction: 1 });

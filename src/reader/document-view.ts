@@ -318,7 +318,7 @@ export class AbyssDocumentView extends FileView {
     if (this.supportsTab('search'))
       menu.addItem((item) =>
         item
-          .setTitle(book ? 'Search book' : 'Search PDF')
+          .setTitle(book ? 'Search document' : 'Search PDF')
           .setIcon('search')
           .onClick(() => {
             this.searchDocument();
@@ -333,7 +333,7 @@ export class AbyssDocumentView extends FileView {
             this.showOutline();
           }),
       );
-    const saveLabel = book ? 'Save position and notes in this book' : 'Save PDF';
+    const saveLabel = book ? 'Save position and notes in this document' : 'Save PDF';
     if (this.controller.canSaveDocument?.() === true)
       menu.addItem((item) =>
         item
