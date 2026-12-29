@@ -54,13 +54,24 @@ export function scrollBox(root: HTMLElement): {
   };
 }
 
-function floating(node: Node, root: HTMLElement): boolean {
-  const win = node.ownerDocument?.defaultView;
-  for (let el = node.parentElement; el !== null && el !== root; el = el.parentElement) {
+function floating(node: Element | null, root: HTMLElement): Element | undefined {
+  const win = root.ownerDocument.defaultView;
+  for (let el = node; el !== null && el !== root; el = el.parentElement) {
     const position = win?.getComputedStyle(el).position;
-    if (position === 'sticky' || position === 'fixed') return true;
+    if (position === 'sticky' || position === 'fixed') return el;
   }
-  return false;
+  return undefined;
+}
+
+// A sticky header may only cover the destination after the jump.
+export function headerHeight(root: HTMLElement, box: ReturnType<typeof scrollBox>): number {
+  const doc = root.ownerDocument;
+  if (typeof doc.elementFromPoint !== 'function') return 0;
+  const hit = doc.elementFromPoint(box.left + box.width / 2, box.top + inset);
+  const bar = floating(hit, root);
+  if (bar === undefined) return 0;
+  const bottom = bar.getBoundingClientRect().bottom - box.top;
+  return bottom > 0 && bottom + inset < box.height ? bottom : 0;
 }
 
 function visibleText(root: HTMLElement): Range | undefined {
@@ -74,7 +85,7 @@ function visibleText(root: HTMLElement): Range | undefined {
         rect.height > 0 &&
         rect.bottom > top &&
         rect.top < top + height &&
-        !floating(range.startContainer, root)
+        floating(range.startContainer.parentElement, root) === undefined
       )
         return range;
     }

@@ -758,3 +758,93 @@ it('retains the dominant panel on zoom out and bypasses smooth publisher scrolli
   await view.goToFraction(1);
   expect(scroll).toHaveBeenCalledWith({ top: 1519, behavior: 'instant' });
 });
+
+it('reveals nested disclosures for a search hit without reopening them on a later layout', async () => {
+  const { view, mount, events, source } = setup();
+  const outer = source.createElement('details');
+  const inner = source.createElement('details');
+  const para = source.querySelector('p');
+  if (para === null) throw new Error();
+  para.replaceWith(outer);
+  outer.append(inner);
+  inner.append(para);
+  const { doc, root, win } = await mount();
+  view.search('text');
+  await vi.waitFor(() => {
+    expect(win.CSS.highlights.get('book-search')?.size).toBe(1);
+  });
+  const result = events.mock.calls.flatMap(([e]) =>
+    e.type === 'search-results' ? e.results.hits : [],
+  )[0];
+  if (result === undefined) throw new Error();
+  await view.selectSearchHit(result, 'text');
+  expect(doc.querySelectorAll('details[open]')).toHaveLength(2);
+  expect(root.scrollTop).toBe(400);
+  const disclosure = doc.querySelector('details');
+  if (disclosure === null) throw new Error();
+  disclosure.open = false;
+  win.dispatchEvent(new Event('resize'));
+  expect(disclosure.open).toBe(false);
+});
+
+it.each(['display', 'visibility'])(
+  'preserves the current location when %s hides a fragment',
+  async (property) => {
+    const { view, mount } = setup();
+    const { doc, root } = await mount();
+    const target = doc.querySelector('p');
+    if (target === null) throw new Error();
+    if (property === 'display') {
+      target.style.display = 'none';
+      Object.defineProperty(target, 'getBoundingClientRect', { value: () => new DOMRect() });
+    } else target.style.visibility = 'hidden';
+    await view.goToFraction(0.7);
+    const anchor = view.readingAnchor;
+    await expect(view.goTo(point('#here'))).rejects.toThrow();
+    expect(root.scrollTop).toBe(700);
+    expect(view.readingAnchor).toBe(anchor);
+  },
+);
+
+it.each(['sticky', 'fixed'])(
+  'keeps a jump and a restored passage below a %s header',
+  async (position) => {
+    const { view, mount, layout, source } = setup();
+    layout.clientHeight = 500;
+    const header = source.createElement('header');
+    header.style.position = position;
+    header.append(source.createElement('span'));
+    source.body.prepend(header);
+    const { doc, root } = await mount();
+    const bar = doc.querySelector('header');
+    if (bar === null) throw new Error();
+    Object.defineProperty(bar, 'getBoundingClientRect', {
+      value: () => new DOMRect(0, 0, 500, 64),
+    });
+    Object.defineProperty(doc, 'elementFromPoint', {
+      value: (_x: number, y: number) =>
+        y < 64 && root.scrollTop > 100 ? bar.firstChild : doc.body,
+    });
+    await view.goTo(point('#here'));
+    expect(root.scrollTop).toBe(336);
+    const anchor = view.readingAnchor;
+    if (anchor === null) throw new Error();
+    await view.goToFraction(0);
+    await view.goTo(anchor, { passive: true });
+    expect(root.scrollTop).toBe(336);
+  },
+);
+
+it('does not expand a disclosure when its summary is the destination', async () => {
+  const { view, mount } = setup();
+  const { doc } = await mount();
+  const details = doc.createElement('details');
+  const summary = doc.createElement('summary');
+  const target = doc.querySelector('p');
+  if (target === null) throw new Error();
+  target.replaceWith(details);
+  details.append(summary);
+  summary.append(target);
+  await view.goTo(point('#here'));
+  expect(details.open).toBe(false);
+});

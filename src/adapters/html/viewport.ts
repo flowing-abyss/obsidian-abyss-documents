@@ -12,7 +12,7 @@ import { type FoliateBook, markSection } from '../foliate/book.js';
 import type { Navigation } from '../foliate/navigation.js';
 import type { BookEdits } from '../foliate/save.js';
 import { BookTap, ReadingTaps } from '../foliate/tap.js';
-import { HtmlPositions, inset, parseHtmlPosition, scrollBox } from './position.js';
+import { headerHeight, HtmlPositions, inset, parseHtmlPosition, scrollBox } from './position.js';
 
 async function createFrame(host: HTMLElement, signal: AbortSignal): Promise<HTMLIFrameElement> {
   const owner = host.ownerDocument;
@@ -99,7 +99,25 @@ interface Destination {
   gap: number;
 }
 
+function reveal(target: Range | Element): void {
+  const start = 'startContainer' in target ? target.startContainer : target;
+  for (let node: Node | null = start; node !== null; node = node.parentElement) {
+    const parent: HTMLElement | null = node.parentElement;
+    if (
+      parent?.localName === 'details' &&
+      parent.querySelector(':scope > summary')?.isSameNode(node) !== true
+    )
+      parent.setAttribute('open', '');
+  }
+}
+
 function destinationRect(target: Range | Element): DOMRect | undefined {
+  const element = 'startContainer' in target ? target.startContainer.parentElement : target;
+  if (
+    element !== null &&
+    element.ownerDocument.defaultView?.getComputedStyle(element).visibility === 'hidden'
+  )
+    return undefined;
   const box = target.getBoundingClientRect();
   // Empty fragment anchors still create a box. Hidden text has no client rects.
   return box.height > 0 ? box : target.getClientRects()[0];
@@ -150,6 +168,23 @@ function setScrollTop(root: HTMLElement, value: number): void {
   const top = clamp(value, limit(root));
   if (typeof root.scrollTo === 'function') root.scrollTo({ top, behavior: 'instant' });
   else root.scrollTop = top;
+}
+
+function scrollToDestination(root: HTMLElement, destination: Destination, active: boolean): void {
+  const box = scrollBox(root);
+  const { element, fraction, gap } = destination;
+  const rect = element === null ? undefined : destinationRect(element);
+  if (active && element !== null && rect === undefined && root.clientHeight > 0)
+    throw new Error('This passage is hidden.');
+  const top =
+    rect !== undefined
+      ? root.scrollTop + (rect.top - box.top - gap) / box.scale
+      : fraction * limit(root);
+  setScrollTop(root, top);
+  if (rect !== undefined && gap === inset) {
+    const height = headerHeight(root, box);
+    if (height > 0) setScrollTop(root, top - height / box.scale);
+  }
 }
 
 export class HtmlViewport implements DocumentViewport {
@@ -443,6 +478,16 @@ export class HtmlViewport implements DocumentViewport {
     this.move(surface, this.target, false);
   }
 
+  private navigate(
+    surface: Surface,
+    destination: Destination,
+    active: boolean,
+    mark = false,
+  ): void {
+    if (destination.element !== null) reveal(destination.element);
+    this.move(surface, destination, active, mark);
+  }
+
   private move(surface: Surface, destination: Destination, active: boolean, mark = false): void {
     const root = articleScroller(surface.doc);
     if (root !== surface.root) {
@@ -457,14 +502,7 @@ export class HtmlViewport implements DocumentViewport {
         return;
       }
     }
-    const box = scrollBox(root);
-    const { element, fraction, gap } = destination;
-    const rect = element === null ? undefined : destinationRect(element);
-    const top =
-      rect !== undefined
-        ? root.scrollTop + (rect.top - box.top - gap) / box.scale
-        : fraction * limit(root);
-    setScrollTop(root, top);
+    scrollToDestination(root, destination, active);
     if (!active) this.target = destination;
     this.record(surface, active, mark);
   }
@@ -490,14 +528,14 @@ export class HtmlViewport implements DocumentViewport {
     const active = options?.passive !== true;
     if (point !== null) {
       const element = surface.positions.resolve(point);
-      this.move(surface, { element, fraction: point.fraction, gap: inset }, active);
+      this.navigate(surface, { element, fraction: point.fraction, gap: inset }, active);
     } else if (address.startsWith('mark:')) {
       const mark = this.options.save.marks.find((m) => m.id === address.slice(5));
       if (mark === undefined || markSection(this.book, mark) !== 0)
         throw new Error('Highlight no longer exists.');
       const element = resolveMark(surface.doc, mark, true);
       if (element === null) throw new Error('Highlight no longer matches.');
-      this.move(surface, { element, fraction: 0, gap: inset }, active, true);
+      this.navigate(surface, { element, fraction: 0, gap: inset }, active, true);
     } else this.jump(this.book.resolveHref(address), active);
   }
 
@@ -511,7 +549,7 @@ export class HtmlViewport implements DocumentViewport {
       typeof resolved === 'number'
         ? { element: null, fraction: resolved }
         : { element: resolved, fraction: 0 };
-    this.move(surface, { ...destination, gap: inset }, active);
+    this.navigate(surface, { ...destination, gap: inset }, active);
   }
 
   setScale(scale: ReaderScale): void {
