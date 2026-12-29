@@ -1088,6 +1088,7 @@ export class ReaderController {
         window: owner,
         onFailure: (cause, _generation, reason) => {
           if (cause instanceof SaveDiscardedError) return;
+          if (this.editsText() && this.lifecycleFlushActive) return;
           this.reportSaveFailure(session.descriptor.path, cause, reason);
         },
         shouldDeferAutomaticSave: () => this.automaticSaveBlocked() || this.composingText(),
@@ -1508,19 +1509,21 @@ export class ReaderController {
         return;
       }
       if (native.isReadingPositionOnly?.(revision) === true) throw cause;
-      if (await this.retryMovedFile(write, request, signal)) return;
+      if (await this.retryVerifiedFile(write, request, signal, cause)) return;
       await this.resolveNativeSaveConflict(request, cause, signal);
     }
   }
 
-  private async retryMovedFile(
+  private async retryVerifiedFile(
     { native, revision, session }: NativeRevisionWrite,
     request: NativeDocumentSaveRequest,
     signal: AbortSignal,
+    cause: unknown,
   ): Promise<boolean> {
-    if (request.path === session.descriptor.path || native.reconcileMove === undefined)
+    if (native.reconcileSave === undefined || signal.aborted) return false;
+    if (request.path === session.descriptor.path && !isNativeSaveRecoveryFailure(cause))
       return false;
-    if (!(await native.reconcileMove(revision, signal))) return false;
+    if (!(await native.reconcileSave(revision, signal))) return false;
     await this.saveCoordinator?.save(
       { ...request, path: session.descriptor.path, baseToken: native.baseToken },
       signal,
@@ -1575,11 +1578,9 @@ export class ReaderController {
     signal: AbortSignal,
   ): Promise<void> {
     const resolver = this.optionsConflictResolver;
-    if (!(cause instanceof SaveConflictError) || resolver === null) throw cause;
-    if (this.editsText()) {
-      await this.resolveTextConflict(request, cause, resolver, signal);
-      return;
-    }
+    if (!(cause instanceof SaveConflictError)) throw cause;
+    if (this.editsText()) return this.resolveTextConflict(request, cause, signal);
+    if (resolver === null) throw cause;
     const action = await this.chooseConflictAction(resolver, request, signal);
     if (action === 'rebase') return this.retryMergedSave(request, signal);
     if (action === 'overwrite') {
@@ -1593,29 +1594,25 @@ export class ReaderController {
     throw cause;
   }
 
-  private canReloadDraft(): boolean {
-    return !this.lifecycleFlushActive;
-  }
-
   private async resolveTextConflict(
     request: NativeDocumentSaveRequest,
     cause: SaveConflictError,
-    resolver: NonNullable<ReaderControllerServices['resolveSaveConflict']>,
     signal: AbortSignal,
   ): Promise<void> {
     const native = this.nativeSaveSession;
-    if (native === null || !this.canReloadDraft()) throw cause;
+    if (native === null || !this.canRecoverText()) throw cause;
     const revision = native.pendingRevision;
-    const action = await resolver(request.path, 'text');
+    const bytes = native.recoveryBytes;
+    if (bytes === undefined || this.services.saveTextCopy === undefined) throw cause;
     signal.throwIfAborted();
-    if (action === 'save-copy') {
-      const bytes = native.recoveryBytes;
-      if (bytes === undefined || this.services.saveTextCopy === undefined) throw cause;
-      await this.services.saveTextCopy(request.path, bytes);
-    } else if (action !== 'reload-discard') throw cause;
+    await this.services.saveTextCopy(request.path, bytes);
     if (native.pendingRevision !== revision || this.composingText()) throw cause;
-    if (this.canReloadDraft()) await this.reloadCurrentAfterConflict();
+    if (this.canRecoverText()) await this.reloadCurrentAfterConflict();
     throw new SaveDiscardedError(cause);
+  }
+
+  private canRecoverText(): boolean {
+    return !this.lifecycleFlushActive && !this.composingText();
   }
 
   private async chooseConflictAction(

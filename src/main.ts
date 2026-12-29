@@ -429,7 +429,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
       }
       // Obsidian owns PDF registration, including pre-existing tabs.
       new CorePdfLeafHandoff(this).register();
-      this.registerReaderCommands();
     } finally {
       endPluginActivation();
     }
@@ -547,39 +546,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
     return (context) => {
       new OcrModal(this.app, context, desktopOcr, (job) => runOcr(services, context, job)).open();
     };
-  }
-
-  private registerReaderCommands(): void {
-    const commands = [
-      {
-        tab: 'outline',
-        id: 'show-outline',
-        name: 'Show document outline',
-        run: (view: AbyssDocumentView) => {
-          view.showOutline();
-        },
-      },
-      {
-        tab: 'search',
-        id: 'search-document',
-        name: 'Search document',
-        run: (view: AbyssDocumentView) => {
-          view.searchDocument();
-        },
-      },
-    ] as const;
-    for (const command of commands) {
-      this.addCommand({
-        id: command.id,
-        name: command.name,
-        checkCallback: (checking) => {
-          const view = this.app.workspace.getActiveViewOfType(AbyssDocumentView);
-          if (view?.supportsTab(command.tab) !== true) return false;
-          if (!checking) command.run(view);
-          return true;
-        },
-      });
-    }
   }
 
   private createAnnotationIntegration(): AnnotationTransferService {
@@ -753,14 +719,8 @@ class RecoveryCopies {
   private readonly vault: Vault;
   constructor(plugin: Plugin) {
     this.vault = plugin.app.vault;
-    plugin.addCommand({
-      id: 'recover-text-drafts',
-      name: 'Recover unsaved text',
-      checkCallback: (checking) => {
-        if (this.drafts.size === 0) return false;
-        if (!checking) for (const show of [...this.drafts.values()]) show();
-        return true;
-      },
+    plugin.registerDomEvent(activeWindow, 'focus', () => {
+      for (const retry of this.drafts.values()) retry();
     });
     plugin.register(() => {
       this.destroy();
@@ -783,7 +743,13 @@ class RecoveryCopies {
     bytes: Uint8Array,
   ): Promise<void> => {
     const token = await baseTokenFor(bytes, 0);
-    this.show(host, path, bytes, { token, draft: true });
+    try {
+      await this.write(path, bytes, token, true);
+    } catch (cause) {
+      if (this.closed.signal.aborted) return;
+      console.error('[abyss-documents] Could not preserve text draft on disk', { path, cause });
+      this.show(host, path, bytes, { token, draft: true });
+    }
   };
 
   readonly offer = (
@@ -808,7 +774,7 @@ class RecoveryCopies {
     const dismiss = createTextButton(host, 'dismiss-copy', 'Dismiss');
     message.append(
       draft
-        ? `Unsaved edits to ${path} are in memory. Save a copy now or use “Recover unsaved text” before restarting Obsidian or unloading the plugin. `
+        ? `Edits to ${path} are still in memory. Obsidian will retry when you return. Save a copy before closing the app. `
         : `Could not verify the reading position in ${path}. Save the last verified version as a separate file? `,
       save,
       dismiss,
@@ -819,12 +785,9 @@ class RecoveryCopies {
       notice.hide();
       this.offers.delete(key);
     };
-    // Obsidian can dismiss a notice independently of the action buttons.
     if (draft)
       this.drafts.set(key, () => {
-        if (save.disabled) return;
-        finish();
-        this.show(activeDocument.body, path, source, { token, draft });
+        save.click();
       });
     dismiss.onclick = draft
       ? () => {
@@ -842,6 +805,7 @@ class RecoveryCopies {
         .catch((cause: unknown) => {
           if (this.closed.signal.aborted) return;
           save.disabled = dismiss.disabled = false;
+          if (draft) return;
           console.error('[abyss-documents] Could not save recovery copy', { path, cause });
           new Notice(`Could not save a recovery copy for ${path}.`);
         });

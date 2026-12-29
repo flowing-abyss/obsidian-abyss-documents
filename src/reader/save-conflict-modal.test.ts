@@ -64,17 +64,3 @@ it('only offers reload or cancel for overlapping book changes', () => {
   ]);
   modal.onClose();
 });
-
-it('keeps unsaved text available without an overwrite action', async () => {
-  const modal = new SaveConflictModal(
-    App.createConfigured__().asOriginalType__(),
-    'Draft.txt',
-    'text',
-  );
-  modal.onOpen();
-  expect(modal.contentEl.textContent).not.toContain('Overwrite');
-  const copy = modal.contentEl.querySelector<HTMLButtonElement>('[data-action=save-copy]');
-  expect(copy).toBeTruthy();
-  copy?.click();
-  await expect(modal.waitForChoice()).resolves.toBe('save-copy');
-});

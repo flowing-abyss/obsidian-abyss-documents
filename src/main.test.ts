@@ -80,15 +80,6 @@ function registeredCommands(plugin: AbyssDocumentsPlugin): Map<string, Command> 
   return (plugin as unknown as { commands__: Map<string, Command> }).commands__;
 }
 
-function commandCheck(
-  commands: Map<string, Command>,
-  id: string,
-): NonNullable<Command['checkCallback']> {
-  const callback = commands.get(id)?.checkCallback;
-  if (callback === undefined) throw new Error(`Expected the ${id} command.`);
-  return callback;
-}
-
 function pdfFile(app: App, path = 'Books/Guide.pdf'): TFile {
   const source = app.vault.getAbstractFileByPath(path);
   if (!(source instanceof MockTFile)) throw new Error(`Expected a test file at ${path}.`);
@@ -1204,21 +1195,15 @@ describe('AbyssDocumentsPlugin', () => {
     expect(getLeaves).toHaveBeenCalled();
   });
 
-  it('registers outline and document-search commands without default hotkeys or name prefixes', async () => {
-    const app = App.createConfigured__();
-    const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+  it('keeps the command palette and Settings empty even after opening a reader', async () => {
+    const { plugin, createView } = readerStartup();
+    const settings = vi.spyOn(plugin, 'addSettingTab');
+    const commands = vi.spyOn(plugin, 'addCommand');
     await plugin.onload();
-    const commands = registeredCommands(plugin);
-
-    expect([...commands.keys()]).toEqual(['show-outline', 'search-document']);
-    expect([...commands.values()].map(({ name }) => name)).toEqual([
-      'Show document outline',
-      'Search document',
-    ]);
-    for (const command of commands.values()) {
-      expect(command).not.toHaveProperty('hotkeys');
-      expect(command.name).not.toContain('Abyss Documents');
-    }
+    createView();
+    expect(commands).not.toHaveBeenCalled();
+    expect(registeredCommands(plugin).size).toBe(0);
+    expect(settings).not.toHaveBeenCalled();
   });
 
   it('shares one save coordinator across reader views without loading PDF.js', async () => {
@@ -1351,38 +1336,6 @@ describe('AbyssDocumentsPlugin', () => {
     expect(plugin.data).toBe(DEFAULT_DATA);
     expect(notice).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();
-  });
-
-  it('routes commands only to the active document view', async () => {
-    const app = App.createConfigured__();
-    const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
-    const showOutline = vi.fn();
-    const searchDocument = vi.fn();
-    const supportsTab = vi.fn(() => true);
-    const activeView = { searchDocument, showOutline, supportsTab } as unknown as AbyssDocumentView;
-    const active = vi.spyOn(app.workspace, 'getActiveViewOfType').mockReturnValue(activeView);
-    await plugin.onload();
-    const commands = registeredCommands(plugin);
-    const outline = commandCheck(commands, 'show-outline');
-    const search = commandCheck(commands, 'search-document');
-
-    expect(outline(true)).toBe(true);
-    expect(search(true)).toBe(true);
-    expect(showOutline).not.toHaveBeenCalled();
-    expect(searchDocument).not.toHaveBeenCalled();
-
-    expect(outline(false)).toBe(true);
-    expect(search(false)).toBe(true);
-    expect(showOutline).toHaveBeenCalledOnce();
-    expect(searchDocument).toHaveBeenCalledOnce();
-
-    supportsTab.mockReturnValue(false);
-    expect(outline(true)).toBe(false);
-    expect(search(false)).toBe(false);
-    expect(searchDocument).toHaveBeenCalledOnce();
-    active.mockReturnValue(null);
-    expect(outline(false)).toBe(false);
-    expect(search(false)).toBe(false);
   });
 
   it('opens Customize tools with the last saved pins after closing during autosave', async () => {
@@ -2668,22 +2621,47 @@ describe('TXT reader in a vault', () => {
     r.plugin.unload();
   });
 
+  it('retries a transient failure without prompting or creating copies', async () => {
+    const notices = vi.spyOn(Notice.prototype, 'constructor__');
+    const r = await fixture();
+    const tab = await r.open();
+    tab.cm.dispatch({ changes: { from: 6, insert: ' Мир' } });
+    r.write.mockRejectedValueOnce(new Error('Busy'));
+    await tab.close();
+    expect(r.write).toHaveBeenCalledTimes(2);
+    expect(new TextDecoder().decode(r.state.bytes)).toBe('Привет Мир\r\n1');
+    expect(r.create).not.toHaveBeenCalled();
+    expect(notices).not.toHaveBeenCalled();
+    r.plugin.unload();
+  });
+
+  it('automatically saves the draft separately if closing cannot write to the original', async () => {
+    const r = await fixture();
+    const tab = await r.open();
+    tab.cm.dispatch({ changes: { from: 6, insert: ' Мир' } });
+    r.write.mockRejectedValue(new Error('Locked'));
+    await tab.close();
+    expect(r.create).toHaveBeenCalledOnce();
+    expect(new TextDecoder().decode(r.state.copy)).toBe('Привет Мир\r\n1');
+    expect(r.state.bytes[0]).toBe(207);
+    r.plugin.unload();
+  });
+
   it.each(['rename', 'disk full'])(
     'retains a draft after %s and a failed recovery readback',
     async (failure) => {
-      const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const notices = vi.spyOn(Notice.prototype, 'constructor__');
       const r = await fixture();
       const tab = await r.open();
       tab.cm.dispatch({ changes: { from: 6, insert: ' Мир' } });
       if (failure === 'rename') Object.assign(r.file, { path: 'Books/moved.md' });
-      else r.write.mockRejectedValueOnce(new Error('Disk full'));
+      else r.write.mockRejectedValue(new Error('Disk full'));
+      Object.assign(r.state, { corrupt: true });
       await tab.close();
-      expect(r.write).toHaveBeenCalledTimes(failure === 'rename' ? 0 : 1);
-      expect(log).toHaveBeenCalledWith(
-        '[abyss-documents] Failed to save text',
-        expect.objectContaining({ path: r.file.path }),
-      );
+      expect(r.write).toHaveBeenCalledTimes(failure === 'rename' ? 0 : 2);
+      expect(r.create).toHaveBeenCalledOnce();
+      expect(registeredCommands(r.plugin).size).toBe(0);
       const offer = notices.mock.calls
         .map(([m]) =>
           m instanceof DocumentFragment
@@ -2700,17 +2678,10 @@ describe('TXT reader in a vault', () => {
       await vi.waitFor(() => {
         expect(offer.disabled).toBe(false);
       });
-      const recover = commandCheck(registeredCommands(r.plugin), 'recover-text-drafts');
-      expect(recover(true)).toBe(true);
-      expect(recover(false)).toBe(true);
-      const message = notices.mock.calls[notices.mock.calls.length - 1]?.[0] as DocumentFragment;
-      const again = message.querySelector<HTMLButtonElement>('[data-action=recover-copy]');
-      expect(again).not.toBe(offer);
       Object.assign(r.state, { corrupt: false });
-      again?.click();
+      window.dispatchEvent(new Event('focus'));
       await vi.waitFor(() => {
-        expect(r.create).toHaveBeenCalledTimes(2);
-        expect(recover(true)).toBe(false);
+        expect(r.create).toHaveBeenCalledTimes(3);
       });
       if (failure === 'rename')
         expect(r.create.mock.calls[0]?.[0]).toBe('Books/moved.md (recovered).txt');

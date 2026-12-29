@@ -10152,9 +10152,7 @@ describe('plain text editing', () => {
       native.isDirty = false;
       return {} as never;
     });
-    const resolveSaveConflict = vi
-      .fn<() => Promise<'save-copy' | 'cancel' | 'overwrite'>>()
-      .mockResolvedValue('save-copy');
+    const resolveSaveConflict = vi.fn<() => Promise<'cancel'>>().mockResolvedValue('cancel');
     const saveTextCopy = vi.fn(async () => undefined);
     const offerTextCopy = vi.fn(async () => undefined);
     const shell = capturingShellFactory();
@@ -10258,7 +10256,7 @@ describe('plain text editing', () => {
     r.save.mockRejectedValueOnce(r.conflict);
     r.edit();
     await expect(r.controller.saveDocument()).rejects.toThrow();
-    expect(r.resolveSaveConflict).toHaveBeenCalledWith(r.file.path, 'text');
+    expect(r.resolveSaveConflict).not.toHaveBeenCalled();
     expect(r.saveTextCopy).toHaveBeenCalledWith(r.file.path, r.native.recoveryBytes);
     expect(r.save).toHaveBeenCalledOnce();
     expect(r.adapter.open).toHaveBeenCalledTimes(2);

@@ -540,3 +540,27 @@ it('starts editing in the visible text after reading back toward the beginning',
   expect(editor.state.selection.main.anchor).toBe(0);
   expect(scrollDOM.scrollTop).toBe(0);
 });
+
+it('does not save a temporary deletion when composition replaces multiple lines', async () => {
+  const { editor, snapshots, contentDOM } = await setup('hello\nworld');
+  editor.focus();
+  editor.dispatch({ selection: { anchor: 0, head: 11 } });
+  contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  expect(snapshots).toHaveLength(0);
+  editor.dispatch(editor.state.replaceSelection('日'));
+  contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  expect(snapshots.map((read) => read())).toEqual(['日']);
+});
+
+it('drains the final composition DOM mutation before publishing a revision', async () => {
+  const { editor, snapshots, contentDOM } = await setup('hello\nworld');
+  editor.focus();
+  contentDOM.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  editor.dispatch({ changes: { from: 0, insert: 'に' } });
+  const first = contentDOM.querySelector('.cm-line')?.firstChild;
+  if (first == null) throw new Error('Missing line');
+  first.nodeValue = '日hello';
+  contentDOM.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  await Promise.resolve();
+  expect(snapshots.map((read) => read())).toEqual(['日hello\nworld']);
+});

@@ -120,8 +120,8 @@ export function isNativeRecoverySource(
 
 export interface NativeEditableSaveSession extends NativeSaveSource {
   readonly baseToken: BaseToken;
-  /** Verify the same file after a move before retrying on the new path. */
-  reconcileMove?(revision: number, signal: AbortSignal): Promise<boolean>;
+  /** Verify the same file before retrying a failed or moved write. */
+  reconcileSave?(revision: number, signal: AbortSignal): Promise<boolean>;
   /** Snapshot a changed anchor into the normal native save queue. */
   queueReadingPosition?(fallback?: DocumentLocation): void;
   discardReadingPosition?(revision: number): void;

@@ -141,12 +141,13 @@ export class TxtViewport implements DocumentViewport {
       this.inComposition = true;
     };
     const end = (): void => {
-      this.commit();
+      this.flush();
     };
-    target.addEventListener('compositionstart', start);
+    // CM may synchronously delete a multiline selection on compositionstart.
+    target.addEventListener('compositionstart', start, true);
     target.addEventListener('compositionend', end);
     this.detachComposition = () => {
-      target.removeEventListener('compositionstart', start);
+      target.removeEventListener('compositionstart', start, true);
       target.removeEventListener('compositionend', end);
     };
   }

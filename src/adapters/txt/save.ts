@@ -158,7 +158,7 @@ export class TxtSave implements NativeEditableSaveSession {
     return prepared;
   }
 
-  async reconcileMove(revision: number, signal: AbortSignal): Promise<boolean> {
+  async reconcileSave(revision: number, signal: AbortSignal): Promise<boolean> {
     const { file, attempt } = this;
     const { path } = file;
     if (!path.toLowerCase().endsWith('.txt')) return false;
@@ -170,7 +170,7 @@ export class TxtSave implements NativeEditableSaveSession {
     if (attempt?.revision !== revision) return false;
     const result = this.prepared.get(attempt);
     if (result === undefined || !sameContent(result.token, token)) return false;
-    // The write landed at the new path. Re-enter the normal queue there:
+    // The write landed. Re-enter the normal queue on the current path:
     // identical content skips the write but still verifies and notifies peers.
     checkBytes(bytes, attempt.bytes);
     checkText(bytes, result.source);
