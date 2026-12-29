@@ -550,3 +550,47 @@ it.each(['mount', 'load'])(
     expect(view.readingAnchor).toBeNull();
   },
 );
+
+it('stays exactly at the end on resize and reopen, even with text visible at the top', async () => {
+  const { mount, view, layout } = setup();
+  layout.top = 1012;
+  const { root, win } = await mount();
+  await view.goToFraction(1);
+  const end = view.readingAnchor;
+  expect(end?.address).toMatch(/^html:1:5:.*:10000$/u);
+  layout.height = 1500;
+  win.dispatchEvent(new Event('resize'));
+  expect(root.scrollTop).toBe(1400);
+  expect(view.readingAnchor).toBe(end);
+  const restored = setup(end);
+  expect((await restored.mount()).root.scrollTop).toBe(1000);
+  expect(restored.view.readingAnchor).toBeNull();
+});
+
+it('restores a native scroller when a clipping wrapper prevents root scrolling', async () => {
+  const { mount, layout, view } = setup();
+  layout.height = 116;
+  const { doc, root, win } = await mount();
+  const clip = doc.createElement('div');
+  clip.style.height = '100vh';
+  clip.style.overflow = 'hidden';
+  const article = doc.createElement('main');
+  article.style.height = '100vh';
+  article.style.overflowY = 'auto';
+  article.style.color = 'blue';
+  const original = article.getAttribute('style');
+  clip.append(article);
+  doc.body.append(clip);
+  Object.defineProperties(article, {
+    clientWidth: { value: 500 },
+    clientHeight: { value: 100 },
+    scrollHeight: { value: 1100 },
+  });
+  Object.defineProperty(doc, 'elementFromPoint', { value: () => article });
+  article.scrollTop = 370;
+  win.dispatchEvent(new Event('resize'));
+  expect(article.getAttribute('style')).toBe(original);
+  expect(article.scrollTop).toBe(370);
+  expect(root.scrollTop).toBe(0);
+  expect(view.readingAnchor).toBeNull();
+});

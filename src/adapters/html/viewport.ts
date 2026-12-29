@@ -142,14 +142,28 @@ function expandScroller(center: Element, root: HTMLElement, win: Window & typeof
       continue;
     const style = win.getComputedStyle(el);
     if (limit(el) === 0 || !['auto', 'scroll'].includes(style.overflowY)) continue;
-    const inline = el.style;
-    inline.setProperty('height', 'auto', 'important');
-    inline.setProperty('max-height', 'none', 'important');
-    inline.setProperty('overflow', 'visible', 'important');
-    inline.setProperty('flex-shrink', '0', 'important');
-    if (style.position === 'fixed') inline.setProperty('position', 'static', 'important');
+    tryExpansion(el, root, style.position === 'fixed');
     return;
   }
+}
+
+function tryExpansion(el: HTMLElement, root: HTMLElement, fixed: boolean): void {
+  const original = el.getAttribute('style');
+  const { scrollLeft, scrollTop } = el;
+  const inline = el.style;
+  inline.setProperty('height', 'auto', 'important');
+  inline.setProperty('max-height', 'none', 'important');
+  inline.setProperty('overflow', 'visible', 'important');
+  inline.setProperty('flex-shrink', '0', 'important');
+  if (fixed) inline.setProperty('position', 'static', 'important');
+
+  // A fixed-height ancestor may clip the expanded article. Keep its original
+  // scroller unless the document can now reach the end of the content.
+  if (limit(root) > 16 && root.scrollHeight >= el.scrollHeight) return;
+  if (original === null) el.removeAttribute('style');
+  else el.setAttribute('style', original);
+  el.scrollLeft = scrollLeft;
+  el.scrollTop = scrollTop;
 }
 
 function clamp(value: number, max: number): number {
@@ -382,7 +396,7 @@ export class HtmlViewport implements DocumentViewport {
 
   private destination(range: Range | undefined, fraction: number): Destination {
     return {
-      element: this.lastTop === 0 ? null : (range ?? null),
+      element: fraction > 0 && fraction < 1 ? (range ?? null) : null,
       fraction,
       gap: range?.getBoundingClientRect().top ?? inset,
     };

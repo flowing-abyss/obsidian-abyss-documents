@@ -104,7 +104,7 @@ export class HtmlPositions {
   }
 
   resolve(point: HtmlPoint): Range | null {
-    if (point.fraction === 0 || point.offset >= this.length) return null;
+    if (point.fraction === 0 || point.fraction === 1 || point.offset >= this.length) return null;
     const range = textRange(this.doc, point.offset, point.offset + 1);
     return this.locate(range).crc === point.crc ? range : null;
   }
