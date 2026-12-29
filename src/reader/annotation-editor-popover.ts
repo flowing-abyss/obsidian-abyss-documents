@@ -1389,7 +1389,8 @@ export class AnnotationEditorPopover {
     this.element.style.left = `${viewport.left + (viewport.right - viewport.left - bounds.width) / 2 - viewport.originLeft}px`;
     const threshold = viewport.bottom - controls - reserve;
     const above =
-      target.kind === 'selection' &&
+      (target.kind === 'selection' ||
+        (target.kind === 'annotation' && target.annotation.anchor.kind === 'reflowable-text')) &&
       this.element.doc.activeElement !== this.#commentInput &&
       anchor.bottom + (this.element.querySelector('button')?.offsetHeight ?? 0) > threshold &&
       anchor.top > viewport.top + controls + reserve;

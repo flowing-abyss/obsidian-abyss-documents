@@ -8,7 +8,7 @@ import {
   isVerifiedAnnotationSaveSettled,
   readAnnotationSaveLifecycleSnapshot,
 } from './annotation-save-oracle.js';
-import { checkFixedPage, checkPublisherFont } from './epub-styles.js';
+import { checkChapterSelection, checkFixedPage, checkPublisherFont } from './epub-styles.js';
 
 import { bookFormats, twoChapters, twoHeadings, type BookFormat } from './reflow-book.js';
 
@@ -26,6 +26,11 @@ describe('Reading an offline book', () => {
   it('sizes a fixed page from its first local image without viewport metadata', checkFixedPage);
 
   it('renders a publisher font from a linked stylesheet and a relative import', checkPublisherFont);
+
+  it(
+    'keeps both selection handles on a later page outside a centered heading',
+    checkChapterSelection,
+  );
 
   it('opens a generated book, changes type size and searches with a sandboxed chapter', async () => {
     const words = Array.from(

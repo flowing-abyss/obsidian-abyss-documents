@@ -8,7 +8,7 @@ import {
   readAnnotationSaveLifecycleSnapshot,
   type AnnotationSaveBaseline,
 } from './annotation-save-oracle.js';
-import { checkFixedPage, checkPublisherFont } from './epub-styles.js';
+import { checkChapterSelection, checkFixedPage, checkPublisherFont } from './epub-styles.js';
 import { waitForPdfPageReady } from './pdf-ready.js';
 import { bookFormats, twoChapters, type BookFormat } from './reflow-book.js';
 import { checkVirtualSearch } from './virtual-search.js';
@@ -171,6 +171,11 @@ describe('EPUB gestures on Android', () => {
   it('sizes a fixed page from its first local image without viewport metadata', checkFixedPage);
 
   it('renders a publisher font from a linked stylesheet and a relative import', checkPublisherFont);
+
+  it(
+    'keeps both selection handles on a later page outside a centered heading',
+    checkChapterSelection,
+  );
 });
 
 for (const format of bookFormats) {

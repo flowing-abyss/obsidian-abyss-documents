@@ -3297,6 +3297,54 @@ it('leaves room for touch handles at the bottom of the page until the comment ta
   }
 });
 
+it('keeps the sheet above a low book passage after picking a color until typing starts', async () => {
+  const host = document.body.createDiv();
+  document.body.addClass('is-mobile');
+  const editor = new AnnotationEditorPopover(host);
+  try {
+    Object.defineProperty(editor.element, 'offsetParent', { value: host });
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 600));
+    vi.spyOn(editor.element, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 320, 120));
+    const line = new DOMRect(20, 540, 160, 24);
+    const passage: TextSelection = {
+      ...selection(),
+      input: 'touch',
+      adjustable: true,
+      clientRect: line,
+      clientRects: [line],
+    };
+    const mark = editableAnnotation({
+      anchor: {
+        kind: 'reflowable-text',
+        selector: { exact: passage.text, prefix: '', suffix: '' },
+        progression: null,
+      },
+      color: '#5fb236',
+      comment: '',
+    });
+    editor.open({
+      ...editorRequest({ kind: 'selection', selection: passage }),
+      onCreate: () => mark,
+      resolveAnchor: () => line,
+    });
+    expect(editor.element.style.top).toBe('8px');
+    editor.element.querySelector<HTMLButtonElement>('[data-editor-color="#5fb236"]')?.click();
+    await vi.waitFor(() => {
+      expect(editor.element.querySelector('[data-action="dismiss-selection"]')).toBeNull();
+    });
+    expect(editor.element.style.top).toBe('8px');
+    window.dispatchEvent(new Event('resize'));
+    await new Promise(requestAnimationFrame);
+    expect(editor.element.style.top).toBe('8px');
+    editor.element.querySelector('textarea')?.focus();
+    expect(editor.element.style.bottom).toBe('8px');
+  } finally {
+    editor.destroy();
+    host.remove();
+    document.body.removeClass('is-mobile');
+  }
+});
+
 it('pins the sheet to the reader bottom before the next keyboard animation frame', () => {
   const host = document.body.createDiv();
   document.body.addClass('is-mobile');

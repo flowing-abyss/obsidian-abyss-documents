@@ -1,5 +1,6 @@
 import { browser, expect } from '@wdio/globals';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import type { BookRenderer } from 'foliate-js/paginator.js';
 import { readFileSync } from 'node:fs';
 import { sampleBook } from '../../src/adapters/foliate/fixture.test-support.js';
 
@@ -32,6 +33,37 @@ async function openBook(bytes: Uint8Array): Promise<void> {
     );
     await app.workspace.getLeaf(false).openFile(file);
   }, Array.from(bytes));
+}
+
+export async function checkChapterSelection(): Promise<void> {
+  const paragraphs = '<p>The path followed the river.</p>'.repeat(120);
+  const heading = '<p id="night" style="text-align:center;margin:1em 2em"><b>Two words</b></p>';
+  await openBook(
+    sampleBook('Start', 'reflowable', `<span>${paragraphs}${heading}${paragraphs}</span>`),
+  );
+  await browser.waitUntil(() =>
+    browser.execute(() => {
+      const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+      const renderer = frame?.contentDocument?.querySelector<BookRenderer>('foliate-paginator');
+      return renderer?.getContents()[0]?.doc.body.innerText.includes('Start') === true;
+    }),
+  );
+  const edges = await browser.execute(async () => {
+    const frame = document.querySelector<HTMLIFrameElement>('.abyss-book-frame');
+    const renderer = frame?.contentDocument?.querySelector<BookRenderer>('foliate-paginator');
+    await renderer?.goTo({ index: 1, anchor: (doc) => doc.getElementById('night') });
+    const doc = renderer?.getContents()[0]?.doc;
+    const title = doc?.getElementById('night');
+    if (doc == null || title == null) throw new Error('Missing book heading');
+    const box = title.getBoundingClientRect();
+    const y = box.top + box.height / 2;
+    return [box.left - 4, box.right + 4].map((x) => {
+      // eslint-disable-next-line sonarjs/deprecation -- Exercise the native WebView caret on older Chromium too.
+      const caret = doc.caretRangeFromPoint(x, y);
+      return caret !== null && title.contains(caret.startContainer) ? caret.startOffset : null;
+    });
+  });
+  expect(edges).toEqual([0, 'Two words'.length]);
 }
 
 export async function checkFixedPage(): Promise<void> {

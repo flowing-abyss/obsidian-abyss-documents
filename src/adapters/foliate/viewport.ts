@@ -26,6 +26,12 @@ import { BookTap, ReadingTaps, viewportX } from './tap.js';
 
 type NavigationMode = 'passive' | 'mark' | 'jump';
 
+// In WebView, a caret in the margin of a block inside an inline span can
+// resolve to the span's first column, pages away from the touched line.
+const bookDefaults =
+  ':where(html){font-family:serif}' +
+  ':where(span:not([hidden]):has(p,div,section,blockquote,h1,h2,h3,h4,h5,h6)){display:block}';
+
 interface Relocation {
   index: number;
   fraction: number;
@@ -541,7 +547,7 @@ export class FoliateViewport implements DocumentViewport {
     const styles = `html,body{font-size:var(--book-size)!important;--book-size:${String(metrics.font)}px!important;line-height:1.55}${this.paper}body{overflow-wrap:anywhere} [data-book-href]{cursor:pointer;text-decoration:underline} ::highlight(book-search){background:#efaf3780}${noteStyles}`;
     if (styles !== this.appliedStyles) {
       // WebView defaults to sans-serif when the book has no usable font rule.
-      renderer.setStyles?.([':where(html){font-family:serif}', styles]);
+      renderer.setStyles?.([bookDefaults, styles]);
       this.appliedStyles = styles;
     }
     paginate(renderer, width, metrics, this.layout.scrolling === 'continuous');
