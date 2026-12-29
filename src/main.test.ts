@@ -2621,6 +2621,43 @@ describe('TXT reader in a vault', () => {
     r.plugin.unload();
   });
 
+  it('preserves both edits if the external write arrives before readback', async () => {
+    const r = await fixture();
+    const tab = await r.open();
+    const external = Uint8Array.of(65, 66, 67);
+    r.write.mockImplementationOnce(async () => {
+      Object.assign(r.state, { bytes: external });
+    });
+    tab.cm.dispatch({ changes: { from: 6, insert: ' B' } });
+    await expect(tab.controller.saveDocument()).rejects.toThrow();
+    expect(new TextDecoder().decode(r.state.copy)).toBe('Привет B\r\n1');
+    expect(r.state.bytes).toEqual(external);
+    expect(r.write).toHaveBeenCalledOnce();
+    await tab.close();
+    r.plugin.unload();
+  });
+
+  it('lets a dirty second tab save its own draft automatically after the first tab writes', async () => {
+    const r = await fixture();
+    const first = await r.open();
+    const second = await r.open();
+    first.cm.dispatch({ changes: { from: 6, insert: ' A' } });
+    second.cm.dispatch({ changes: { from: 6, insert: ' B' } });
+    await first.controller.saveDocument();
+    expect(second.controller.annotationSaveLifecycleSnapshot()?.paused).toBe(false);
+    await vi.waitFor(
+      () => {
+        expect(new TextDecoder().decode(r.state.copy)).toBe('Привет B\r\n1');
+      },
+      { timeout: 2500 },
+    );
+    expect(new TextDecoder().decode(r.state.bytes)).toBe('Привет A\r\n1');
+    expect(r.write).toHaveBeenCalledOnce();
+    await first.close();
+    await second.close();
+    r.plugin.unload();
+  });
+
   it('retries a transient failure without prompting or creating copies', async () => {
     const notices = vi.spyOn(Notice.prototype, 'constructor__');
     const r = await fixture();

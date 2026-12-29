@@ -554,9 +554,12 @@ describe('AbyssDocumentView', () => {
     callback(new KeyboardEvent('keydown'), {} as never);
 
     await vi.waitFor(() => {
-      expect(log).toHaveBeenCalledWith('[abyss-documents] Failed to contain PDF save boundary', {
-        cause,
-      });
+      expect(log).toHaveBeenCalledWith(
+        '[abyss-documents] Failed to contain document save boundary',
+        {
+          cause,
+        },
+      );
     });
   });
 

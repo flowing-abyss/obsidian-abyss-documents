@@ -1572,15 +1572,23 @@ export class ReaderController {
     void scheduler.resumeAutomaticSave().catch(() => undefined);
   }
 
+  private textConflict(cause: unknown): SaveConflictError {
+    // A third-party edit between writing and verification makes the
+    // rollback itself a conflict. Preserve that file and our draft.
+    const conflict = isNativeSaveRecoveryFailure(cause) ? cause.restoreCause : cause;
+    if (!(conflict instanceof SaveConflictError)) throw cause;
+    return conflict;
+  }
+
   private async resolveNativeSaveConflict(
     request: NativeDocumentSaveRequest,
     cause: unknown,
     signal: AbortSignal,
   ): Promise<void> {
     const resolver = this.optionsConflictResolver;
-    if (!(cause instanceof SaveConflictError)) throw cause;
-    if (this.editsText()) return this.resolveTextConflict(request, cause, signal);
-    if (resolver === null) throw cause;
+    if (this.editsText())
+      return this.resolveTextConflict(request, this.textConflict(cause), signal);
+    if (!(cause instanceof SaveConflictError) || resolver === null) throw cause;
     const action = await this.chooseConflictAction(resolver, request, signal);
     if (action === 'rebase') return this.retryMergedSave(request, signal);
     if (action === 'overwrite') {
@@ -1720,6 +1728,12 @@ export class ReaderController {
     return native.isDirty && native.isReadingPositionOnly?.(native.pendingRevision) === true;
   }
 
+  private hasPendingText(native: NativeEditableSaveSession): boolean {
+    // Leave the text writer scheduled. Once this broadcast releases the
+    // file queue, the stale base token will trigger an automatic draft copy.
+    return this.composingText() || (this.editsText() && native.isDirty);
+  }
+
   private async acceptPeerVerifiedReload(
     session: DocumentSession,
     native: NativeEditableSaveSession,
@@ -1734,7 +1748,7 @@ export class ReaderController {
       scheduler.discardPending(pending);
       native.discardReadingPosition?.(pending);
     }
-    if (this.composingText()) return;
+    if (this.hasPendingText(native)) return;
     if (native.isDirty || this.shell?.annotationEditorPendingChanges === true) {
       scheduler.pauseForFailure(
         new SaveConflictError(session.descriptor.path, native.baseToken, token),
