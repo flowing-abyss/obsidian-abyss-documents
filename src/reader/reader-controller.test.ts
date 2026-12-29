@@ -9925,8 +9925,10 @@ describe('reader capabilities', () => {
     const sidebar = shell.created.sidebar;
     expect(sidebar?.tabLabels).toEqual(['Search']);
     expect(sidebar?.activeTab).toBe('search');
-    expect(sidebar?.root.querySelectorAll('[role="tabpanel"]')).toHaveLength(1);
-    expect(sidebar?.root.querySelectorAll('[role="tab"]')).toHaveLength(1);
+    expect(
+      sidebar?.root.querySelector('[role="tablist"], [role="tab"], [role="tabpanel"]'),
+    ).toBeNull();
+    expect(sidebar?.searchPanel?.root.getAttribute('role')).toBe('region');
     expect(shell.created.annotationToolbar).toBeNull();
     expect(shell.created.root.querySelector<HTMLElement>('[data-control="overflow"]')?.hidden).toBe(
       true,
@@ -10262,6 +10264,22 @@ describe('plain text editing', () => {
     expect(r.save).toHaveBeenCalledOnce();
     expect(r.adapter.open).toHaveBeenCalledTimes(2);
     await r.controller.close();
+  });
+  it('protects the last revision while a failed close is writing its recovery copy', async () => {
+    const r = await mount();
+    r.save.mockRejectedValueOnce(new Error('locked'));
+    const blocked: boolean[] = [];
+    r.offerTextCopy.mockImplementationOnce(async () => {
+      blocked.push(r.host.inert);
+      Object.assign(r.native, { recoveryBytes: Uint8Array.of(81) });
+      r.edit();
+    });
+    r.edit();
+    await r.controller.close();
+    expect(r.offerTextCopy).toHaveBeenLastCalledWith(r.host, r.file.path, Uint8Array.of(81));
+    expect(blocked).toEqual([true]);
+    expect(r.host.inert).toBe(false);
+    expect(r.native.destroy).toHaveBeenCalledOnce();
   });
   it('retains the latest draft in the running plugin on a failed close', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);

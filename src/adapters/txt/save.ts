@@ -1,11 +1,12 @@
 import type { TFile } from 'obsidian';
 import {
+  SaveConflictError,
   tokensEqual,
   type BaseToken,
   type NativeEditableSaveSession,
   type PreparedNativeSave,
 } from '../../document-core/save-coordinator.js';
-import { baseTokenFor } from '../binary-write-boundary.js';
+import { baseTokenFor, identicalBytes } from '../binary-write-boundary.js';
 import { decodeTxt, hasBinarySignature } from './source.js';
 
 type Source = ReturnType<typeof decodeTxt>;
@@ -33,7 +34,7 @@ function encode(source: Source): Uint8Array {
 }
 
 function checkBytes(actual: Uint8Array, expected: Uint8Array): void {
-  if (actual.length !== expected.length || !actual.every((n, i) => n === expected[i]))
+  if (!identicalBytes(actual, expected))
     throw new Error('TXT bytes differ from the expected revision.');
 }
 
@@ -169,7 +170,8 @@ export class TxtSave implements NativeEditableSaveSession {
     }
     if (attempt?.revision !== revision) return false;
     const result = this.prepared.get(attempt);
-    if (result === undefined || !sameContent(result.token, token)) return false;
+    if (result === undefined) return false;
+    if (!sameContent(result.token, token)) throw new SaveConflictError(path, this.baseToken, token);
     // The write landed. Re-enter the normal queue on the current path:
     // identical content skips the write but still verifies and notifies peers.
     checkBytes(bytes, attempt.bytes);

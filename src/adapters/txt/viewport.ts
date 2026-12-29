@@ -287,6 +287,10 @@ export class TxtViewport implements DocumentViewport {
     });
   }
 
+  setSearchVisible(visible: boolean): void {
+    this.find?.setVisible(visible);
+  }
+
   search(query: string): void {
     this.find?.search(query);
   }

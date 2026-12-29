@@ -65,6 +65,38 @@ describe('ReaderSidebar', () => {
     host.remove();
   });
 
+  it.each([
+    ['search', 'Search'],
+    ['outline', 'Outline'],
+    ['annotations', 'Annotations'],
+  ] as const)('opens %s alone without a tab strip and keeps dismissal working', (tab, label) => {
+    const host = document.body.createDiv();
+    const handlers = callbacks();
+    const sidebar = new ReaderSidebar(host, handlers, { tabs: [tab], mobile: true });
+    sidebar.open(tab);
+    expect(
+      sidebar.root.querySelector(
+        '.abyss-reader-sidebar-header, [role=tablist], [role=tab], [role=tabpanel]',
+      ),
+    ).toBeNull();
+    const panel = sidebar.root.querySelector('[role=region]');
+    expect(panel?.getAttribute('aria-label')).toBe(label);
+    expect(panel?.hasAttribute('aria-labelledby')).toBe(false);
+    expect(panel?.contains(document.activeElement)).toBe(true);
+    if (tab === 'search') expect(document.activeElement).toBe(sidebar.searchPanel?.input);
+    document.activeElement?.dispatchEvent(
+      new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }),
+    );
+    expect(handlers.onClose).toHaveBeenCalledOnce();
+    expect(sidebar.isOpen).toBe(false);
+    sidebar.open(tab, false);
+    host.querySelector<HTMLElement>('.abyss-sidebar-dismiss')?.click();
+    expect(sidebar.isOpen).toBe(false);
+    sidebar.destroy();
+    expect(host.querySelector('.abyss-sidebar-dismiss')).toBeNull();
+    host.remove();
+  });
+
   it('ignores unavailable outline requests and dismisses a preview-only overlay on navigation', () => {
     const handlers = callbacks();
     const navigate = vi.fn();

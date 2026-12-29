@@ -29,6 +29,11 @@ it('requires both progress operations and keeps font controls separate from page
   expect(host.querySelector<HTMLInputElement>('[data-control=page-field]')?.hidden).toBe(true);
   const progress = host.querySelector<HTMLButtonElement>('button[data-control=progress]');
   expect(progress?.textContent).toBe('38%');
+  const current = progress?.firstChild;
+  toolbar.setProgress(0.381, 'Chapter');
+  expect(progress?.firstChild).toBe(current);
+  toolbar.setProgress(0.382, 'Next chapter');
+  expect(progress?.getAttribute('aria-label')).toContain('Next chapter');
   progress?.click();
   expect(entries.map((item) => item.title)).toEqual(['Beginning of book', 'End of book']);
   for (const entry of entries) entry.click();

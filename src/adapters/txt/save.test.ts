@@ -308,12 +308,12 @@ it('only resumes a moved save on a verified file with the same contents or exact
   expect(await source.reconcileSave(1, signal)).toBe(false);
   file.path = 'Books/moved.txt';
   state.bytes = utf8('Other');
-  expect(await source.reconcileSave(1, signal)).toBe(false);
+  await expect(source.reconcileSave(1, signal)).rejects.toBeInstanceOf(SaveConflictError);
   expect(await source.reconcileSave(2, signal)).toBe(false);
   state.file = { ...file };
   await expect(source.reconcileSave(1, signal)).rejects.toThrow();
   state.file = file;
-  expect(await source.reconcileSave(1, signal)).toBe(false);
+  await expect(source.reconcileSave(1, signal)).rejects.toBeInstanceOf(SaveConflictError);
   state.bytes = prepared.bytes.slice();
   expect(await source.reconcileSave(1, signal)).toBe(true);
   expect(source.isDirty).toBe(true);

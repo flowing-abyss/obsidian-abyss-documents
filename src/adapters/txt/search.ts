@@ -24,6 +24,8 @@ export class TxtSearch {
   private query = '';
   private ranges: PreviewMatchRange[] = [];
   private timer: number | undefined;
+  private visible = true;
+  private stale = false;
 
   constructor(
     private readonly editor: EditorView,
@@ -35,9 +37,16 @@ export class TxtSearch {
     this.ranges = [];
   }
 
+  setVisible(visible: boolean): void {
+    this.visible = visible;
+    if (!visible) this.editor.dom.win.clearTimeout(this.timer);
+    else if (this.stale) this.search(this.query);
+  }
+
   changed(): void {
     this.cancel();
-    if (this.query.length > 0)
+    this.stale = this.query.length > 0;
+    if (this.visible && this.stale)
       this.timer = this.editor.dom.win.setTimeout(() => {
         this.search(this.query);
       }, 160);
@@ -46,6 +55,8 @@ export class TxtSearch {
   search(query: string): void {
     this.cancel();
     this.query = query;
+    this.stale = false;
+    let complete = true;
     const hits: SearchHit[] = [];
     const needle = query
       .trim()
@@ -55,8 +66,11 @@ export class TxtSearch {
       const text = this.editor.state.sliceDoc();
       try {
         for (const result of text.matchAll(new RegExp(needle, 'giu'))) {
+          if (this.ranges.length === 2000) {
+            complete = false;
+            break;
+          }
           this.ranges.push({ start: result.index, end: result.index + result[0].length });
-          if (this.ranges.length === 2000) break;
         }
       } catch {
         // A runtime regexp size error can include the entire query.
@@ -77,7 +91,7 @@ export class TxtSearch {
       });
     }
     this.editor.dispatch({ effects: this.marks(-1) });
-    this.publish({ query, hits, complete: true });
+    this.publish({ query, hits, complete });
   }
 
   select(hit: SearchHit, query: string): void {

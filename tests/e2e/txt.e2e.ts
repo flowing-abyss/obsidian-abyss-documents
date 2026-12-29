@@ -125,5 +125,8 @@ describe('Reading and editing an older TXT book', () => {
     await closeText();
     await openText();
     await expect(browser.$('.abyss-txt .cm-line')).toHaveText(edited);
+    await browser.$('[data-control=sidebar]').click();
+    await expect(browser.$('[data-region=sidebar] [role=searchbox]')).toBeDisplayed();
+    await expect(browser.$('[data-region=sidebar] .abyss-reader-sidebar-header')).not.toExist();
   });
 });

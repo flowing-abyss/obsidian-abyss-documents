@@ -1,5 +1,5 @@
 import { isComposing } from '@ui-sdk/core';
-import { Platform, setIcon } from 'obsidian';
+import { Component, Platform, setIcon } from 'obsidian';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import type { DocumentLocation, SearchHit } from '../document-core/document.js';
 import {
@@ -53,6 +53,7 @@ interface ReaderSidebarOptions {
 }
 
 export class ReaderSidebar {
+  private readonly listeners = new Component();
   readonly root: HTMLElement;
   readonly previews: PagePreviews | undefined;
   readonly outlinePanel: OutlinePanel | undefined;
@@ -73,6 +74,7 @@ export class ReaderSidebar {
     private readonly callbacks: ReaderSidebarCallbacks,
     options: ReaderSidebarOptions = {},
   ) {
+    this.listeners.load();
     const owner = ownerWindow(host);
     this.idPrefix = nextSidebarIdPrefix(host.doc);
     this.root = owner.createEl('aside');
@@ -95,13 +97,13 @@ export class ReaderSidebar {
     host.append(this.root);
 
     this.previews = this.createPreviews(callbacks.previews);
-    if (this.tabButtons.has('outline'))
+    if (this.supports('outline'))
       this.outlinePanel = new OutlinePanel(this.panelHost, (location, label) => {
         callbacks.onOutlineNavigate(location, label);
         if (location.coordinateSpace === 'text' && this.root.hasClass('is-mobile')) this.close();
         else this.dismissOverlay();
       });
-    if (this.tabButtons.has('annotations'))
+    if (this.supports('annotations'))
       this.annotationsPanel = new AnnotationsPanel(this.panelHost, {
         ...annotationPanelOptions(callbacks),
         pages: options.pages ?? true,
@@ -119,7 +121,7 @@ export class ReaderSidebar {
       },
       onQuery: callbacks.onSearchQuery,
     };
-    if (this.tabButtons.has('search'))
+    if (this.supports('search'))
       this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks, options.pages);
     this.bindPanels();
     this.bindDismissal(host, options);
@@ -127,18 +129,16 @@ export class ReaderSidebar {
   }
 
   private bindDismissal(host: HTMLElement, options: ReaderSidebarOptions): void {
-    const owner = this.focus ?? this.previews;
-    if (owner === undefined) return;
     if (this.root.hasClass('is-mobile')) {
       const dismiss = host.createDiv({ cls: 'abyss-sidebar-dismiss' });
-      owner.registerDomEvent(dismiss, 'click', () => {
+      this.listeners.registerDomEvent(dismiss, 'click', () => {
         this.close();
       });
-      owner.register(() => {
+      this.listeners.register(() => {
         dismiss.remove();
       });
     }
-    owner.registerDomEvent(this.root, 'keydown', (event) => {
+    this.listeners.registerDomEvent(this.root, 'keydown', (event) => {
       if (
         event.key !== 'Escape' ||
         event.defaultPrevented ||
@@ -152,8 +152,12 @@ export class ReaderSidebar {
     });
   }
 
+  private supports(tab: ReaderSidebarTab): boolean {
+    return this.tabs.some(({ id }) => id === tab);
+  }
+
   private createPreviews(previews: PagePreviewOptions | undefined): PagePreviews | undefined {
-    if (!this.tabs.some(({ id }) => id === 'previews') || previews === undefined) return undefined;
+    if (!this.supports('previews') || previews === undefined) return undefined;
     return new PagePreviews(this.panelHost, {
       ...previews,
       navigate: (index) => {
@@ -168,6 +172,7 @@ export class ReaderSidebar {
       const panel = this.panel(id);
       if (panel === undefined) continue;
       if (this.focus === undefined) {
+        panel.tabIndex = -1;
         panel.setAttribute('role', 'region');
         panel.setAttribute('aria-label', label);
         continue;
@@ -199,7 +204,8 @@ export class ReaderSidebar {
     else {
       const target =
         this.tabButtons.get(tab) ??
-        this.previews?.root.querySelector<HTMLButtonElement>('[tabindex="0"]');
+        this.previews?.root.querySelector<HTMLButtonElement>('[tabindex="0"]') ??
+        this.panel(tab);
       target?.focus({ preventScroll: true });
     }
   }
@@ -232,6 +238,7 @@ export class ReaderSidebar {
 
   destroy(): void {
     this.isOpen = false;
+    this.listeners.unload();
     this.focus?.unload();
     this.previews?.unload();
     this.outlinePanel?.destroy();
@@ -261,7 +268,7 @@ export class ReaderSidebar {
   }
 
   private createHeader(): RovingButtons<ReaderSidebarTab> | undefined {
-    if (this.tabs.length === 1 && this.tabs[0]?.id === 'previews') return undefined;
+    if (this.tabs.length < 2) return undefined;
     const header = this.root.createDiv({ cls: 'abyss-reader-sidebar-header' });
     const tabs = header.createDiv({ cls: 'abyss-reader-sidebar-tabs' });
     tabs.setAttribute('role', 'tablist');

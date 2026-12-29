@@ -470,7 +470,7 @@ function reconciled(
   return failure;
 }
 
-function identicalBytes(first: Uint8Array, second: Uint8Array): boolean {
+export function identicalBytes(first: Uint8Array, second: Uint8Array): boolean {
   if (first.byteLength !== second.byteLength) return false;
   for (let i = 0; i < first.byteLength; i++) if (first[i] !== second[i]) return false;
   return true;

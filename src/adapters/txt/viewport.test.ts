@@ -105,6 +105,21 @@ it('previews literal search results without moving selection and updates them on
   });
 });
 
+it('refreshes a hidden search only on reopen and distinguishes exactly 2000 hits from more', async () => {
+  const { view, editor, events } = await setup('a '.repeat(2001));
+  view.search('a');
+  const results = () => events.filter((e) => e.type === 'search-results').map((e) => e.results);
+  expect(results()[0]?.complete).toBe(false);
+  expect(results()[0]?.hits).toHaveLength(2000);
+  editor.dispatch({ changes: { from: 0, to: 2 } });
+  view.setSearchVisible(false);
+  await new Promise((resolve) => window.setTimeout(resolve, 210));
+  expect(results()).toHaveLength(1);
+  view.setSearchVisible(true);
+  expect(results()[1]?.hits).toHaveLength(2000);
+  expect(results()[1]?.complete).toBe(true);
+});
+
 it('measures reading progress and jumps and turns relative to scrollable height', async () => {
   const { view, scrollDOM, events } = await setup();
   Object.defineProperties(scrollDOM, {

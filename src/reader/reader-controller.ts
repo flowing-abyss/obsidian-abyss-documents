@@ -410,6 +410,10 @@ function supportsNativeSave(session: DocumentSession): boolean {
   );
 }
 
+function failedDuringPreRead(cause: unknown): boolean {
+  return isNativeSaveRecoveryFailure(cause) && 'stage' in cause && cause.stage === 'pre-read';
+}
+
 function needsPositionRecovery(cause: unknown): boolean {
   if (!isNativeSaveRecoveryFailure(cause) || cause.restored) return false;
   return !('stage' in cause && (cause.stage === 'pre-read' || cause.stage === 'pre-write'));
@@ -566,17 +570,41 @@ export class ReaderController {
       try {
         await this.releaseCurrent();
       } catch (cause) {
-        const host = this.currentHost;
-        const path = this.session?.descriptor.path;
-        const offer = this.services.offerTextCopy;
-        if (!this.editsText() || host === null || path === undefined || offer === undefined)
-          throw cause;
-        const bytes = this.nativeSaveSession?.recoveryBytes;
-        if (bytes === undefined) throw cause;
-        await offer(host, path, bytes);
-        await this.releaseCurrent(true);
+        await this.recoverClosingText(cause);
       }
     });
+  }
+
+  private async recoverClosingText(cause: unknown): Promise<void> {
+    const host = this.currentHost;
+    const native = this.nativeSaveSession;
+    const path = this.session?.descriptor.path;
+    const offer = this.services.offerTextCopy;
+    if (
+      !this.editsText() ||
+      host === null ||
+      native === null ||
+      path === undefined ||
+      offer === undefined
+    )
+      throw cause;
+    const wasInert = host.inert;
+    host.inert = true;
+    try {
+      // Blur can deliver a final IME transaction while the copy is in flight.
+      this.flushText();
+      let revision: number;
+      do {
+        revision = native.pendingRevision;
+        const bytes = native.recoveryBytes;
+        if (bytes === undefined) throw cause;
+        await offer(host, path, bytes);
+        this.flushText();
+      } while (revision !== native.pendingRevision);
+      await this.releaseCurrent(true);
+    } finally {
+      host.inert = wasInert;
+    }
   }
 
   annotationSaveLifecycleSnapshot(): AnnotationSaveLifecycleSnapshot | null {
@@ -1524,11 +1552,20 @@ export class ReaderController {
     if (native.reconcileSave === undefined || signal.aborted) return false;
     if (request.path === session.descriptor.path && !isNativeSaveRecoveryFailure(cause))
       return false;
-    if (!(await native.reconcileSave(revision, signal))) return false;
-    await this.saveCoordinator?.save(
-      { ...request, path: session.descriptor.path, baseToken: native.baseToken },
-      signal,
-    );
+    const path = session.descriptor.path;
+    try {
+      if (!(await native.reconcileSave(revision, signal))) return false;
+      try {
+        await this.saveCoordinator?.save({ ...request, path, baseToken: native.baseToken }, signal);
+      } catch (retryError) {
+        // A concurrent edit can invalidate the retry's read before the
+        // coordinator can compare tokens. Check for a conflict, never write again.
+        if (failedDuringPreRead(retryError)) await native.reconcileSave(revision, signal);
+        throw retryError;
+      }
+    } catch (failure) {
+      await this.resolveNativeSaveConflict({ ...request, path }, failure, signal);
+    }
     return true;
   }
 
@@ -3524,6 +3561,7 @@ export class ReaderController {
       annotationReadOnly: this.annotationInteractionController === null,
       ...annotationColorLabels(this.annotationPalette()),
       onClose: () => {
+        viewport.setSearchVisible?.(false);
         this.cancelAnnotationActivation();
       },
       onAnnotationNavigate: (location) => {
@@ -3546,6 +3584,7 @@ export class ReaderController {
       },
       ...this.annotationTransferCallbacks(session),
       onTabChange: (nextTab) => {
+        viewport.setSearchVisible?.(nextTab === 'search');
         if (nextTab !== 'annotations') this.cancelAnnotationActivation();
         if (nextTab === 'outline' && this.session === session && this.shell === shell)
           this.loadOutline(session, shell);
@@ -3570,6 +3609,7 @@ export class ReaderController {
       },
     };
     shell.openSidebar(tab, callbacks, focus);
+    viewport.setSearchVisible?.(tab === 'search');
     this.syncSidebar(shell, session, tab);
   }
 

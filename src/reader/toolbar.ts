@@ -476,13 +476,12 @@ export class ReaderToolbar {
     if (this.progress === undefined) return;
     const rounded = Math.round(fraction * 100);
     const value = `${String(fraction < 1 ? Math.min(99, rounded) : 100)}%`;
+    const label = [chapter, `Reading progress ${value}`, 'Jump to beginning or end']
+      .filter(Boolean)
+      .join(' · ');
+    if (this.progress.getAttribute('aria-label') === label) return;
     this.progress.textContent = value;
-    updateIconButtonLabel(
-      this.progress,
-      [chapter, `Reading progress ${value}`, 'Jump to beginning or end']
-        .filter(Boolean)
-        .join(' · '),
-    );
+    updateIconButtonLabel(this.progress, label);
   }
   private restorePageField(): void {
     this.pageInput.value = this.pageCount === 0 ? '' : String(this.currentPageIndex + 1);

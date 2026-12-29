@@ -77,6 +77,18 @@ function legacy(bytes: Uint8Array): string {
     .decoder.decode(bytes);
 }
 
+function utf8Evidence(diagnostic: string): { intact: number; broken: number } {
+  let intact = 0;
+  let broken = 0;
+  for (let i = 0; i < diagnostic.length; i++) {
+    const code = diagnostic.charCodeAt(i);
+    if (code === 0xfffd) broken++;
+    // Count each non-ASCII scalar once, including a surrogate pair.
+    else if (code > 0x7f && (code < 0xdc00 || code > 0xdfff)) intact++;
+  }
+  return { intact, broken };
+}
+
 function unmarked(bytes: Uint8Array): string {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
@@ -84,8 +96,7 @@ function unmarked(bytes: Uint8Array): string {
     // Diagnostic only. Do not turn a few broken characters in an otherwise
     // valid multibyte stream into mojibake by guessing a legacy encoding.
     const diagnostic = new TextDecoder().decode(bytes);
-    const broken = count(diagnostic, /\ufffd/gu);
-    const intact = count(diagnostic, /[^\p{ASCII}\ufffd]/gu);
+    const { broken, intact } = utf8Evidence(diagnostic);
     // A single final replacement after an otherwise valid prefix suggests
     // truncation if the prefix or the partial character was multibyte. A
     // lone high byte after ASCII is also common in legacy text (e.g. café).

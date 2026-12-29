@@ -2546,9 +2546,11 @@ describe('TXT reader in a vault', () => {
       corrupt: false,
     };
     Object.defineProperty(file.stat, 'size', { get: () => state.bytes.byteLength });
-    vi.spyOn(vault, 'readBinary').mockImplementation(async (f) =>
-      f === file ? state.bytes.slice().buffer : state.copy.slice().buffer,
-    );
+    const read = vi
+      .spyOn(vault, 'readBinary')
+      .mockImplementation(async (f) =>
+        f === file ? state.bytes.slice().buffer : state.copy.slice().buffer,
+      );
     const write = vi.spyOn(vault, 'modifyBinary').mockImplementation(async (f, data) => {
       expect(f).toBe(file);
       state.bytes = new Uint8Array(data).slice();
@@ -2578,7 +2580,7 @@ describe('TXT reader in a vault', () => {
         },
       };
     };
-    return { path, file, state, write, create, plugin, open };
+    return { path, file, state, read, write, create, plugin, open };
   }
 
   it('loads a legacy story without saving, then commits the edited UTF-8 bytes and reopens them', async () => {
@@ -2620,6 +2622,46 @@ describe('TXT reader in a vault', () => {
     await tab.close();
     r.plugin.unload();
   });
+
+  it.each(['first read', 'retry', 'retry with changed mtime'])(
+    'preserves a conflicting change on the %s',
+    async (when) => {
+      const r = await fixture();
+      const tab = await r.open();
+      const external = new Uint8Array(r.state.bytes.length).fill(65);
+      const { read } = r;
+      const replace = () => {
+        Object.assign(r.state, { bytes: external });
+        r.file.stat.mtime++;
+      };
+      if (when === 'first read') {
+        read.mockImplementationOnce(async () => {
+          replace();
+          return external.slice().buffer;
+        });
+      } else {
+        r.write.mockImplementationOnce(async () => {
+          // Restoration checks the preimage, then the adapter reconciles it.
+          read
+            .mockResolvedValueOnce(r.state.bytes.slice().buffer)
+            .mockResolvedValueOnce(r.state.bytes.slice().buffer)
+            .mockImplementationOnce(async () => {
+              if (when === 'retry') Object.assign(r.state, { bytes: external });
+              else replace();
+              return external.slice().buffer;
+            });
+          throw new Error('Locked');
+        });
+      }
+      tab.cm.dispatch({ changes: { from: 6, insert: ' B' } });
+      await expect(tab.controller.saveDocument()).rejects.toThrow();
+      expect(new TextDecoder().decode(r.state.copy)).toBe('Привет B\r\n1');
+      expect(r.state.bytes).toEqual(external);
+      expect(r.write).toHaveBeenCalledTimes(when === 'first read' ? 0 : 1);
+      await tab.close();
+      r.plugin.unload();
+    },
+  );
 
   it('preserves both edits if the external write arrives before readback', async () => {
     const r = await fixture();
