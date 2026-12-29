@@ -38,6 +38,7 @@ function highlights(win: {
 
 interface Events {
   readonly writable: boolean;
+  allowHighlight(range: Range): boolean;
   readonly strict?: boolean;
   selection(value: TextSelection | null): void;
   focus(id: string | null, position: { x: number; y: number }, touch: boolean): boolean;
@@ -285,6 +286,7 @@ export class ChapterMarks {
     if (current === null ? !active.retained : !sameRange(current, active.range)) {
       return null;
     }
+    if (!this.events.allowHighlight(active.range)) return null;
     return { source: this.source, ...offsets(active.range) };
   }
 

@@ -119,6 +119,27 @@ it('verifies position checkpoints without parsing the same HTML on close or read
   }
 });
 
+it('reuses verified generated wrappers on readback but detects a modified wrapper', async () => {
+  const session = await fixture().open();
+  const save = session.createNativeEditableSession(vi.fn());
+  const parse = vi.spyOn(DOMParser.prototype, 'parseFromString');
+  try {
+    save.edit([mark]);
+    const prepared = await save.prepare(1, signal);
+    await save.verify(prepared.bytes.slice(), signal);
+    // One source probe and one independent validation of the rendered file.
+    expect(parse).toHaveBeenCalledTimes(2);
+    const raw = new TextDecoder().decode(prepared.bytes);
+    await expect(
+      save.verify(encoder.encode(raw.replace('#abcdef', '#ff0000')), signal),
+    ).rejects.toThrow();
+    expect(parse.mock.calls.length).toBeGreaterThan(2);
+  } finally {
+    parse.mockRestore();
+    await session.close();
+  }
+});
+
 it('retains the comment without targeting a duplicate at the stale offset', async () => {
   const paragraph = `<p>${'a'.repeat(30)}target${'b'.repeat(30)}</p>`;
   const { open, readBinary } = fixture(paragraph);

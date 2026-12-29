@@ -101,7 +101,7 @@ function verifySource(
   if (data.marks.length === 0) {
     check(html === marked && doc.querySelector('[data-abyss-id]') === null);
   } else {
-    check(renderFragments({ html, project, doc: clean }, data.marks, doc) === marked);
+    check(renderFragments({ html, project, doc: clean }, data.marks, () => doc) === marked);
   }
   return { html, clean };
 }
@@ -113,6 +113,7 @@ export class HtmlSource {
   private readonly html: string;
   private readonly marked: string;
   private readonly saved: string;
+  private rendered?: { marked: string; saved: string };
 
   constructor(
     bytes: Uint8Array,
@@ -130,13 +131,13 @@ export class HtmlSource {
       if (index >= 0) {
         data = decode(comment);
       }
-      // Check the actual UTF-8 readback including BOM, markup and ordered
-      // annotations. Only the canonical terminal position may differ.
+      // Reuse a projection only after matching the actual UTF-8 readback
+      // against a verified input or output, including BOM and ordered marks.
       if (previous?.matches(this.bom, marked, data, project) === true) {
         this.html = previous.html;
-        this.marked = previous.marked;
+        this.marked = marked;
         this.doc = previous.doc;
-        this.saved = previous.saved;
+        this.saved = JSON.stringify(data.marks);
         this.state = { ...data, marksWritable: true, positionWritable: true };
         return;
       }
@@ -156,12 +157,11 @@ export class HtmlSource {
   }
 
   private matches(bom: string, marked: string, data: ReaderData, project: Project): boolean {
+    if (!this.state.marksWritable || this.project !== project || this.bom !== bom) return false;
+    const saved = JSON.stringify(data.marks);
     return (
-      this.state.marksWritable &&
-      this.project === project &&
-      this.bom === bom &&
-      this.marked === marked &&
-      this.saved === JSON.stringify(data.marks)
+      (this.saved === saved && this.marked === marked) ||
+      (this.rendered?.saved === saved && this.rendered.marked === marked)
     );
   }
 
@@ -175,11 +175,17 @@ export class HtmlSource {
     }
     const comment = encode(position, marks);
     let html = this.marked;
-    if (this.saved !== JSON.stringify(marks)) {
+    const saved = JSON.stringify(marks);
+    if (this.saved !== saved) {
       html =
         marks.length === 0
           ? this.html
-          : renderFragments({ html: this.html, project: this.project, doc: this.doc }, marks);
+          : renderFragments(
+              { html: this.html, project: this.project, doc: this.doc },
+              marks,
+              (marked) => terminal(marked, comment, this.project),
+            );
+      if (marks.length > 0) this.rendered = { marked: html, saved };
     }
     return new TextEncoder().encode(this.bom + html + comment);
   }

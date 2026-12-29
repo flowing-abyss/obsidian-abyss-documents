@@ -126,7 +126,12 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     return this.focuses.subscribe(listener);
   }
 
-  attach(doc: Document, index: number, outerFrame: HTMLIFrameElement): void {
+  attach(
+    doc: Document,
+    index: number,
+    outerFrame: HTMLIFrameElement,
+    allowHighlight: (range: Range) => boolean = () => true,
+  ): void {
     if (this.destroyed) {
       return;
     }
@@ -136,6 +141,7 @@ export class BookAnnotations implements AnnotationEditor, AnnotationInteraction 
     }
     this.chapter?.destroy();
     this.chapter = new ChapterMarks(doc, section.id, outerFrame, {
+      allowHighlight,
       writable: this.writable,
       strict: section.sourceText !== undefined,
       selection: (selection) => {

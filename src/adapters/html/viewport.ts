@@ -67,6 +67,40 @@ function install(doc: Document, source: Document): void {
   root.setProperty('overflow-y', 'auto', 'important');
 }
 
+function containsUnsupportedText(range: Range): boolean {
+  const node = range.commonAncestorContainer;
+  const parent = node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement;
+  if (parent === null) return true;
+  const excluded = 'svg,math,select,textarea';
+  if (parent.closest(excluded) !== null) return true;
+  return Array.from(parent.querySelectorAll(excluded)).some(
+    (element) => range.intersectsNode(element) && element.textContent.trim() !== '',
+  );
+}
+
+function observeLoads(doc: Document, signal: AbortSignal, layout: () => void): void {
+  const win = doc.defaultView;
+  if (win === null) return;
+  let pending: number | undefined;
+  doc.addEventListener(
+    'load',
+    () => {
+      pending ??= win.requestAnimationFrame(() => {
+        pending = undefined;
+        layout();
+      });
+    },
+    { capture: true, signal },
+  );
+  signal.addEventListener(
+    'abort',
+    () => {
+      if (pending !== undefined) win.cancelAnimationFrame(pending);
+    },
+    { once: true },
+  );
+}
+
 function shortcut(event: KeyboardEvent, frame: HTMLIFrameElement): void {
   const { key, code, ctrlKey, metaKey, altKey, shiftKey, repeat } = event;
   const owner = frame.ownerDocument.defaultView;
@@ -300,7 +334,7 @@ export class HtmlViewport implements DocumentViewport {
         abort: new win.AbortController(),
       };
       this.surface = surface;
-      this.marks.attach(doc, 0, frame);
+      this.marks.attach(doc, 0, frame, (range) => this.allowHighlight(range));
       this.bind(surface);
       if (this.options.start !== null) await this.goTo(this.options.start, { passive: true });
       else this.layout();
@@ -309,6 +343,16 @@ export class HtmlViewport implements DocumentViewport {
       await this.destroy();
       throw cause;
     }
+  }
+
+  private allowHighlight(range: Range): boolean {
+    if (!containsUnsupportedText(range)) return true;
+    this.emit({
+      type: 'reader-error',
+      message: 'Select the article text without graphics, formulas or form fields.',
+      cause: new Error('Unsupported HTML highlight range.'),
+    });
+    return false;
   }
 
   private guard(action: () => void): void {
@@ -355,7 +399,7 @@ export class HtmlViewport implements DocumentViewport {
     // Obsidian may detach the iframe before the last scroll event and onUnloadFile.
     doc.defaultView?.addEventListener('pagehide', scroll, options);
     doc.defaultView?.addEventListener('resize', layout, options);
-    doc.addEventListener('load', layout, { ...options, capture: true });
+    observeLoads(doc, abort.signal, layout);
     // Cross-document observations can leave pending resize notifications
     // when the tab detaches. Each target belongs to its own window.
     for (const target of [frame, doc.body]) {

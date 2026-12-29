@@ -237,7 +237,7 @@ function verifyDom(doc: Document, parts: Fragment[], clean: Document): void {
 export function renderFragments(
   publication: Publication,
   marks: readonly EpubMark[],
-  input?: Document,
+  inspect: (marked: string) => Document,
 ): string {
   const chars = Array.from(publication.doc.body.textContent);
   const runs = spans(chars, marks);
@@ -257,6 +257,6 @@ export function renderFragments(
   }
   const html = chunks.join('') + publication.html.slice(previous);
   check(stripFragments(html) === publication.html);
-  verifyDom(input ?? publication.project(html), parts, publication.doc);
+  verifyDom(inspect(html), parts, publication.doc);
   return html;
 }

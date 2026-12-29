@@ -57,7 +57,7 @@ function setup(start: TextLocation | null = null, writable = true) {
   });
   const layout = { height: 1100, top: 412, width: 500, clientHeight: 100 };
   const attach = marks.attach.bind(marks);
-  const attached = vi.spyOn(marks, 'attach').mockImplementation((doc, index, frame) => {
+  const attached = vi.spyOn(marks, 'attach').mockImplementation((doc, index, frame, allow) => {
     const win = doc.defaultView;
     if (win === null) throw new Error();
     Object.defineProperties(doc.documentElement, {
@@ -86,7 +86,7 @@ function setup(start: TextLocation | null = null, writable = true) {
         },
       },
     });
-    attach(doc, index, frame);
+    attach(doc, index, frame, allow);
   });
   const mount = async () => {
     await view.mount(host);
@@ -138,7 +138,7 @@ it('mounts a restricted copy, replays progress and frees the frame', async () =>
   expect(view.readingAnchor).toBeNull();
   expect(events).toHaveBeenCalledWith({ type: 'reading-progress', fraction: 0, chapter: 'Here' });
   expect(events).toHaveBeenCalledWith({ type: 'reading-position', location: view.resumeLocation });
-  expect(attached).toHaveBeenCalledWith(doc, 0, frame);
+  expect(attached).toHaveBeenCalledWith(doc, 0, frame, expect.any(Function));
   view.focus();
   expect(document.activeElement).toBe(frame);
   await view.destroy();
@@ -170,9 +170,11 @@ it('samples real motion in Unicode scalars and preserves the exact anchor during
   expect(second.root.scrollTop).toBe(700);
   restored.layout.top = 812;
   second.doc.body.dispatchEvent(new Event('load'));
-  expect(second.root.scrollTop).toBe(800);
+  await vi.waitFor(() => {
+    expect(second.root.scrollTop).toBe(800);
+  });
   expect(restored.view.readingAnchor).toBeNull();
-  second.root.scrollTop = 300;
+  Object.assign(second.root, { scrollTop: 300 });
   second.doc.body.dispatchEvent(new Event('load'));
   expect(second.root.scrollTop).toBe(300);
   expect(parseHtmlPosition(restored.view.readingAnchor?.address ?? '')?.fraction).toBeCloseTo(0.3);
@@ -233,6 +235,47 @@ it('turns, reveals internal links and marks, and finds text without scrolling on
   expect(root.scrollTop).toBe(400);
   expect(view.annotationInteraction).toBe(marks);
   await expect(view.goTo(point('mark:missing'))).rejects.toThrow();
+});
+
+it('batches image loads within a frame and cancels outstanding work on close', async () => {
+  const { mount, view, marks } = setup();
+  const { doc } = await mount();
+  const update = vi.spyOn(marks, 'positionComments');
+  for (let i = 0; i < 60; i++) doc.body.dispatchEvent(new Event('load'));
+  expect(update).not.toHaveBeenCalled();
+  await vi.waitFor(() => {
+    expect(update).toHaveBeenCalledOnce();
+  });
+  doc.body.dispatchEvent(new Event('load'));
+  await view.destroy();
+  expect(update).toHaveBeenCalledOnce();
+});
+
+it('keeps unsupported SVG text out of the save queue', async () => {
+  const { mount, view, events, save, marks } = setup();
+  const edit = vi.spyOn(save, 'edit');
+  const { doc } = await mount();
+  const paragraph = doc.querySelector('p') ?? doc.body;
+  const graphic = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  const text = doc.createElementNS(graphic.namespaceURI, 'text');
+  text.textContent = 'diagram';
+  graphic.append(text);
+  paragraph.append(graphic);
+  const selections: TextSelection[] = [];
+  view.selectionObserver.onSelection((s) => {
+    if (s !== null) selections.push(s);
+  });
+  const range = doc.createRange();
+  range.selectNodeContents(paragraph);
+  doc.getSelection()?.addRange(range);
+  doc.dispatchEvent(new Event('selectionchange'));
+  const selection = selections[0];
+  if (selection === undefined) throw new Error();
+  await expect(
+    marks.commitSelection(selection.token, { kind: 'highlight', color: '#abcdef' }),
+  ).resolves.toBe('dismissed');
+  expect(edit).not.toHaveBeenCalled();
+  expect(events).toHaveBeenCalledWith(expect.objectContaining({ type: 'reader-error' }));
 });
 
 it('bridges selection to the existing editor', async () => {
@@ -579,6 +622,9 @@ it.each(['mount', 'load'])(
       expect(root.scrollTop).toBe(0);
       ready = true;
       doc.body.dispatchEvent(new Event('load'));
+      await vi.waitFor(() => {
+        expect(doc.querySelector('main')?.scrollTop).toBe(500);
+      });
     }
     expect(doc.querySelector('main')?.style.height).toBe('100vh');
     expect(doc.querySelector('main')?.scrollTop).toBe(500);
