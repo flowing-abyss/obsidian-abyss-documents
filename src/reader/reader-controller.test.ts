@@ -1,5 +1,11 @@
 import { Menu, type TFile } from 'obsidian';
-import { App, TFile as MockTFile, Notice } from 'obsidian-test-mocks/obsidian';
+import {
+  App,
+  TFile as MockTFile,
+  Notice,
+  Scope,
+  WorkspaceLeaf,
+} from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
 import { StaleAnnotationCacheReadError, type AnnotationCache } from '../annotation-cache.js';
 import type {
@@ -43,6 +49,7 @@ import {
 } from '../reader-performance.js';
 import { AnnotationProjection, type AnnotationProjectionRow } from './annotation-projection.js';
 import type { AnnotationTransferService } from './annotation-transfer.js';
+import { AbyssDocumentView } from './document-view.js';
 import {
   ReaderController,
   type ReaderProfileState,
@@ -9884,13 +9891,19 @@ describe('annotation editor checkpoints', () => {
     r.host.remove();
   });
 
-  it('reports a shared manual save and editor close failure only once', async () => {
+  it('reports a failed Mod+S write only once across the view, scheduler and editor close', async () => {
     const r = await editComment();
     const notice = vi.spyOn(Notice.prototype, 'constructor__');
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const pending = deferred<{ token: BaseToken }>();
     r.write.mockReturnValueOnce(pending.promise);
-    const saving = r.controller.saveDocument();
+    const register = vi.spyOn(Scope.prototype, 'register');
+    const leaf = WorkspaceLeaf.create2__(App.createConfigured__()).asOriginalType3__();
+    const view = new AbyssDocumentView(leaf, { createController: () => r.controller });
+    view.file = r.file;
+    const save = register.mock.calls.find(([, key]) => key === 's')?.[2];
+    if (save === undefined) throw new Error('Missing Mod+S callback');
+    expect(save(new KeyboardEvent('keydown'), {} as never)).toBe(false);
     await vi.waitFor(() => {
       expect(r.write).toHaveBeenCalledOnce();
     });
@@ -9898,7 +9911,9 @@ describe('annotation editor checkpoints', () => {
     await waitForAnimationFrame();
     const cause = new Error('readback failed');
     pending.reject(cause);
-    await expect(saving).rejects.toBe(cause);
+    await vi.waitFor(() => {
+      expect(r.controller.annotationSaveLifecycleSnapshot()?.paused).toBe(true);
+    });
     await waitForAnimationFrame();
     expect(notice).toHaveBeenCalledOnce();
     expect(log).toHaveBeenCalledExactlyOnceWith(expect.any(String), { path: r.file.path, cause });
@@ -9908,6 +9923,7 @@ describe('annotation editor checkpoints', () => {
       expect(r.controller.annotationSaveLifecycleSnapshot()?.paused).toBe(false);
     });
     await r.controller.close();
+    view.unload();
     r.host.remove();
   });
 

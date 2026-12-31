@@ -55,7 +55,7 @@ export interface ReaderViewController {
   canSaveDocument?(): boolean;
   savesPositionOnly?(): boolean;
   editsText?(): boolean;
-  saveDocument(): Promise<void>;
+  saveDocument(includePosition?: boolean, source?: 'view'): Promise<void>;
 }
 
 export interface AbyssDocumentViewServices {
@@ -466,7 +466,7 @@ export class AbyssDocumentView extends FileView {
 
   private async saveAtBoundary(): Promise<void> {
     try {
-      await this.controller.saveDocument();
+      await this.controller.saveDocument(true, 'view');
     } catch (cause) {
       // Text failures are already reported by the scheduler. Resolving a
       // conflict by reloading also ends that save without a new write.

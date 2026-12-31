@@ -762,7 +762,7 @@ export class ReaderController {
       annotationInteractionOf(this.viewport)?.commitNativeTextEdit?.();
   }
 
-  async saveDocument(includePosition = true): Promise<void> {
+  async saveDocument(includePosition = true, source?: 'view'): Promise<void> {
     if (!this.canSaveDocument()) return;
     this.flushText();
     if (this.deletingRows.size > 0) await this.deletionQueue;
@@ -779,15 +779,19 @@ export class ReaderController {
         this.positionTimer?.retryFailedMotion();
         this.queueReadingPosition();
       }
-      await this.flushManualSave();
+      await this.flushManualSave(source);
     } finally {
       this.manualSaveOverrideDepth -= 1;
     }
   }
 
-  private async flushManualSave(): Promise<void> {
-    if (this.editsText() && this.autosave?.isPaused === true) await this.autosave.retry();
-    else await this.autosave?.flush();
+  private async flushManualSave(source?: 'view'): Promise<void> {
+    const scheduler = this.autosave;
+    if (scheduler === null) return;
+    const write = this.editsText() && scheduler.isPaused ? scheduler.retry() : scheduler.flush();
+    // The scheduler reports failed writes. Programmatic callers still need the rejection.
+    if (source === 'view') await write.catch(() => undefined);
+    else await write;
   }
 
   setAnnotationLoadTestFault(fault: AnnotationLoadTestFault | null): void {
