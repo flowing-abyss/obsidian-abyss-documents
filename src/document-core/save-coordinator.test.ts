@@ -217,6 +217,24 @@ describe('DocumentSaveCoordinator', () => {
     expect(second.prepare).toHaveBeenCalledOnce();
   });
 
+  it('pins overwrite approval at enqueue while preparing from the original base', async () => {
+    const native = source(1);
+    const write = vi.fn(async () => verified());
+    const coordinator = new DocumentSaveCoordinator({ write }, vi.fn());
+    const overwrite = { ...tokenB };
+    const save = coordinator.save(
+      { source: native, revision: 1, path: 'Guide.pdf', baseToken: tokenA, overwrite },
+      new AbortController().signal,
+    );
+    overwrite.mtime++;
+    await save;
+    expect(write).toHaveBeenCalledWith(expect.objectContaining({ expected: tokenB }));
+    expect(native.commit).toHaveBeenCalledWith(
+      expect.objectContaining({ baseToken: tokenA }),
+      tokenB,
+    );
+  });
+
   it('uses one prepared native snapshot for a retry after a vault failure', async () => {
     const native = source(1);
     const write = vi

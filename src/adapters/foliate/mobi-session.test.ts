@@ -5,7 +5,7 @@ import {
   SaveConflictError,
 } from '../../document-core/save-coordinator.js';
 import { readerFeatures } from '../../reader/reader-features.js';
-import { BinaryWriteBoundary } from '../binary-write-boundary.js';
+import { baseTokenFor, BinaryWriteBoundary } from '../binary-write-boundary.js';
 import { mobiFormat } from './book-format.js';
 import { mobiFixture } from './mobi-fixture.test-support.js';
 import { MobiSource } from './mobi-source.js';
@@ -35,9 +35,11 @@ function setup(initial: Uint8Array = fixture(), path = 'Небо.MOBI') {
   if (!(item instanceof TFile)) throw new Error('Missing fixture');
   const file = item.asOriginalType2__();
   let bytes = initial;
+  file.stat.size = bytes.byteLength;
   const readBinary = vi.fn(async () => Uint8Array.from(bytes).buffer);
   const modifyBinary = vi.fn(async (_file: unknown, data: ArrayBuffer) => {
     bytes = new Uint8Array(data);
+    file.stat.size = bytes.byteLength;
   });
   const vault = { readBinary, modifyBinary, getFileByPath: () => file };
   const adapter = new MobiAdapter(vault);
@@ -48,14 +50,14 @@ function setup(initial: Uint8Array = fixture(), path = 'Небо.MOBI') {
   async function editor() {
     const session = await open();
     const save = session.createNativeEditableSession(vi.fn());
-    const flush = () =>
+    const flush = async () =>
       coordinator.save(
         {
           source: save,
           path,
           baseToken: save.baseToken,
           revision: save.pendingRevision,
-          overwrite: true,
+          overwrite: await baseTokenFor(bytes, file.stat.mtime),
         },
         signal,
       );
@@ -70,6 +72,7 @@ function setup(initial: Uint8Array = fixture(), path = 'Небо.MOBI') {
     bytes: () => bytes,
     replace: (next: Uint8Array) => {
       bytes = next;
+      file.stat.size = bytes.byteLength;
     },
   };
 }

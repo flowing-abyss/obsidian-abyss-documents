@@ -1,7 +1,10 @@
 import type { FileStats, TFile, Vault } from 'obsidian';
 import { App, TFile as MockTFile } from 'obsidian-test-mocks/obsidian';
 import { describe, expect, it, vi } from 'vitest';
-import { SaveConflictError } from '../../document-core/save-coordinator.js';
+import {
+  DocumentSaveCoordinator,
+  SaveConflictError,
+} from '../../document-core/save-coordinator.js';
 import {
   beginPluginActivation,
   endPluginActivation,
@@ -20,6 +23,7 @@ function file(mtime = 10): TFile {
 function fixture(initial = new Uint8Array([1, 2, 3, 4])) {
   let bytes = Uint8Array.from(initial);
   const source = file();
+  source.stat.size = bytes.byteLength;
   const vault = {
     getFileByPath: vi.fn(() => source),
     readBinary: vi.fn(async () => bytes.slice().buffer),
@@ -42,6 +46,18 @@ function fixture(initial = new Uint8Array([1, 2, 3, 4])) {
     source,
     vault,
   };
+}
+
+function recoveryFixture() {
+  const test = fixture();
+  const signal = new AbortController().signal;
+  const failure = new SaveVerificationError({
+    path: test.source.path,
+    stage: 'readback',
+    preimage: Uint8Array.of(0),
+    preparedBytes: test.bytes,
+  });
+  return { test, signal, failure };
 }
 
 describe('PdfWriteBoundary', () => {
@@ -105,6 +121,7 @@ describe('PdfWriteBoundary', () => {
     const test = fixture(new Uint8Array(8 * 1024 * 1024));
     const expected = await baseTokenFor(test.bytes, 10);
     const prepared = new Uint8Array(8 * 1024 * 1024).fill(1);
+    const digest = vi.spyOn(crypto.subtle, 'digest');
 
     await test.boundary.write({
       path: test.source.path,
@@ -116,6 +133,7 @@ describe('PdfWriteBoundary', () => {
     });
 
     expect(test.vault.readBinary).toHaveBeenCalledTimes(2);
+    expect(digest).toHaveBeenCalledTimes(3);
     expect(test.vault.modifyBinary).toHaveBeenCalledWith(test.source, prepared.buffer);
     expect(readerPerformanceSnapshot().counters.maxConcurrentWrites).toBe(1);
   });
@@ -139,6 +157,89 @@ describe('PdfWriteBoundary', () => {
       }),
     ).rejects.toBe(busy);
     expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+  });
+
+  it('rejects a different file installed at the same path by the last peer check', async () => {
+    const test = fixture();
+    const expected = await baseTokenFor(test.bytes, 10);
+    await expect(
+      test.boundary.write({
+        path: test.source.path,
+        expected,
+        bytes: Uint8Array.of(9),
+        overwrite: false,
+        signal: new AbortController().signal,
+        verifyPdf: vi.fn(),
+        beforeWrite: () => {
+          vi.mocked(test.vault.getFileByPath).mockReturnValue(file());
+        },
+      }),
+    ).rejects.toBeInstanceOf(SaveConflictError);
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+  });
+
+  it('publishes the sealed bytes if the last peer check changes the caller buffer', async () => {
+    const test = fixture();
+    const bytes = Uint8Array.of(9);
+    await test.boundary.write({
+      path: test.source.path,
+      expected: await baseTokenFor(test.bytes, 10),
+      bytes,
+      overwrite: false,
+      signal: new AbortController().signal,
+      verifyPdf: vi.fn(),
+      beforeWrite: () => {
+        bytes[0] = 7;
+      },
+    });
+    expect(test.bytes).toEqual(Uint8Array.of(9));
+  });
+
+  it('honors cancellation from the last peer check before modifying the file', async () => {
+    const test = fixture();
+    const abort = new AbortController();
+    await expect(
+      test.boundary.write({
+        path: test.source.path,
+        expected: await baseTokenFor(test.bytes, 10),
+        bytes: Uint8Array.of(9),
+        overwrite: false,
+        signal: abort.signal,
+        verifyPdf: vi.fn(),
+        beforeWrite: () => {
+          abort.abort();
+        },
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+  });
+
+  it('refuses another change after overwrite approval even with the same size and timestamp', async () => {
+    const test = fixture();
+    const coordinator = new DocumentSaveCoordinator(test.boundary, vi.fn());
+    const baseToken = await baseTokenFor(test.bytes, 10);
+    const signal = new AbortController().signal;
+    const source = {
+      prepare: vi.fn(async () => ({ revision: 1, bytes: Uint8Array.of(9), baseToken })),
+      commit: vi.fn(),
+    };
+    const request = { path: test.source.path, source, baseToken, revision: 1 };
+    test.bytes = Uint8Array.of(5);
+    const conflict = await coordinator.save(request, signal).catch((cause: unknown) => cause);
+    if (!(conflict instanceof SaveConflictError)) throw new Error('Expected conflict');
+    test.bytes[0] = 6;
+    await expect(
+      coordinator.save({ ...request, overwrite: conflict.actual }, signal),
+    ).rejects.toMatchObject({
+      expected: conflict.actual,
+      actual: await baseTokenFor(Uint8Array.of(6), 11),
+    });
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+    expect(test.bytes).toEqual(Uint8Array.of(6));
+    expect(source.commit).not.toHaveBeenCalled();
+    await coordinator.save({ ...request, overwrite: await baseTokenFor(test.bytes, 11) }, signal);
+    expect(source.prepare).toHaveBeenCalledOnce();
+    expect(test.bytes).toEqual(Uint8Array.of(9));
   });
 
   it('rejects a foreign pre-write value before modifying the PDF', async () => {
@@ -181,6 +282,64 @@ describe('PdfWriteBoundary', () => {
 
     expect(test.vault.modifyBinary).not.toHaveBeenCalled();
   });
+
+  it.each(['replaced', 'touched'])(
+    'does not commit or roll back a file %s while reopening',
+    async (change) => {
+      const test = fixture();
+      await expect(
+        test.boundary.write({
+          path: test.source.path,
+          expected: await baseTokenFor(test.bytes, 10),
+          bytes: Uint8Array.of(9),
+          overwrite: false,
+          signal: new AbortController().signal,
+          verifyPdf: async () => {
+            if (change === 'replaced') vi.mocked(test.vault.getFileByPath).mockReturnValue(file());
+            else test.source.stat.mtime++;
+          },
+        }),
+      ).rejects.toMatchObject({
+        stage: 'parser-reopen',
+        restored: false,
+        restoreCause: expect.any(SaveConflictError) as unknown,
+      });
+      expect(test.vault.modifyBinary).toHaveBeenCalledOnce();
+      expect(test.bytes).toEqual(Uint8Array.of(9));
+    },
+  );
+
+  it.each([false, true])(
+    'never adopts a mutated vault input as the prepared revision (reject=%s)',
+    async (reject) => {
+      const test = fixture();
+      const bytes = Uint8Array.of(9);
+      vi.mocked(test.vault.modifyBinary).mockImplementationOnce(async (_file, next) => {
+        const input = new Uint8Array(next);
+        input[0] = 7;
+        test.bytes = input;
+        if (reject) throw new Error('write rejected');
+      });
+      await expect(
+        test.boundary.write({
+          path: test.source.path,
+          expected: await baseTokenFor(test.bytes, 10),
+          bytes,
+          overwrite: false,
+          signal: new AbortController().signal,
+          verifyPdf: vi.fn(),
+        }),
+      ).rejects.toMatchObject({
+        stage: reject ? 'write' : 'readback',
+        restored: false,
+        preparedBytes: Uint8Array.of(9),
+        restoreCause: expect.any(SaveConflictError) as unknown,
+      });
+      expect(test.vault.modifyBinary).toHaveBeenCalledOnce();
+      expect(test.bytes).toEqual(Uint8Array.of(7));
+      expect(bytes).toEqual(Uint8Array.of(9));
+    },
+  );
 
   it('retains independent preimage and prepared bytes when the write throws', async () => {
     const test = fixture();
@@ -400,10 +559,12 @@ describe('PdfWriteBoundary', () => {
     const expected = await baseTokenFor(test.bytes, 10);
     const hashCause = new Error('hash unavailable');
     const digest = crypto.subtle.digest.bind(crypto.subtle);
-    let digestCalls = 0;
+    let rejected = false;
     vi.spyOn(crypto.subtle, 'digest').mockImplementation((algorithm, data) => {
-      digestCalls += 1;
-      if (digestCalls === 2) return Promise.reject(hashCause);
+      if (!rejected && vi.mocked(test.vault.modifyBinary).mock.calls.length > 0) {
+        rejected = true;
+        return Promise.reject(hashCause);
+      }
       return digest(algorithm, data);
     });
 
@@ -453,6 +614,69 @@ describe('PdfWriteBoundary', () => {
       ),
     ).resolves.toMatchObject({ byteSize: 4 });
     expect([...test.bytes]).toEqual([...preimage]);
+  });
+
+  it.each(['inspection', 'approval'])('refuses a replacement during recovery %s', async (step) => {
+    const { test, signal, failure } = recoveryFixture();
+    const current =
+      step === 'approval' ? await test.boundary.inspectRecovery(failure, signal) : undefined;
+    vi.mocked(test.vault.readBinary).mockImplementationOnce(async () => {
+      vi.mocked(test.vault.getFileByPath).mockReturnValue(file());
+      return test.bytes.slice().buffer;
+    });
+    await expect(
+      current === undefined
+        ? test.boundary.inspectRecovery(failure, signal)
+        : test.boundary.recover(failure, current, vi.fn(), signal),
+    ).rejects.toBeInstanceOf(SaveConflictError);
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
+  });
+
+  it('rejects a recovery write mutated by the vault even when its readback parses', async () => {
+    const { test, signal, failure } = recoveryFixture();
+    const current = await test.boundary.inspectRecovery(failure, signal);
+    vi.mocked(test.vault.modifyBinary).mockImplementationOnce(async (_file, next) => {
+      const input = new Uint8Array(next);
+      input[0] = 7;
+      test.bytes = input;
+    });
+    await expect(test.boundary.recover(failure, current, vi.fn(), signal)).rejects.toMatchObject({
+      stage: 'readback',
+    });
+    expect(failure.preimage).toEqual(Uint8Array.of(0));
+  });
+
+  it('rejects explicit recovery if the parser reopens a superseded revision', async () => {
+    const { test, signal, failure } = recoveryFixture();
+    const current = await test.boundary.inspectRecovery(failure, signal);
+    const verify = async () => {
+      test.bytes = Uint8Array.of(7);
+    };
+    await expect(test.boundary.recover(failure, current, verify, signal)).rejects.toBeInstanceOf(
+      SaveConflictError,
+    );
+    expect(test.bytes).toEqual(Uint8Array.of(7));
+  });
+
+  it('does not confirm a rollback when the file changes as the preimage reopens', async () => {
+    const test = fixture();
+    await expect(
+      test.boundary.write({
+        path: test.source.path,
+        expected: await baseTokenFor(test.bytes, 10),
+        bytes: Uint8Array.of(9),
+        overwrite: false,
+        signal: new AbortController().signal,
+        verifyPdf: async (readback) => {
+          if (readback[0] === 9) throw new Error('invalid PDF');
+          vi.mocked(test.vault.getFileByPath).mockReturnValue(file());
+        },
+      }),
+    ).rejects.toMatchObject({
+      stage: 'parser-reopen',
+      restored: false,
+      restoreCause: expect.any(SaveConflictError) as unknown,
+    });
   });
 
   it('does not expose mutable references to retained recovery authority bytes', () => {
@@ -552,7 +776,7 @@ describe('PdfWriteBoundary', () => {
     ).rejects.toMatchObject({ stage: 'pre-write', cause: prewriteCause });
   });
 
-  it('supports explicit overwrite and reports missing and aborted paths', async () => {
+  it('rejects blind overwrite and reports missing and aborted paths', async () => {
     const test = fixture();
     const foreignExpected = { sha256: 'f'.repeat(64), byteSize: 99, mtime: 1 };
     await expect(
@@ -564,7 +788,8 @@ describe('PdfWriteBoundary', () => {
         verifyPdf: vi.fn(async () => undefined),
         signal: new AbortController().signal,
       }),
-    ).resolves.toMatchObject({ token: { byteSize: 3 } });
+    ).rejects.toBeInstanceOf(SaveConflictError);
+    expect(test.vault.modifyBinary).not.toHaveBeenCalled();
 
     const missing = fixture();
     missing.vault.getFileByPath = vi.fn(() => null);

@@ -5,7 +5,7 @@ import {
   SaveConflictError,
 } from '../../document-core/save-coordinator.js';
 import { readerFeatures } from '../../reader/reader-features.js';
-import { BinaryWriteBoundary } from '../binary-write-boundary.js';
+import { baseTokenFor, BinaryWriteBoundary } from '../binary-write-boundary.js';
 import { Fb2Adapter } from './session.js';
 
 const signal = new AbortController().signal;
@@ -31,9 +31,11 @@ function setup(initial: string | Uint8Array = xml) {
   if (!(item instanceof TFile)) throw new Error('Missing fixture');
   const file = item.asOriginalType2__();
   let bytes: Uint8Array = typeof initial === 'string' ? encode(initial) : initial;
+  file.stat.size = bytes.byteLength;
   const readBinary = vi.fn(async () => Uint8Array.from(bytes).buffer);
   const modifyBinary = vi.fn(async (_file: unknown, data: ArrayBuffer) => {
     bytes = new Uint8Array(data);
+    file.stat.size = bytes.byteLength;
   });
   const vault = { readBinary, modifyBinary, getFileByPath: () => file };
   const adapter = new Fb2Adapter(vault);
@@ -44,14 +46,14 @@ function setup(initial: string | Uint8Array = xml) {
   async function editor() {
     const session = await open();
     const save = session.createNativeEditableSession(vi.fn());
-    const flush = (overwrite = false) =>
+    const flush = async (overwrite = false) =>
       coordinator.save(
         {
           source: save,
           path,
           baseToken: save.baseToken,
           revision: save.pendingRevision,
-          overwrite,
+          ...(overwrite ? { overwrite: await baseTokenFor(bytes, file.stat.mtime) } : {}),
         },
         signal,
       );
@@ -67,6 +69,7 @@ function setup(initial: string | Uint8Array = xml) {
     contents: () => new TextDecoder().decode(bytes),
     replace: (text: string) => {
       bytes = encode(text);
+      file.stat.size = bytes.byteLength;
     },
   };
 }

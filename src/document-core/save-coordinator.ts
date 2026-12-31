@@ -139,7 +139,8 @@ export interface NativeDocumentSaveRequest {
   readonly source: NativeSaveSource;
   readonly beforeWrite?: ((path: string) => void) | undefined;
   readonly beforePrepare?: ((signal: AbortSignal) => void) | undefined;
-  readonly overwrite?: boolean;
+  /** The exact external revision approved for replacement. */
+  readonly overwrite?: BaseToken;
 }
 
 export type VerifiedReloadListener = (
@@ -279,16 +280,17 @@ export class DocumentSaveCoordinator {
     const prepared = await this.prepareOnce(request, signal);
     requirePreparation(prepared, request);
     // A peer can open or start editing during serialization or preimage hashing.
+    const overwrite = request.source.rebase === undefined ? request.overwrite : undefined;
     const writeRequest: PdfWriteRequest = {
       beforeWrite: () => {
         if (positionOnly) checkPeers();
         request.beforeWrite?.(request.path);
       },
       path: request.path,
-      expected: request.baseToken,
+      expected: overwrite ?? request.baseToken,
       bytes: prepared.bytes,
       ...(prepared.binary !== undefined ? { binary: prepared.binary } : {}),
-      overwrite: request.overwrite === true && request.source.rebase === undefined,
+      overwrite: overwrite !== undefined,
       verifyPdf: request.source.verify ?? this.verifyPdf,
       signal,
     };
@@ -397,7 +399,9 @@ function normalizeRequest(request: NativeDocumentSaveRequest): NativeDocumentSav
     source: request.source,
     beforeWrite: request.beforeWrite,
     ...(request.beforePrepare === undefined ? {} : { beforePrepare: request.beforePrepare }),
-    overwrite: request.overwrite === true,
+    ...(request.overwrite === undefined
+      ? {}
+      : { overwrite: Object.freeze({ ...request.overwrite }) }),
   });
 }
 

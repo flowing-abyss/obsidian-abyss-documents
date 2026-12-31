@@ -65,9 +65,15 @@ async function setup(bytes: Uint8Array = comicZip()) {
   const coordinator = new DocumentSaveCoordinator(new BinaryWriteBoundary(vault), async () => {
     throw new Error('Unexpected PDF verifier');
   });
-  const save = (overwrite = false) =>
+  const save = (overwrite?: typeof baseToken) =>
     coordinator.save(
-      { source, path, revision: source.pendingRevision, baseToken: source.baseToken, overwrite },
+      {
+        source,
+        path,
+        revision: source.pendingRevision,
+        baseToken: source.baseToken,
+        ...(overwrite === undefined ? {} : { overwrite }),
+      },
       signal,
     );
   const queue = () => {
@@ -133,7 +139,9 @@ it('refuses overwrite, stale rebase, and same-length XML, image and position rep
     state.bytes = foreign.slice();
     expect(await source.canRebase(signal)).toBe(false);
     await expect(source.rebase(signal)).rejects.toBeInstanceOf(ComicError);
-    await expect(save(true)).rejects.toBeInstanceOf(SaveConflictError);
+    await expect(save(await baseTokenFor(foreign, source.baseToken.mtime))).rejects.toBeInstanceOf(
+      SaveConflictError,
+    );
     expect(state.bytes).toEqual(foreign);
     expect(state.writes).toBe(0);
   }

@@ -1630,7 +1630,7 @@ export class ReaderController {
     const action = await this.chooseConflictAction(resolver, request, signal);
     if (action === 'rebase') return this.retryMergedSave(request, signal);
     if (action === 'overwrite') {
-      await this.saveCoordinator?.save({ ...request, overwrite: true }, signal);
+      await this.saveCoordinator?.save({ ...request, overwrite: cause.actual }, signal);
       return;
     }
     if (action === 'reload-discard') {

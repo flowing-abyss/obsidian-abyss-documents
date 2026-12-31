@@ -9202,13 +9202,13 @@ describe('ReaderController', () => {
       expect(save.mock.calls[0]?.[0].path).toBe(renamed);
 
       expect(save).toHaveBeenCalledTimes(2);
-      expect(save.mock.calls[0]?.[0].overwrite).not.toBe(true);
+      expect(save.mock.calls[0]?.[0].overwrite).toBeUndefined();
       if (action === 'overwrite') {
         expect(resolveSaveConflict).toHaveBeenCalledWith(pdf.path);
-        expect(save.mock.calls[1]?.[0].overwrite).toBe(true);
+        expect(save.mock.calls[1]?.[0]).toMatchObject({ overwrite: latest, baseToken });
       } else {
         expect(resolveSaveConflict).toHaveBeenCalledWith(pdf.path, 'compatible');
-        expect(save.mock.calls[1]?.[0].overwrite).not.toBe(true);
+        expect(save.mock.calls[1]?.[0].overwrite).toBeUndefined();
         expect(save.mock.calls[1]?.[0].baseToken).toBe(latest);
         expect(queueReadingPosition).toHaveBeenCalledWith(localPosition);
         queueReadingPosition.mockClear();

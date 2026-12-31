@@ -54,14 +54,14 @@ async function setup(bytes: Uint8Array = legacy) {
   const coordinator = new DocumentSaveCoordinator(new BinaryWriteBoundary(vault), async () => {
     throw new Error('TXT must not use the PDF verifier.');
   });
-  const save = (overwrite = false) =>
+  const save = (overwrite?: typeof baseToken) =>
     coordinator.save(
       {
         path: file.path,
         revision: source.pendingRevision,
         source,
         baseToken: source.baseToken,
-        overwrite,
+        ...(overwrite === undefined ? {} : { overwrite }),
       },
       signal,
     );
@@ -203,7 +203,7 @@ it('rejects a stale base even when a caller requests overwrite', async () => {
   source.acceptVerifiedReload(foreign);
   expect(await source.canRebase(signal)).toBe(false);
   await expect(source.rebase(signal)).rejects.toThrow();
-  await expect(save(true)).rejects.toBeInstanceOf(SaveConflictError);
+  await expect(save(foreign)).rejects.toBeInstanceOf(SaveConflictError);
   expect(state.bytes).toEqual(utf8('remote'));
   expect(state.writes).toBe(0);
   expect(new Uint8Array(source.recoveryBytes)).toEqual(utf8('local'));
