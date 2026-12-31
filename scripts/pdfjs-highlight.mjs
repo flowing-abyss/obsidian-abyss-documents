@@ -17,6 +17,21 @@ export function adaptHighlightEditor(source) {
     'super.updateSVGProperty(name, value);',
     `super.updateSVGProperty(name, name === "fill-opacity" ? Math.min(value, ${HIGHLIGHT_OPACITY}) : value);`,
   );
+  // Mode restoration schedules a second focus after the comment has regained the keyboard.
+  const commentFocused = `field?.matches(".abyss-annotation-editor-comment") &&
+        this.div.closest("[data-abyss-document]")?.contains(field)`;
+  source = replaceOnce(
+    source,
+    `if (this.div && !this.div.contains(document.activeElement)) {
+      setTimeout(() => this.div?.focus({
+        preventScroll: true
+      }), 0);`,
+    `if (this.div && !this.div.contains(this.div.ownerDocument.activeElement)) {
+      this.div.ownerDocument.defaultView?.setTimeout(() => {
+        const field = this.div?.ownerDocument.activeElement;
+        if (!(${commentFocused})) this.div?.focus({ preventScroll: true });
+      }, 0);`,
+  );
   // PDF.js focuses a new highlight during the first comment keystroke.
   // Keep the keyboard in this reader's comment field through the mode switch.
   source = replaceOnce(
@@ -25,8 +40,7 @@ export function adaptHighlightEditor(source) {
     `this.parent.addUndoableEditor(this);
     }
     const field = this.div.ownerDocument.activeElement;
-    if (focus && !(field?.matches(".abyss-annotation-editor-comment") &&
-        this.div.closest("[data-abyss-document]")?.contains(field))) {
+    if (focus && !(${commentFocused})) {
       this.div.focus();`,
   );
   source = replaceOnce(

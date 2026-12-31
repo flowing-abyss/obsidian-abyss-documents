@@ -1658,6 +1658,43 @@ describe('PDF reader foundation', () => {
     await expect($('[data-marker-removed]')).not.toExist();
   });
 
+  it('protects a third PDF version written while the overwrite dialog is open', async () => {
+    const path = 'Documents/e2e-conflict.pdf';
+    await resetWorkingPdf('Documents/unicode-annotations.pdf', path);
+    await openPdf(path);
+    await waitForFirstPage();
+    await $('.annotationLayer .highlightAnnotation').click();
+    const field = `${nativeEditorSelector} textarea[aria-label="Comment"]`;
+    await expect($(field)).toBeFocused();
+    await inputValue(field, 'My pending edit');
+    const replace = (source: string) =>
+      browser.executeObsidian(
+        async ({ app }, input) => {
+          const file = app.vault.getFileByPath(input.path);
+          if (file === null) throw new Error('Missing working PDF.');
+          await app.vault.modifyBinary(file, await app.vault.adapter.readBinary(input.source));
+        },
+        { path, source },
+      );
+    await replace('Documents/text-12-pages.pdf');
+    await browser.keys([process.platform === 'darwin' ? Key.Command : Key.Control, 's']);
+    const overwrite = $('.abyss-reader-dialog [data-action="overwrite"]');
+    await overwrite.waitForDisplayed();
+    const third = 'Documents/outline-20-pages.pdf';
+    await replace(third);
+    await overwrite.click();
+    await browser.waitUntil(async () => {
+      const state = await readAnnotationSaveLifecycleSnapshot();
+      return state.paused && state.isDirty && !state.inFlight;
+    });
+    expect(await vaultFileSha256(path)).toBe(await vaultFileSha256(third));
+
+    await $('[data-action="retry-save"]').click();
+    await $('.abyss-reader-dialog [data-action="reload-discard"]').click();
+    await waitForFirstPage();
+    await expect($('[data-control="page-field"]')).toHaveAttribute('max', '20');
+  });
+
   it('creates, edits, saves, and reopens an ordinary native Highlight comment', async () => {
     const workingPath = 'Documents/e2e-comment.pdf';
     await resetWorkingPdf('Documents/text-12-pages.pdf', workingPath);

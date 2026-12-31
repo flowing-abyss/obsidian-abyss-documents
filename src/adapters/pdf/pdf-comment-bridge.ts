@@ -253,7 +253,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
     const editor = this.activeSource;
     const manager = this.sidebarUiManager;
     if (this.disposed || editor === null || manager === null) return;
-    if (this.releaseDetachedActiveFocus()) return;
+    if (this.deferOrReleaseFocus()) return;
     const selected = this.activeEditorsFromDom(manager, editor);
     if (selected.length === 0 || sameEditors(selected, this.activeSelectedEditors)) return;
     const source = selected.includes(editor) ? editor : selected[0];
@@ -267,7 +267,9 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
     });
   }
 
-  private releaseDetachedActiveFocus(): boolean {
+  private deferOrReleaseFocus(): boolean {
+    // PDF.js temporarily removes the selected editor while serializing the document.
+    if (this.persistenceDepth > 0) return true;
     if (this.activeSourceIsMounted()) return false;
     return this.releaseActiveFocus();
   }
@@ -315,6 +317,7 @@ export class PdfCommentBridge implements PdfJsCommentManagerRuntime {
       this.persistenceFocusInvalidated = false;
       this.persistenceSelectedEditors.splice(0);
       this.persistenceDepth = 0;
+      this.refreshAnnotationFocus();
     }
   }
 

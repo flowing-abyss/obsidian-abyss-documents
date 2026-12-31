@@ -169,6 +169,38 @@ describe('PDF.js rendering with the main window hidden', () => {
     }
   });
 
+  it('keeps focus in the same reader’s comment when PDF.js restores an editor after saving', () => {
+    const source = adaptPdfjsCoreSource(coreSource);
+    const start = source.indexOf('  focus() {', source.indexOf('class AnnotationEditor {'));
+    const end = source.indexOf('  unselect() {', start);
+    vi.useFakeTimers();
+    const Editor = loadPinnedFixture(`(class { ${source.slice(start, end)} })`, {
+      document,
+      setTimeout,
+    });
+    const reader = document.body.createDiv();
+    reader.dataset.abyssDocument = '';
+    const comment = reader.createEl('textarea', { cls: 'abyss-annotation-editor-comment' });
+    const div = reader.createEl('button');
+    const editor = Object.assign(new Editor(), { div });
+    try {
+      editor.focus();
+      comment.focus();
+      vi.runOnlyPendingTimers();
+      expect(document.activeElement).toBe(comment);
+      editor.focus();
+      vi.runOnlyPendingTimers();
+      expect(document.activeElement).toBe(comment);
+      comment.blur();
+      editor.focus();
+      vi.runOnlyPendingTimers();
+      expect(document.activeElement).toBe(div);
+    } finally {
+      vi.useRealTimers();
+      reader.remove();
+    }
+  });
+
   it('leaves the live comment focused when its highlight enters the page', () => {
     const source = adaptPdfjsCoreSource(coreSource);
     const start = source.indexOf(

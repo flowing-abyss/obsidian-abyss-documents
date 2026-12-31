@@ -1,5 +1,7 @@
 import { $, $$, browser, expect } from '@wdio/globals';
 import { afterEach, describe, it } from 'mocha';
+import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
+import { obsidianPage } from 'wdio-obsidian-service';
 import { Key } from 'webdriverio';
 import { chooseCardAction } from './annotation-menu.js';
 import {
@@ -1000,6 +1002,59 @@ describe('PDF reader foundation on Android', () => {
     const field = $('textarea[aria-label="Comment"]');
     await expect(field).toBeFocused();
     await expect(field).toHaveValue('Unicode annotation #résumé [[Café note]]');
+  });
+
+  it('saves a focused PDF comment on Android Home and keeps editing on return', async () => {
+    const path = 'Documents/e2e-home-comment.pdf';
+    await resetWorkingPdf('Documents/unicode-annotations.pdf', path);
+    await openPdf(path);
+    await waitForFirstPage();
+    const mark = '.annotationLayer .highlightAnnotation';
+    await $(mark).waitForDisplayed();
+    await browser.execute('mobile: clickGesture', await nativeCenter(mark));
+    const field = $('textarea[aria-label="Comment"]');
+    await expect(field).toBeFocused();
+    const file = `${obsidianPage.getVaultPath()}/${path}`;
+    const type = (value: string) =>
+      browser.execute('mobile: shell', { command: 'input', args: ['text', value] });
+    let edited = 'Unicode annotation #résumé [[Café note]]';
+    for (const text of ['checkpoint', 'continued']) {
+      const baseline = await captureAnnotationSaveBaseline();
+      await type(text);
+      edited += text;
+      await expect(field).toHaveValue(edited);
+      try {
+        await browser.execute('mobile: shell', {
+          command: 'input',
+          args: ['keyevent', 'KEYCODE_HOME'],
+        });
+        await browser.waitUntil(
+          async () => {
+            const pdf = await PDFDocument.load(await browser.pullFile(file));
+            const highlight = pdf.getPage(0).node.Annots()?.lookup(0, PDFDict);
+            const comment = highlight?.lookup(PDFName.of('Contents'));
+            return (
+              (comment instanceof PDFString || comment instanceof PDFHexString) &&
+              comment.decodeText() === edited
+            );
+          },
+          {
+            timeout: 15_000,
+            timeoutMsg: 'The backgrounded Android PDF did not contain the committed comment.',
+          },
+        );
+      } finally {
+        await browser.execute('mobile: shell', {
+          command: 'am',
+          args: ['start', '-n', 'md.obsidian/.MainActivity'],
+        });
+      }
+
+      await waitForAnnotationSave(baseline);
+      await expect(field).toBeFocused();
+    }
+    await type('again');
+    await expect(field).toHaveValue(`${edited}again`);
   });
 
   for (const placement of ['sheet', 'sidebar']) {

@@ -450,6 +450,38 @@ describe('PdfCommentBridge exact PDF.js comment-manager seam', () => {
     host.remove();
   });
 
+  it.each([true, false])(
+    'waits for persistence to settle before reporting a detached editor (remounted %s)',
+    async (remounted) => {
+      const current = focusLifecycleFixture(['saving']);
+      await focusFromSidebar(current, 0, 'saving');
+      const [node] = current.nodes;
+      const layer = node?.parentElement;
+      if (node === undefined || layer == null) throw new Error('Missing native layer');
+      const focus = vi.fn();
+      current.bridge.onAnnotationFocus(focus);
+      current.bridge.beginPersistence();
+      node.remove();
+      current.bridge.refreshAnnotationFocus();
+      await Promise.resolve();
+      expect(focus).not.toHaveBeenCalled();
+      if (remounted) layer.append(node);
+      current.bridge.endPersistence();
+      if (remounted) {
+        expect(focus).not.toHaveBeenCalled();
+        expect(
+          current.bridge.updateAnnotations({
+            annotations: [annotation('saving')],
+            comment: 'continued',
+          }),
+        ).toBe(true);
+        expect(current.editors[0]?.comment).toBe('continued');
+      } else expect(focus).toHaveBeenCalledExactlyOnceWith(null);
+      current.bridge.dispose();
+      current.host.remove();
+    },
+  );
+
   it('retains sidebar activation when selected-peer DOM refresh replaces the focus lease', async () => {
     const current = focusLifecycleFixture(['refresh-owner', 'refresh-peer']);
     await focusFromSidebar(current, 0, 'sidebar-row-a');

@@ -513,6 +513,7 @@ export class ReaderController {
   private currentHost: HTMLElement | null = null;
   private lifecycleFlushActive = false;
   private manualSaveOverrideDepth = 0;
+  private editorCheckpointRevision: number | null = null;
   private readonly automaticSaveWakeListeners = new Set<() => void>();
   private annotationLoadTestFault: AnnotationLoadTestFault | null = null;
   private annotationLoadTestSnapshotState: MutableAnnotationLoadTestSnapshot =
@@ -1121,7 +1122,7 @@ export class ReaderController {
           if (this.editsText() && this.lifecycleFlushActive) return;
           this.reportSaveFailure(session.descriptor.path, cause, reason);
         },
-        shouldDeferAutomaticSave: () => this.automaticSaveBlocked() || this.composingText(),
+        shouldDeferAutomaticSave: () => this.deferAutomaticSave() || this.composingText(),
       },
     );
     this.nativeSaveSession = native;
@@ -1156,7 +1157,7 @@ export class ReaderController {
     const owner = shell.root.win;
     const timeout = owner.setTimeout(() => {
       this.cancelPositionTimer = null;
-      this.checkpointReadingPosition();
+      this.checkpointPosition();
     }, wait);
     this.cancelPositionTimer = () => {
       owner.clearTimeout(timeout);
@@ -1164,6 +1165,42 @@ export class ReaderController {
   }
 
   checkpointReadingPosition(): void {
+    const shell = this.shell;
+    const scheduler = this.autosave;
+    if (scheduler === null || shell?.annotationEditorOpen !== true || this.editsText()) {
+      this.checkpointPosition();
+      return;
+    }
+    if (!this.canCheckpointEditor(scheduler)) return;
+    this.checkpointEditor(shell, scheduler).catch((cause: unknown) => {
+      if (shell === this.shell) this.reportAnnotationFailure('save annotation comment', cause, {});
+    });
+  }
+
+  private canCheckpointEditor(scheduler: AutosaveScheduler): boolean {
+    return (
+      !scheduler.isPaused &&
+      !this.lifecycleFlushActive &&
+      this.positionPausedForOcr === null &&
+      !this.automaticSaveBlocked(true)
+    );
+  }
+
+  private async checkpointEditor(shell: ReaderShell, scheduler: AutosaveScheduler): Promise<void> {
+    if (!(await shell.flushAnnotationEditor())) return;
+    if (shell !== this.shell || scheduler !== this.autosave || !this.canCheckpointEditor(scheduler))
+      return;
+    this.queueReadingPosition();
+    const revision = this.nativeSaveSession?.pendingRevision;
+    if (revision === undefined) return;
+    this.editorCheckpointRevision = revision;
+    this.wakeDeferredAutomaticSave();
+    await scheduler.resumeAutomaticSave().catch(() => undefined);
+    if (scheduler === this.autosave && this.editorCheckpointRevision === revision)
+      this.editorCheckpointRevision = null;
+  }
+
+  private checkpointPosition(): void {
     const scheduler = this.autosave;
     if (this.lifecycleFlushActive) return;
     if (this.editsText()) this.flushText();
@@ -1239,7 +1276,7 @@ export class ReaderController {
       this.refreshAfterEditor = false;
       await this.refreshChangedFile(this.currentFile);
     }
-    if (this.session === session) await this.autosave?.resumeAutomaticSave();
+    if (this.session === session) await this.autosave?.resumeAutomaticSave().catch(() => undefined);
   }
 
   private activateAnnotationInteraction(
@@ -1540,12 +1577,12 @@ export class ReaderController {
       }
       if (native.isReadingPositionOnly?.(revision) === true) throw cause;
       if (await this.retryVerifiedFile(write, request, signal, cause)) return;
-      await this.resolveNativeSaveConflict(request, cause, signal);
+      await this.resolveNativeSaveConflict(request, cause, reason, signal);
     }
   }
 
   private async retryVerifiedFile(
-    { native, revision, session }: NativeRevisionWrite,
+    { native, reason, revision, session }: NativeRevisionWrite,
     request: NativeDocumentSaveRequest,
     signal: AbortSignal,
     cause: unknown,
@@ -1565,21 +1602,29 @@ export class ReaderController {
         throw retryError;
       }
     } catch (failure) {
-      await this.resolveNativeSaveConflict({ ...request, path }, failure, signal);
+      await this.resolveNativeSaveConflict({ ...request, path }, failure, reason, signal);
     }
     return true;
   }
 
   private requireAutomaticSaveWindow(): void {
-    if (this.manualSaveOverrideDepth > 0 || !this.automaticSaveBlocked()) return;
+    if (this.manualSaveOverrideDepth > 0 || !this.deferAutomaticSave()) return;
     throw new AutomaticSaveDeferredError();
   }
 
-  private automaticSaveBlocked(): boolean {
+  private deferAutomaticSave(): boolean {
+    // Typing can resume before the previous checkpoint finishes writing.
+    const checkpoint = this.editorCheckpointRevision;
+    return this.automaticSaveBlocked(
+      checkpoint !== null && checkpoint === this.nativeSaveSession?.pendingRevision,
+    );
+  }
+
+  private automaticSaveBlocked(allowOpenEditor = false): boolean {
     if (this.editsText()) return false;
     return (
       this.deletingRows.size > 0 ||
-      this.shell?.annotationEditorOpen === true ||
+      (!allowOpenEditor && this.shell?.annotationEditorOpen === true) ||
       this.annotationActivationAbort !== null
     );
   }
@@ -1590,7 +1635,7 @@ export class ReaderController {
     while (
       this.manualSaveOverrideDepth === 0 &&
       this.shell === shell &&
-      this.automaticSaveBlocked()
+      this.deferAutomaticSave()
     ) {
       await this.waitForAutomaticSaveWake(shell, signal);
     }
@@ -1622,13 +1667,13 @@ export class ReaderController {
   private async resolveNativeSaveConflict(
     request: NativeDocumentSaveRequest,
     cause: unknown,
+    reason: SaveReason,
     signal: AbortSignal,
   ): Promise<void> {
-    const resolver = this.optionsConflictResolver;
     if (this.editsText())
       return this.resolveTextConflict(request, this.textConflict(cause), signal);
-    if (!(cause instanceof SaveConflictError) || resolver === null) throw cause;
-    const action = await this.chooseConflictAction(resolver, request, signal);
+    if (!(cause instanceof SaveConflictError)) throw cause;
+    const action = await this.chooseConflictAction(request, reason, signal);
     if (action === 'rebase') return this.retryMergedSave(request, signal);
     if (action === 'overwrite') {
       await this.saveCoordinator?.save({ ...request, overwrite: cause.actual }, signal);
@@ -1663,13 +1708,17 @@ export class ReaderController {
   }
 
   private async chooseConflictAction(
-    resolver: (path: string, rebase?: MergeAvailability) => Promise<SaveConflictAction>,
     request: NativeDocumentSaveRequest,
+    reason: SaveReason,
     signal: AbortSignal,
   ): Promise<SaveConflictAction> {
+    const resolver = this.services.resolveSaveConflict;
+    const background = (): boolean => isAutomaticSaveReason(reason) && this.inactiveReader();
+    if (resolver === undefined || background()) return 'cancel';
     if (request.source.rebase === undefined) return resolver(request.path);
     const canMerge = await request.source.canRebase?.(signal);
     signal.throwIfAborted();
+    if (background()) return 'cancel';
     return resolver(request.path, canMerge === true ? 'compatible' : 'incompatible');
   }
 
@@ -2008,11 +2057,6 @@ export class ReaderController {
         cause,
       });
     }
-  }
-
-  private get optionsConflictResolver():
-    ((path: string, rebase?: MergeAvailability) => Promise<SaveConflictAction>) | null {
-    return this.services.resolveSaveConflict ?? null;
   }
 
   private async reloadCurrentAfterConflict(): Promise<void> {
@@ -2698,6 +2742,7 @@ export class ReaderController {
     this.positionTimer = null;
     this.autosave?.destroy();
     this.autosave = null;
+    this.editorCheckpointRevision = null;
     this.saveAbort?.abort(new DOMException('The PDF view was closed.', 'AbortError'));
     this.saveAbort = null;
     this.recoveryAbort?.abort(new DOMException('The PDF view was closed.', 'AbortError'));
@@ -2739,7 +2784,7 @@ export class ReaderController {
     if (!enabled) editor.flush();
     editor.setEditing(enabled);
     this.shell?.toolbar.setEditing(editor.editing);
-    if (!enabled) this.checkpointReadingPosition();
+    if (!enabled) this.checkpointPosition();
   }
 
   private toggleTextEditing(): void {

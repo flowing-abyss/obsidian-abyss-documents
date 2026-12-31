@@ -9741,6 +9741,196 @@ describe('ReaderController', () => {
   });
 });
 
+describe('annotation editor checkpoints', () => {
+  async function editComment() {
+    const [file] = files('Books/Checkpoint.pdf');
+    if (file === undefined) throw new Error('Missing PDF');
+    const vp = interactiveViewport();
+    const doc = session(file.path, vp);
+    const token = { sha256: 'a'.repeat(64), byteSize: 4, mtime: 10 };
+    vp.editor.onDirty = (listener) => {
+      vp.updateAnnotations.mockImplementation(() => {
+        listener(true);
+        return true;
+      });
+      return () => undefined;
+    };
+    Object.assign(doc.value, {
+      createNativeEditableSession: (revision: (value: number) => void) =>
+        retainedNativeSession(token, vp.editor, revision),
+    });
+    const write = vi.fn(async () => ({ token }));
+    const resolveSaveConflict = vi.fn(async () => 'cancel' as const);
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(file.path, doc).value]),
+      shell.createShell,
+      undefined,
+      { saveCoordinator: new DocumentSaveCoordinator({ write }, vi.fn()), resolveSaveConflict },
+    );
+    const host = document.body.createDiv();
+    await controller.open(file, host);
+    vp.emitAnnotationFocus({
+      annotations: [annotationRecord('highlight', 0, { kind: 'point', point: { x: 1, y: 2 } })],
+      editable: true,
+      position: { x: 10, y: 20 },
+    });
+    const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
+    if (field === null) throw new Error('Missing comment');
+    field.focus();
+    field.value = 'Committed comment';
+    field.dispatchEvent(new Event('input'));
+    return { controller, field, file, host, resolveSaveConflict, shell, token, vp, write };
+  }
+
+  it('saves one committed comment across repeated background events and leaves the IME focused', async () => {
+    const r = await editComment();
+    r.field.dispatchEvent(new Event('compositionstart'));
+    r.field.value += ' にh';
+    r.field.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    r.controller.checkpointReadingPosition();
+    r.controller.checkpointReadingPosition();
+    await vi.waitFor(
+      () => {
+        expect(r.controller.annotationSaveLifecycleSnapshot()).toMatchObject({
+          committedRevision: 1,
+          isDirty: false,
+          inFlight: false,
+        });
+      },
+      { timeout: 500 },
+    );
+    expect(r.vp.updateAnnotations).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ comment: 'Committed comment' }),
+    );
+    expect(r.write).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(r.field);
+    expect(r.field.value).toBe('Committed comment にh');
+    r.field.value = 'Committed comment 日本';
+    r.field.dispatchEvent(new Event('compositionend'));
+    r.field.dispatchEvent(new Event('input'));
+    await r.controller.close();
+    expect(r.write).toHaveBeenCalledTimes(2);
+    r.host.remove();
+  });
+
+  it.each([true, false])(
+    'saves typing during a slow write only on another checkpoint (second event %s)',
+    async (repeated) => {
+      const r = await editComment();
+      const writing = deferred<{ token: BaseToken }>();
+      r.write.mockReturnValueOnce(writing.promise);
+      r.controller.checkpointReadingPosition();
+      await vi.waitFor(() => {
+        expect(r.write).toHaveBeenCalledOnce();
+      });
+      r.field.value += ' continued';
+      r.field.dispatchEvent(new Event('input'));
+      await vi.waitFor(() => {
+        expect(r.controller.annotationSaveLifecycleSnapshot()?.pendingRevision).toBe(2);
+      });
+      if (repeated) r.controller.checkpointReadingPosition();
+      await waitForAnimationFrame();
+      expect(r.write).toHaveBeenCalledOnce();
+      writing.resolve({ token: r.token });
+      if (!repeated) {
+        await vi.waitFor(() => {
+          expect(r.controller.annotationSaveLifecycleSnapshot()).toMatchObject({
+            committedRevision: 1,
+            pendingRevision: 2,
+            isDirty: true,
+            inFlight: false,
+          });
+        });
+        expect(r.write).toHaveBeenCalledOnce();
+        r.controller.checkpointReadingPosition();
+      }
+      await vi.waitFor(() => {
+        expect(r.controller.annotationSaveLifecycleSnapshot()).toMatchObject({
+          committedRevision: 2,
+          isDirty: false,
+          inFlight: false,
+        });
+      });
+      expect(r.write).toHaveBeenCalledTimes(2);
+      await r.controller.close();
+      r.host.remove();
+    },
+  );
+
+  it('pauses on a hidden conflict without prompting or retrying until the user asks', async () => {
+    const r = await editComment();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    const cause = new SaveConflictError(r.file.path, r.token, { ...r.token, mtime: 11 });
+    r.write.mockRejectedValueOnce(cause);
+    r.controller.setReadingActive(false);
+    r.controller.checkpointReadingPosition();
+    await vi.waitFor(() => {
+      expect(r.controller.annotationSaveLifecycleSnapshot()?.paused).toBe(true);
+    });
+    r.controller.checkpointReadingPosition();
+    await waitForAnimationFrame();
+    expect(r.resolveSaveConflict).not.toHaveBeenCalled();
+    expect(r.write).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.any(String), { path: r.file.path, cause });
+    expect(notice).toHaveBeenCalledOnce();
+    const message = notice.mock.calls[0]?.[0] as DocumentFragment;
+    message.querySelector<HTMLButtonElement>('[data-action="retry-save"]')?.click();
+    await vi.waitFor(() => {
+      expect(r.controller.annotationSaveLifecycleSnapshot()?.paused).toBe(false);
+    });
+    await r.controller.close();
+    r.host.remove();
+  });
+
+  it('reports a shared manual save and editor close failure only once', async () => {
+    const r = await editComment();
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const pending = deferred<{ token: BaseToken }>();
+    r.write.mockReturnValueOnce(pending.promise);
+    const saving = r.controller.saveDocument();
+    await vi.waitFor(() => {
+      expect(r.write).toHaveBeenCalledOnce();
+    });
+    r.shell.created.closeAnnotationEditor();
+    await waitForAnimationFrame();
+    const cause = new Error('readback failed');
+    pending.reject(cause);
+    await expect(saving).rejects.toBe(cause);
+    await waitForAnimationFrame();
+    expect(notice).toHaveBeenCalledOnce();
+    expect(log).toHaveBeenCalledExactlyOnceWith(expect.any(String), { path: r.file.path, cause });
+    const message = notice.mock.calls[0]?.[0] as DocumentFragment;
+    message.querySelector<HTMLButtonElement>('[data-action="retry-save"]')?.click();
+    await vi.waitFor(() => {
+      expect(r.controller.annotationSaveLifecycleSnapshot()?.paused).toBe(false);
+    });
+    await r.controller.close();
+    r.host.remove();
+  });
+
+  it('reports an editor flush error independently and retains the draft', async () => {
+    const r = await editComment();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const cause = new Error('editor unavailable');
+    r.vp.updateAnnotations.mockImplementationOnce(() => {
+      throw cause;
+    });
+    r.controller.checkpointReadingPosition();
+    await waitForAnimationFrame();
+    expect(log).toHaveBeenCalledExactlyOnceWith(
+      expect.any(String),
+      expect.objectContaining({ path: r.file.path, cause }),
+    );
+    expect(r.write).not.toHaveBeenCalled();
+    expect(r.shell.created.annotationEditorPendingChanges).toBe(true);
+    await r.controller.close();
+    r.host.remove();
+  });
+});
+
 describe('reader capabilities', () => {
   it('does not impose page controls, settings, annotation tools or shortcuts on a minimal session', async () => {
     const [file] = files('Books/Flow.epub');
