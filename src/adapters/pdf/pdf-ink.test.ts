@@ -60,6 +60,26 @@ function setup() {
   };
 }
 
+function setupEraser() {
+  const fixture = setup();
+  const { ink, layer } = fixture;
+  layer.div.addEventListener('pointerdown', (event) => {
+    ink.begin(event, () => true, vi.fn());
+  });
+  const pointer = (type: string, pointerType: 'pen' | 'touch', x: number) =>
+    layer.div.dispatchEvent(
+      new PointerEvent(type, {
+        bubbles: true,
+        isPrimary: true,
+        pointerType,
+        pointerId: pointerType === 'pen' ? 7 : 8,
+        clientX: x,
+        clientY: 50,
+      }),
+    );
+  return { ...fixture, pointer };
+}
+
 describe('PDF ink', () => {
   it('lets a pen take over from a finger and reserves touch for panning until leaving Ink', () => {
     const { ink } = setup();
@@ -188,30 +208,53 @@ describe('PDF ink', () => {
     expect(manager.addCommands).not.toHaveBeenCalled();
   });
 
+  it.each([{ events: ['pointercancel'] }, { events: ['pointerdown', 'pointermove', 'pointerup'] }])(
+    'keeps the pen erasing through touch $events on another stroke',
+    async ({ events }) => {
+      const { ink, pointer, outlines, history, manager } = setupEraser();
+      pointer('pointerdown', 'pen', 50);
+      pointer('pointermove', 'pen', 60);
+      const held = ink.pending;
+      expect(held).not.toBeNull();
+      for (const event of events) pointer(event, 'touch', 120);
+      expect(ink.pending).toBe(held);
+      expect(manager.addCommands).not.toHaveBeenCalled();
+      pointer('pointerup', 'pen', 70);
+      await held;
+      expect(ink.pending).toBeNull();
+      expect(manager.addCommands).toHaveBeenCalledOnce();
+      expect(outlines.inkStrokes.map((s) => s.line)).toEqual([[2]]);
+      history()?.undo();
+      expect(outlines.inkStrokes.map((s) => s.line)).toEqual([[1], [2]]);
+    },
+  );
+
+  it.each(['pointercancel', 'blur', 'reset', 'leave'] as const)(
+    'releases the save without erasing on pen gesture %s',
+    async (end) => {
+      const { ink, layer, pointer, outlines, manager } = setupEraser();
+      pointer('pointerdown', 'pen', 50);
+      const held = ink.pending;
+      expect(held).not.toBeNull();
+      if (end === 'pointercancel') pointer(end, 'pen', 50);
+      else if (end === 'blur') layer.div.win.dispatchEvent(new Event('blur'));
+      else ink[end]();
+      await held;
+      expect(ink.pending).toBeNull();
+      pointer('pointerup', 'pen', 50);
+      expect(manager.addCommands).not.toHaveBeenCalled();
+      expect(outlines.inkStrokes).toHaveLength(2);
+      pointer('pointerdown', 'touch', 120);
+      pointer('pointerup', 'touch', 120);
+      expect(outlines.inkStrokes.map((s) => s.line)).toEqual([[1]]);
+    },
+  );
+
   it('uses zoomed, rotated PDF coordinates to erase only hit strokes and supports undo', () => {
-    const { ink, layer, editor, outlines, history, manager } = setup();
+    const { pointer, layer, editor, outlines, history, manager } = setupEraser();
     const tap = (x: number) => {
-      const event = new PointerEvent('pointerdown', {
-        clientX: x,
-        clientY: 50,
-        isPrimary: true,
-        button: 0,
-        bubbles: true,
-        pointerType: 'pen',
-      });
-      layer.div.addEventListener(
-        'pointerdown',
-        (e) => {
-          ink.begin(e, () => true, vi.fn());
-        },
-        {
-          once: true,
-        },
-      );
-      layer.div.dispatchEvent(event);
-      layer.div.dispatchEvent(
-        new PointerEvent('pointerup', { bubbles: true, clientX: x, clientY: 50 }),
-      );
+      pointer('pointerdown', 'pen', x);
+      pointer('pointerup', 'pen', x);
     };
     tap(85);
     expect(layer.viewport.clone).toHaveBeenCalledWith({ dontFlip: false });

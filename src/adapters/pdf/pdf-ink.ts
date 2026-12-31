@@ -69,6 +69,7 @@ export class PdfInk {
   private release: (() => void) | undefined;
   private last: InkEditor | null = null;
   private time = 0;
+  private erasingWithPen = false;
   private cancel: (() => void) | undefined;
   constructor(private readonly manager: InkManager) {}
 
@@ -132,6 +133,7 @@ export class PdfInk {
   }
 
   begin(event: PointerEvent, active: () => boolean, fail: (cause: unknown) => void): void {
+    if (this.erasingWithPen) return;
     this.reset();
     if (event.button !== 0 || !event.isPrimary) return;
     const target = event.target;
@@ -144,7 +146,7 @@ export class PdfInk {
     const bounds = layer.div.getBoundingClientRect();
     if (emptyBounds(bounds)) return;
     const path = erasePath(layer, bounds, event);
-    this.track(layer, event.pointerId, path, () => {
+    this.track(layer, event, path, () => {
       if (!active() || this.manager.getLayer(index) !== layer) return;
       try {
         this.erase(index, layer, path);
@@ -154,16 +156,18 @@ export class PdfInk {
     });
   }
 
-  private track(layer: InkLayer, id: number, path: ErasePath, finish: () => void): void {
+  private track(layer: InkLayer, event: PointerEvent, path: ErasePath, finish: () => void): void {
+    const id = event.pointerId;
     const owner = layer.div.win;
     const scope = new AbortController();
     this.hold(scope.signal);
     const stop = (): void => {
       owner.removeEventListener('pointermove', move, true);
       owner.removeEventListener('pointerup', up, true);
-      owner.removeEventListener('pointercancel', stop, true);
+      owner.removeEventListener('pointercancel', cancel, true);
       owner.removeEventListener('blur', stop);
       scope.abort();
+      this.erasingWithPen = false;
       this.cancel = undefined;
     };
     const move = (e: PointerEvent): void => {
@@ -175,10 +179,14 @@ export class PdfInk {
       stop();
       finish();
     };
+    const cancel = (e: PointerEvent): void => {
+      if (e.pointerId === id) stop();
+    };
+    this.erasingWithPen = event.pointerType === 'pen';
     this.cancel = stop;
     owner.addEventListener('pointermove', move, true);
     owner.addEventListener('pointerup', up, true);
-    owner.addEventListener('pointercancel', stop, true);
+    owner.addEventListener('pointercancel', cancel, true);
     owner.addEventListener('blur', stop);
   }
 
