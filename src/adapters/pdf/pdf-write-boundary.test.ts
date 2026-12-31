@@ -309,7 +309,7 @@ describe('PdfWriteBoundary', () => {
     expect(test.vault.modifyBinary).not.toHaveBeenCalled();
   });
 
-  it.each(['replaced', 'touched'])(
+  it.each(['replaced', 'renamed', 'touched'])(
     'does not commit or roll back a file %s while reopening',
     async (change) => {
       const test = fixture();
@@ -322,6 +322,7 @@ describe('PdfWriteBoundary', () => {
           signal: new AbortController().signal,
           verifyPdf: async () => {
             if (change === 'replaced') vi.mocked(test.vault.getFileByPath).mockReturnValue(file());
+            else if (change === 'renamed') test.source.path = 'Books/Renamed.pdf';
             else test.source.stat.mtime++;
           },
         }),

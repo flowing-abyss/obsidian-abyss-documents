@@ -480,7 +480,12 @@ export class ReaderShell implements AnnotationInteractionHost {
     return this.annotationEditor.close(reason);
   }
 
-  flushAnnotationEditor(): Promise<boolean> {
+  async flushAnnotationEditor(retryAfter?: () => Promise<boolean>): Promise<boolean> {
+    const generation = this.annotationEditorGeneration;
+    if (await this.annotationEditor.flushPendingChanges()) return true;
+    if (retryAfter === undefined || !(await retryAfter())) return false;
+    if (generation !== this.annotationEditorGeneration || !this.annotationEditor.isOpen)
+      return false;
     return this.annotationEditor.flushPendingChanges();
   }
 

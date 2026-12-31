@@ -1191,9 +1191,23 @@ export class ReaderController {
   }
 
   private async checkpointEditor(shell: ReaderShell, scheduler: AutosaveScheduler): Promise<void> {
-    if (!(await shell.flushAnnotationEditor())) return;
-    if (shell !== this.shell || scheduler !== this.autosave || !this.canCheckpointEditor(scheduler))
-      return;
+    const current = (): boolean =>
+      shell === this.shell && scheduler === this.autosave && this.canCheckpointEditor(scheduler);
+    const save = this.saveAbort;
+    const interaction = annotationInteractionOf(this.viewport);
+    const flushed = await shell.flushAnnotationEditor(async () => {
+      // Serialization can temporarily detach the native editor backing the open comment.
+      if (
+        save === null ||
+        interaction?.hasUncommittedInteraction !== true ||
+        interaction.waitForInteraction === undefined ||
+        !current()
+      )
+        return false;
+      await interaction.waitForInteraction(save.signal);
+      return !save.signal.aborted && current();
+    });
+    if (!flushed || !current()) return;
     this.queueReadingPosition();
     const revision = this.nativeSaveSession?.pendingRevision;
     if (revision === undefined) return;

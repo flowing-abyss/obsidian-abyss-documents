@@ -9934,6 +9934,155 @@ describe('annotation editor checkpoints', () => {
     },
   );
 
+  async function checkpointDuringSerialization() {
+    const r = await editComment();
+    const serialization = deferred<Uint8Array>();
+    const remount = deferred<void>();
+    const save = vi.spyOn(r.vp.editor, 'save').mockReturnValueOnce(serialization.promise);
+    r.controller.checkpointReadingPosition();
+    await vi.waitFor(() => {
+      expect(save).toHaveBeenCalledOnce();
+    });
+    Object.assign(r.vp.interaction, {
+      hasUncommittedInteraction: true,
+      waitForInteraction: () => remount.promise,
+    });
+    r.vp.updateAnnotations.mockReturnValueOnce(false);
+    r.field.value += ' continued';
+    r.field.dispatchEvent(new Event('input'));
+    r.controller.checkpointReadingPosition();
+    await waitForAnimationFrame();
+    expect(r.vp.updateAnnotations).toHaveBeenCalledTimes(2);
+    expect(r.shell.created.annotationEditorPendingChanges).toBe(true);
+    expect(r.write).not.toHaveBeenCalled();
+    return {
+      ...r,
+      serialization,
+      remount() {
+        Object.assign(r.vp.interaction, { hasUncommittedInteraction: false });
+        remount.resolve();
+      },
+    };
+  }
+
+  it('saves the second checkpoint once after the detached editor remounts during serialization', async () => {
+    const r = await checkpointDuringSerialization();
+    r.field.dispatchEvent(new Event('compositionstart'));
+    r.field.value += ' にh';
+    r.field.dispatchEvent(new InputEvent('input', { isComposing: true }));
+    r.remount();
+    r.serialization.resolve(Uint8Array.of(1));
+    await vi.waitFor(() => {
+      expect(r.controller.annotationSaveLifecycleSnapshot()).toMatchObject({
+        savedGeneration: 2,
+        committedRevision: 2,
+        isDirty: false,
+        inFlight: false,
+      });
+    });
+    expect(r.vp.updateAnnotations).toHaveBeenCalledTimes(3);
+    expect(r.vp.updateAnnotations).toHaveBeenLastCalledWith(
+      expect.objectContaining({ comment: 'Committed comment continued' }),
+    );
+    expect(document.activeElement).toBe(r.field);
+    expect(r.field.value).toBe('Committed comment continued にh');
+    await r.controller.close();
+    expect(r.write).toHaveBeenCalledTimes(2);
+    r.host.remove();
+  });
+
+  it('leaves a rejected update pending if the editor is still unavailable after serialization', async () => {
+    const r = await checkpointDuringSerialization();
+    r.vp.updateAnnotations.mockReturnValueOnce(false);
+    r.remount();
+    r.serialization.resolve(Uint8Array.of(1));
+    await vi.waitFor(() => {
+      expect(r.controller.annotationSaveLifecycleSnapshot()?.inFlight).toBe(false);
+    });
+    expect(r.vp.updateAnnotations).toHaveBeenCalledTimes(3);
+    expect(r.shell.created.annotationEditorPendingChanges).toBe(true);
+    expect(r.write).toHaveBeenCalledOnce();
+    await r.controller.close();
+    r.host.remove();
+  });
+
+  it.each(['editor', 'session'])(
+    'does not flush a replacement %s when a deferred checkpoint resumes',
+    async (replacement) => {
+      const r = await checkpointDuringSerialization();
+      if (replacement === 'session') {
+        r.serialization.resolve(Uint8Array.of(1));
+        await r.controller.open(r.file, r.host);
+      }
+      r.vp.emitAnnotationFocus({
+        annotations: [annotationRecord('other', 0, { kind: 'point', point: { x: 2, y: 3 } })],
+        editable: true,
+        position: { x: 20, y: 30 },
+      });
+      const field = r.host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]');
+      if (field === null) throw new Error('Missing replacement comment');
+      field.value = 'New editor';
+      field.dispatchEvent(new Event('input'));
+      r.remount();
+      if (replacement === 'editor') r.serialization.resolve(Uint8Array.of(1));
+      await waitForAnimationFrame();
+      expect(r.shell.created.annotationEditorPendingChanges).toBe(true);
+      expect(r.write).toHaveBeenCalledTimes(replacement === 'session' ? 2 : 1);
+      await r.controller.close();
+      r.host.remove();
+    },
+  );
+
+  it('keeps a deferred comment pending if serialization failed and autosave paused', async () => {
+    const r = await checkpointDuringSerialization();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const notice = vi.spyOn(Notice.prototype, 'constructor__');
+    r.serialization.reject(new Error('serialization failed'));
+    await vi.waitFor(() => {
+      expect(r.controller.annotationSaveLifecycleSnapshot()?.paused).toBe(true);
+    });
+    r.remount();
+    await waitForAnimationFrame();
+    expect(r.shell.created.annotationEditorPendingChanges).toBe(true);
+    expect(r.vp.updateAnnotations).toHaveBeenCalledTimes(2);
+    expect(r.write).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledOnce();
+    expect(notice).toHaveBeenCalledOnce();
+    const message = notice.mock.calls[0]?.[0] as DocumentFragment;
+    message.querySelector<HTMLButtonElement>('[data-action="retry-save"]')?.click();
+    await r.controller.close();
+    r.host.remove();
+  });
+
+  it.each(['idle', 'writing'])(
+    'does not retry a rejected comment update outside serialization (%s)',
+    async (stage) => {
+      const r = await editComment();
+      const writing = deferred<{ token: BaseToken }>();
+      if (stage === 'writing') {
+        r.write.mockReturnValueOnce(writing.promise);
+        r.controller.checkpointReadingPosition();
+        await vi.waitFor(() => {
+          expect(r.write).toHaveBeenCalledOnce();
+        });
+        r.field.value += ' continued';
+        r.field.dispatchEvent(new Event('input'));
+      }
+      Object.assign(r.vp.interaction, {
+        hasUncommittedInteraction: stage === 'idle',
+        waitForInteraction: async () => undefined,
+      });
+      r.vp.updateAnnotations.mockReturnValueOnce(false);
+      r.controller.checkpointReadingPosition();
+      writing.resolve({ token: r.token });
+      await waitForAnimationFrame();
+      expect(r.shell.created.annotationEditorPendingChanges).toBe(true);
+      expect(r.write).toHaveBeenCalledTimes(stage === 'idle' ? 0 : 1);
+      await r.controller.close();
+      r.host.remove();
+    },
+  );
+
   it('pauses on a hidden conflict without prompting or retrying until the user asks', async () => {
     const r = await editComment();
     const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
