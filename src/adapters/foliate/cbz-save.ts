@@ -137,6 +137,7 @@ export class CbzSave implements NativeEditableSaveSession {
       bytes,
       binary: Object.freeze({
         token: expected,
+        transferOwnership: true,
         read: readComic,
         reopen: async (readback: Uint8Array) => {
           result.readback = await reopen(readback, point);

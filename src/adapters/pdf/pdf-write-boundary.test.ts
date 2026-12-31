@@ -195,6 +195,30 @@ describe('PdfWriteBoundary', () => {
     expect(test.bytes).toEqual(Uint8Array.of(9));
   });
 
+  it('reports the sealed bytes on failure when the caller edits its buffer before publication', async () => {
+    const test = fixture();
+    const bytes = Uint8Array.of(9);
+    await expect(
+      test.boundary.write({
+        path: test.source.path,
+        expected: await baseTokenFor(test.bytes, 10),
+        bytes,
+        overwrite: false,
+        signal: new AbortController().signal,
+        beforeWrite: () => {
+          bytes[0] = 7;
+        },
+        verifyPdf: async (readback) => {
+          if (readback[0] === 9) throw new Error('Bad PDF');
+        },
+      }),
+    ).rejects.toMatchObject({
+      stage: 'parser-reopen',
+      restored: true,
+      preparedBytes: Uint8Array.of(9),
+    });
+  });
+
   it('honors cancellation from the last peer check before modifying the file', async () => {
     const test = fixture();
     const abort = new AbortController();

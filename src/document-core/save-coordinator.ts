@@ -13,6 +13,8 @@ export type WriteCapability = 'atomic-conditional' | 'best-effort-verified' | 'r
 
 interface BinarySave {
   readonly token: BaseToken;
+  /** A one-use snapshot that neither commit nor retry reads again. */
+  readonly transferOwnership?: boolean;
   read(
     vault: Pick<Vault, 'getFileByPath' | 'readBinary'>,
     file: TFile,

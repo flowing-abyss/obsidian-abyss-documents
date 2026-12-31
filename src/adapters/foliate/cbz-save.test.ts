@@ -347,6 +347,32 @@ it('services cancellation before preparing a large positional update without det
   expect(source.recoveryBytes.byteLength).toBeGreaterThan(8 * 1024 ** 2);
   expect(state.writes).toBe(0);
 });
+it.each(['transfer', 'copy'])(
+  'isolates the disposable comic snapshot by %s before the last peer check',
+  async (mode) => {
+    const { source, state, queue, f, coordinator } = await setup();
+    queue();
+    const prepared = await source.prepare(1, signal);
+    source.prepare = async () => prepared;
+    if (mode === 'copy') vi.stubGlobal('structuredClone', undefined);
+    await coordinator.save(
+      {
+        source,
+        path: f.path,
+        revision: 1,
+        baseToken: source.baseToken,
+        beforeWrite: () => {
+          prepared.bytes[0] = 0;
+        },
+      },
+      signal,
+    );
+    expect(prepared.bytes.byteLength).toBe(mode === 'transfer' ? 0 : state.bytes.length);
+    expect((await CbzArchive.open(state.bytes)).position?.pageIndex).toBe(1);
+    expect(source.recoveryBytes).toEqual(state.bytes);
+  },
+);
+
 it('keeps the original and the verified readback isolated from a retained vault write buffer', async () => {
   const original = comicZip();
   const { source, state, queue, save } = await setup(original);

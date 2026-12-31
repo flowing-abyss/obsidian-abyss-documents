@@ -1,5 +1,5 @@
 import { App, TFile } from 'obsidian-test-mocks/obsidian';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import {
   DocumentSaveCoordinator,
   SaveConflictError,
@@ -88,6 +88,73 @@ it.each([
     source.edit(() => 'second');
     await save();
     expect(state.bytes).toEqual(utf8(`${prefix}second`));
+  },
+);
+
+it.each(['clear', 'detach'])(
+  'keeps the TXT attempt intact when Vault chooses to %s the write buffer',
+  async (action) => {
+    // jsdom's TextEncoder returns a Node buffer. Match the view's own realm as in Obsidian.
+    const encoder = new TextEncoder();
+    const encode = encoder.encode.bind(encoder);
+    vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation((text) =>
+      Uint8Array.from(encode(text)),
+    );
+    const { source, state, file, vault, save } = await setup();
+    source.edit(() => 'local');
+    vault.modifyBinary = async (_, buffer) => {
+      state.bytes = new Uint8Array(buffer.slice(0));
+      file.stat.mtime++;
+      file.stat.size = state.bytes.byteLength;
+      if (action === 'clear') new Uint8Array(buffer).fill(0);
+      else structuredClone(buffer, { transfer: [buffer] });
+    };
+    await save();
+    expect(source.committedRevision).toBe(1);
+    expect(state.bytes).toEqual(utf8('local'));
+  },
+);
+
+it.each(['normal', 'foreign'])(
+  'isolates caller edits from the TXT write and recovery decision on %s readback',
+  async (readback) => {
+    const { source, state, file, vault } = await setup();
+    source.edit(() => 'local');
+    const prepared = await source.prepare(1, signal);
+    if (prepared.binary === undefined) throw new Error('Missing binary save');
+    const bytes = Uint8Array.from(prepared.bytes);
+    if (readback === 'foreign')
+      state.onWrite = () => {
+        if (state.writes === 1)
+          state.onRead = () => {
+            state.onRead = () => {};
+            state.bytes = utf8('other');
+          };
+      };
+    const writing = new BinaryWriteBoundary(vault).write({
+      path: file.path,
+      expected: source.baseToken,
+      bytes,
+      binary: prepared.binary,
+      signal,
+      overwrite: false,
+      verifyPdf: source.verify,
+      beforeWrite: () => {
+        bytes.set(utf8('other'));
+      },
+    });
+    if (readback === 'foreign') {
+      await expect(writing).rejects.toMatchObject({
+        stage: 'readback',
+        restored: false,
+        preparedBytes: utf8('local'),
+      });
+      expect(state.bytes).toEqual(utf8('other'));
+    } else {
+      await writing;
+      expect(state.bytes).toEqual(utf8('local'));
+    }
+    expect(state.writes).toBe(1);
   },
 );
 
