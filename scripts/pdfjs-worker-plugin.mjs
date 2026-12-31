@@ -41,6 +41,16 @@ function bindMarkup(source) {
           throw new Error("Cannot change a protected annotation.");
       }`,
   );
+  // skimpdf 1.4.7 can embed only /SkimContents. Dict.get uses the second
+  // key only when the first is absent, so even an empty /Contents wins.
+  const textSubtypes = '["Highlight","Underline","StrikeOut"]';
+  const contents = 'this.setContents(dict.get("Contents"));';
+  if (source.split(contents).length !== 2)
+    throw new Error('PDF.js markup contents binding changed.');
+  source = source.replace(
+    contents,
+    `this.setContents(dict.get("Contents", ${textSubtypes}.includes(subtype) ? "SkimContents" : undefined));`,
+  );
   // The text editor handles all three standard subtypes. Preserve PDF.js's
   // original display appearance until the user actually changes the style.
   for (const type of ['Underline', 'StrikeOut']) {
@@ -63,11 +73,15 @@ function bindMarkup(source) {
     'if (annotation.abyssTextStyle) AbyssMarkup.restoreTextGeometry(annotation, obj);',
   );
   const subtypeMarker = 'highlight.setIfNotExists("Subtype", Name.get("Highlight"));';
+  // Only an edited or deleted comment carries a popup. Drop the old private
+  // string from the clone before PDF.js writes or clears standard /Contents.
   insertBefore(
     subtypeMarker,
-    `if(annotation.abyssTextStyle) {
+    `if (annotation.popup && ${textSubtypes}.includes(highlight.get("Subtype")?.name) &&
+      typeof highlight.get("SkimContents") === "string") highlight.delete("SkimContents");
+    if(annotation.abyssTextStyle) {
     const subtype = {highlight:'Highlight',underline:'Underline',strikeout:'StrikeOut'}[annotation.abyssTextStyle];
-    if(!subtype || (oldAnnotation && !['Highlight','Underline','StrikeOut'].includes(oldAnnotation.get('Subtype')?.name))) throw new Error('Unexpected text annotation target.');
+    if(!subtype || (oldAnnotation && !${textSubtypes}.includes(oldAnnotation.get('Subtype')?.name))) throw new Error('Unexpected text annotation target.');
     highlight.set("Subtype",Name.get(subtype));
   }`,
   );

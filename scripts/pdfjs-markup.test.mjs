@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { decodePDFRawStream, PDFDocument, PDFName, PDFString } from 'pdf-lib';
+import { decodePDFRawStream, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { adaptPdfjsWorkerSource } from './pdfjs-worker-plugin.mjs';
 
@@ -396,6 +396,114 @@ describe('incremental PDF markup', () => {
     const changed = source.replace(
       'if (!annotation.appearanceRef && !baseFontRef)',
       'if (!baseFontRef)',
+    );
+    expect(() => adaptPdfjsWorkerSource(changed)).toThrow(/markup/i);
+  });
+});
+
+describe('embedded Skim text comments', () => {
+  const comment = 'Изменено в Skim — Café [[Notes]]';
+  const contents = PDFName.of('Contents');
+  const privateContents = PDFName.of('SkimContents');
+  let input, ref, both;
+
+  beforeAll(async () => {
+    const pdf = await PDFDocument.create();
+    const page = pdf.addPage([200, 200]);
+    // skimpdf 1.4.7 embed emits a UTF-16BE string without Type, Contents or Popup.
+    function add(subtype, fields = {}) {
+      const dict = pdf.context.obj({
+        Subtype: subtype,
+        Rect: [10, 20, 100, 80],
+        QuadPoints: quads,
+        F: 4,
+        C: [1, 1, 0],
+        SkimContents: PDFHexString.fromText(comment),
+        ...fields,
+      });
+      const target = pdf.context.register(dict);
+      page.node.addAnnot(target);
+      return target;
+    }
+    ref = add('Highlight');
+    add('Underline');
+    add('StrikeOut', { F: 132 });
+    both = add('Highlight', { Contents: PDFString.of('Standard') });
+    add('Highlight', { Contents: PDFString.of('') });
+    add('Highlight', { SkimContents: PDFName.of('NotText') });
+    add('FreeText');
+    input = await pdf.save();
+  });
+
+  async function save(change, target = ref) {
+    const id = `${target.objectNumber}R`;
+    const edit = {
+      id,
+      annotationType: 9,
+      abyssTextStyle: 'highlight',
+      pageIndex: 0,
+      color: [255, 255, 0],
+      opacity: 0.4,
+      rect: [10, 20, 100, 80],
+      quadPoints: quads,
+      ...change,
+    };
+    const saved = saveAndReopen(input, [edit]);
+    const pdf = await PDFDocument.load(new Uint8Array(saved.bytes));
+    return {
+      mark: saved.annotations.find((mark) => mark.id === id),
+      dict: pdf.context.lookup(target),
+    };
+  }
+
+  it('reads private text only when standard contents are absent and preserves locks and bytes', () => {
+    const opened = saveAndReopen(input, []);
+    expect(opened.bytes).toEqual(Buffer.from(input));
+    expect(opened.annotations).toMatchObject([
+      { subtype: 'Highlight', isEditable: true, contentsObj: { str: comment } },
+      { subtype: 'Underline', isEditable: true, contentsObj: { str: comment } },
+      { subtype: 'StrikeOut', isEditable: false, contentsObj: { str: comment } },
+      { contentsObj: { str: 'Standard' } },
+      { contentsObj: { str: '' } },
+      { contentsObj: { str: '' } },
+      { subtype: 'FreeText', contentsObj: { str: '' } },
+    ]);
+  });
+
+  it('keeps the original private string on a style-only edit', async () => {
+    const { mark, dict } = await save({ abyssTextStyle: 'underline', opacity: 1 });
+    expect(dict.has(contents)).toBe(false);
+    expect(dict.get(privateContents).decodeText()).toBe(comment);
+    expect(mark).toMatchObject({ subtype: 'Underline', contentsObj: { str: comment } });
+  });
+
+  it('replaces the private string with the edited standard comment', async () => {
+    const popup = { contents: 'Обновлено 📝', deleted: false, rect: [201, 0, 381, 100] };
+    const { mark, dict } = await save({ popup });
+    expect(dict.get(contents).decodeText()).toBe(popup.contents);
+    expect(dict.has(privateContents)).toBe(false);
+    expect(mark.contentsObj.str).toBe(popup.contents);
+  });
+
+  it.each(['SkimContents only', 'both keys'])(
+    'does not resurrect a cleared comment when reopened with %s in the original',
+    async (source) => {
+      const target = source === 'both keys' ? both : ref;
+      const { mark, dict } = await save({ popup: { deleted: true, contents: '' } }, target);
+      expect(dict.has(contents)).toBe(false);
+      expect(dict.has(privateContents)).toBe(false);
+      expect(mark.contentsObj.str).toBe('');
+    },
+  );
+
+  it('rejects a worker with a changed comment reader', () => {
+    const source = readFileSync(
+      new URL(import.meta.resolve('pdfjs-dist/legacy/build/pdf.worker.mjs')),
+      'utf8',
+    );
+    const changed = source.replace(
+      'this.setContents(dict.get("Contents"));',
+      'this.setContents(null);',
     );
     expect(() => adaptPdfjsWorkerSource(changed)).toThrow(/markup/i);
   });
