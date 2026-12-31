@@ -580,13 +580,16 @@ describe.each(['pdf', 'epub'])('%s reading position', (format) => {
         return source;
       },
     });
+    const adapter = adapterFor(file.path, doc);
     const reader = new ReaderController(
-      new DocumentAdapterRegistry([adapterFor(file.path, doc).value]),
+      new DocumentAdapterRegistry([adapter.value]),
       undefined,
       undefined,
       { saveCoordinator: coordinator, resolveSaveConflict },
     );
     return {
+      adapter,
+      session: doc.value,
       reader,
       file,
       view,
@@ -632,6 +635,72 @@ describe.each(['pdf', 'epub'])('%s reading position', (format) => {
     expect(f.restore).toHaveBeenCalledExactlyOnceWith(f.location);
     await f.reader.close();
     expect(f.write).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { active: false, incoming: address(2), expected: 2 },
+    { active: true, incoming: address(2), expected: 1 },
+    { active: false, incoming: null, expected: 1 },
+  ])(
+    'passively resumes an external change at index $expected (active $active)',
+    async ({ active, incoming, expected }) => {
+      const current = positionFixture();
+      const next = positionFixture();
+      await current.reader.open(current.file, createDiv());
+      Object.assign(current.view.value, { resumeLocation: address(1) });
+      current.reader.setReadingActive(active);
+      current.adapter.open.mockResolvedValueOnce({
+        ...next.session,
+        initialReadingPosition: incoming,
+      });
+      current.file.stat.mtime += 10;
+      await current.reader.refreshChangedFile(current.file);
+      expect(next.view.goTo).toHaveBeenCalledExactlyOnceWith(address(expected), { passive: true });
+      current.reader.setReadingActive(true);
+      await current.reader.close();
+      expect(current.queue).not.toHaveBeenCalled();
+      expect(next.queue).not.toHaveBeenCalled();
+      expect(current.write).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['before parsing', 'during parsing', 'at a checkpoint', 'before the scroll event'])(
+    'preserves local movement %s when an inactive reader receives external progress',
+    async (when) => {
+      const current = positionFixture();
+      const next = positionFixture();
+      await current.reader.open(current.file, createDiv());
+      current.reader.setReadingActive(false);
+      if (when === 'before parsing') current.move(2);
+      current.adapter.open.mockImplementationOnce(async () => {
+        if (when === 'during parsing') current.move(2);
+        if (when === 'before the scroll event' || when === 'at a checkpoint') {
+          const location = address(2);
+          Object.assign(current.view.value, { readingAnchor: location, resumeLocation: location });
+          if (when === 'at a checkpoint') current.reader.checkpointReadingPosition();
+        }
+        return next.session;
+      });
+      current.file.stat.mtime += 10;
+      await current.reader.refreshChangedFile(current.file);
+      expect(next.view.goTo).toHaveBeenCalledExactlyOnceWith(address(2), { passive: true });
+      await current.reader.close();
+    },
+  );
+
+  it('keeps an idle sibling at its own position after a verified local save', async () => {
+    const writer = positionFixture();
+    const idle = positionFixture(writer.coordinator);
+    await writer.reader.open(writer.file, createDiv());
+    await idle.reader.open(writer.file, createDiv());
+    idle.reader.setReadingActive(false);
+    Object.assign(idle.view.value, { resumeLocation: address(0) });
+    writer.move();
+    await writer.reader.saveDocument();
+    expect(idle.view.goTo).toHaveBeenCalledExactlyOnceWith(address(0), { passive: true });
+    await idle.reader.close();
+    await writer.reader.close();
+    expect(writer.write).toHaveBeenCalledOnce();
   });
 
   it('debounces motion until idle, flushes manual save and close and cancels the last timer', async () => {

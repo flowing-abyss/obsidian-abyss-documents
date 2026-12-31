@@ -2179,10 +2179,21 @@ export class ReaderController {
     );
   }
 
-  private resumeAfterChange(state: ReaderResumeState, inactive: boolean): ReaderResumeState {
+  private shouldFollowExternalPosition(change: FileChange): boolean {
+    if (!change.inactive || change.movement !== this.movement) return false;
+    // The viewport can observe a scroll before its event reaches the controller.
+    const anchor = this.viewport?.readingAnchor;
+    if (anchor != null && anchor !== this.observedAnchor) return false;
+    return this.pendingPositionAnchor() === null;
+  }
+
+  private shouldFollowPeerPosition(inactive: boolean, anchor: DocumentLocation | null): boolean {
+    return inactive && anchor === null && this.positionTimer !== null;
+  }
+
+  private resumeAfterChange(state: ReaderResumeState, followIncoming: boolean): ReaderResumeState {
     const incoming = this.session?.initialReadingPosition;
-    if (inactive && this.positionTimer !== null && incoming != null)
-      return { ...state, location: incoming };
+    if (followIncoming && incoming != null) return { ...state, location: incoming };
     return state;
   }
 
@@ -2219,13 +2230,14 @@ export class ReaderController {
       // Reading resumeLocation can itself capture a scroll before its DOM event.
       if (!this.canRefreshFile(file, change)) return;
       this.throwIfCancelled(file, signal);
+      const followIncoming = this.shouldFollowExternalPosition(change);
       const old = this.shell?.root;
       const dispose = this.detachCurrent();
       try {
         const visible = retainVisibleReader(old);
         adopted = true;
         await this.mountCurrent(file, host, signal, candidate);
-        const state = this.resumeAfterChange(previous, change.inactive);
+        const state = this.resumeAfterChange(previous, followIncoming);
         this.restoreReader(state);
         if (visible && state.location.coordinateSpace !== 'text')
           await this.waitForReplacement(state.location.pageIndex, host, signal);
@@ -2405,7 +2417,8 @@ export class ReaderController {
         adopted = true;
         await this.mountCurrent(file, host, abort.signal, candidate);
       }
-      this.restoreReader(this.resumeAfterChange(state, inactive && anchor === null));
+      const followIncoming = this.shouldFollowPeerPosition(inactive, anchor);
+      this.restoreReader(this.resumeAfterChange(state, followIncoming));
       if (retry) timer?.retryFailedMotion();
       this.resumePeerPosition(file, anchor, due, timer);
     } finally {
