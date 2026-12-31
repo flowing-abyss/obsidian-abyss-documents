@@ -8,7 +8,12 @@ import type {
   VerifiedPdfWrite,
   WriteCapability,
 } from '../document-core/save-coordinator.js';
-import { SaveConflictError, tokensEqual } from '../document-core/save-coordinator.js';
+import {
+  NativeSaveRecoveryError,
+  SaveConflictError,
+  hasRecoveryPreimage,
+  tokensEqual,
+} from '../document-core/save-coordinator.js';
 import { beginReaderTimedOperation } from '../reader-performance.js';
 
 type BinaryVault = Pick<Vault, 'getFileByPath' | 'readBinary' | 'modifyBinary'>;
@@ -39,6 +44,7 @@ interface SaveRecoveryAuthority {
   readonly preparedToken?: BaseToken | undefined;
 }
 
+const MISSING_RECOVERY_COPY = 'No last verified PDF copy is available for recovery.';
 const recoveryAuthority = new WeakMap<NativeSaveRecoveryFailure, SaveRecoveryAuthority>();
 const recoveryResult = new WeakMap<SaveVerificationError, SaveRecoveryResult>();
 
@@ -48,7 +54,7 @@ interface SaveRecoveryResult {
   restoredToken: BaseToken | null;
 }
 
-export class SaveVerificationError extends Error {
+export class SaveVerificationError extends NativeSaveRecoveryError {
   readonly path: string;
   readonly stage: SaveFailureStage;
   readonly cause?: unknown;
@@ -86,6 +92,10 @@ export class SaveVerificationError extends Error {
       restoredToken:
         details.restoredToken == null ? null : Object.freeze({ ...details.restoredToken }),
     });
+  }
+
+  get hasPreimage(): boolean {
+    return authorityFor(this).preimage !== null;
   }
 
   get preimage(): Uint8Array | null {
@@ -222,12 +232,13 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
   private async recoveryToken(failure: NativeSaveRecoveryFailure, file: TFile): Promise<BaseToken> {
     const { bytes: current, token: actual } = await this.readRevision(file, failure.path);
     if (this.permitsRecoveryOverwrite(failure.path)) return actual;
-    const sealed = recoveryAuthority.get(failure)?.preparedToken;
+    const authority = recoveryAuthority.get(failure);
+    const sealed = authority?.preparedToken;
     if (sealed !== undefined) {
       if (!contentTokensEqual(sealed, actual))
         throw new SaveConflictError(failure.path, sealed, actual);
     } else {
-      const attempted = failure.preparedBytes;
+      const attempted = authority?.preparedBytes ?? failure.preparedBytes;
       if (!identicalBytes(current, attempted))
         throw new SaveConflictError(
           failure.path,
@@ -243,7 +254,9 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
     signal: AbortSignal,
   ): Promise<BaseToken> {
     throwIfAborted(signal);
-    this.requireRecoverable(failure);
+    if (!hasRecoveryPreimage(failure)) {
+      throw new TypeError(MISSING_RECOVERY_COPY);
+    }
     const file = this.requireFile(failure.path);
     const token = await this.recoveryToken(failure, file);
     this.checkFile(file, failure.path, token);
@@ -295,7 +308,7 @@ export class BinaryWriteBoundary implements NativePdfWriteBoundary {
   private requireRecoverable(failure: NativeSaveRecoveryFailure): Uint8Array {
     const preimage = failure.preimage;
     if (preimage === null) {
-      throw new TypeError('No last verified PDF copy is available for recovery.');
+      throw new TypeError(MISSING_RECOVERY_COPY);
     }
     return preimage;
   }

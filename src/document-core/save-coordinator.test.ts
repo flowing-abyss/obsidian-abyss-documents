@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DocumentSaveCoordinator,
   SaveConflictError,
+  hasRecoveryPreimage,
+  isNativeSaveRecoveryFailure,
   type BaseToken,
   type VerifiedPdfWrite,
 } from './save-coordinator.js';
@@ -28,6 +30,35 @@ function verified(): VerifiedPdfWrite {
 }
 
 describe('DocumentSaveCoordinator', () => {
+  it('checks foreign snapshot getters only once during classification', () => {
+    const failure = Object.assign(new Error(), { path: 'Guide.pdf', restored: false });
+    const preimage = vi.fn(() => Uint8Array.of(1));
+    const prepared = vi.fn(() => Uint8Array.of(2));
+    Object.defineProperties(failure, {
+      preimage: { get: preimage },
+      preparedBytes: { get: prepared },
+    });
+
+    expect(isNativeSaveRecoveryFailure(failure)).toBe(true);
+    expect(preimage).toHaveBeenCalledOnce();
+    expect(prepared).toHaveBeenCalledOnce();
+  });
+
+  it('validates foreign snapshots even if the error claims to have a preimage', () => {
+    const foreign = { path: 'Guide.pdf', restored: false, hasPreimage: true };
+    const missing = Object.assign(new Error(), foreign, {
+      preimage: null,
+      preparedBytes: Uint8Array.of(2),
+    });
+    expect(isNativeSaveRecoveryFailure(missing)).toBe(true);
+    expect(hasRecoveryPreimage(missing)).toBe(false);
+
+    const badOriginal = Object.assign(new Error(), missing, { preimage: [1] });
+    const badOutput = Object.assign(new Error(), missing, { preparedBytes: [2] });
+    expect(isNativeSaveRecoveryFailure(badOriginal)).toBe(false);
+    expect(isNativeSaveRecoveryFailure(badOutput)).toBe(false);
+  });
+
   it('delegates guarded recovery and reports when an adapter cannot recover', async () => {
     const failure = Object.assign(new Error('ambiguous write'), {
       path: 'Guide.pdf',

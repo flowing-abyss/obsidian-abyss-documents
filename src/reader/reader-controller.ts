@@ -41,6 +41,7 @@ import {
 import {
   ReadingPositionDeferredError,
   SaveConflictError,
+  hasRecoveryPreimage,
   isNativeRecoverySource,
   isNativeSaveRecoveryFailure,
   tokensEqual,
@@ -2503,7 +2504,7 @@ export class ReaderController {
       this.editsText() ||
       !isNativeSaveRecoveryFailure(cause) ||
       cause.restored ||
-      cause.preimage === null ||
+      !hasRecoveryPreimage(cause) ||
       coordinator?.inspectRecovery === undefined ||
       coordinator.recover === undefined ||
       this.services.confirmSaveRecovery === undefined

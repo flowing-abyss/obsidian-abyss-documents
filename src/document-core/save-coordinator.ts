@@ -50,27 +50,36 @@ export interface NativePdfWriteBoundary {
   ): Promise<BaseToken>;
 }
 
-export interface NativeSaveRecoveryFailure extends Error {
-  readonly path: string;
-  readonly preimage: Uint8Array | null;
-  readonly preparedBytes: Uint8Array;
-  readonly restored: boolean;
-  readonly restoreCause?: unknown;
-  readonly restoredToken?: BaseToken | null;
+export abstract class NativeSaveRecoveryError extends Error {
+  abstract readonly path: string;
+  abstract readonly hasPreimage: boolean;
+  abstract readonly preimage: Uint8Array | null;
+  abstract readonly preparedBytes: Uint8Array;
+  abstract readonly restored: boolean;
+  abstract readonly restoreCause?: unknown;
+  abstract readonly restoredToken?: BaseToken | null;
 }
 
+// Foreign errors can provide the recovery data without the cheap presence check.
+export type NativeSaveRecoveryFailure = Omit<NativeSaveRecoveryError, 'hasPreimage'>;
+
 export function isNativeSaveRecoveryFailure(cause: unknown): cause is NativeSaveRecoveryFailure {
+  if (cause instanceof NativeSaveRecoveryError) return true;
+  if (!(cause instanceof Error)) return false;
+  const failure: Partial<NativeSaveRecoveryFailure> = cause;
+  if (typeof failure.path !== 'string') return false;
+  const preimage = failure.preimage;
   return (
-    cause instanceof Error &&
-    'path' in cause &&
-    typeof cause.path === 'string' &&
-    'preimage' in cause &&
-    (cause.preimage === null || cause.preimage instanceof Uint8Array) &&
-    'preparedBytes' in cause &&
-    cause.preparedBytes instanceof Uint8Array &&
-    'restored' in cause &&
-    typeof cause.restored === 'boolean'
+    (preimage === null || preimage instanceof Uint8Array) &&
+    failure.preparedBytes instanceof Uint8Array &&
+    typeof failure.restored === 'boolean'
   );
+}
+
+export function hasRecoveryPreimage(failure: NativeSaveRecoveryFailure): boolean {
+  return failure instanceof NativeSaveRecoveryError
+    ? failure.hasPreimage
+    : failure.preimage !== null;
 }
 
 export class SaveConflictError extends Error {

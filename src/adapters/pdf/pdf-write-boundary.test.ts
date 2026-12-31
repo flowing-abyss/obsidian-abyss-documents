@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   DocumentSaveCoordinator,
   SaveConflictError,
+  isNativeSaveRecoveryFailure,
 } from '../../document-core/save-coordinator.js';
 import {
   beginPluginActivation,
@@ -48,8 +49,9 @@ function fixture(initial = new Uint8Array([1, 2, 3, 4])) {
   };
 }
 
-function recoveryFixture() {
+function recoveryFixture(path?: string) {
   const test = fixture();
+  if (path !== undefined) Object.assign(test.source, { path });
   const signal = new AbortController().signal;
   const failure = new SaveVerificationError({
     path: test.source.path,
@@ -603,6 +605,48 @@ describe('PdfWriteBoundary', () => {
       }),
     ).rejects.toMatchObject({ stage: 'readback', cause: hashCause, restored: true });
     expect([...test.bytes]).toEqual([1, 2, 3, 4]);
+  });
+
+  it('classifies a known save failure without copying either snapshot', () => {
+    const { failure } = recoveryFixture();
+    const preimage = vi.spyOn(failure, 'preimage', 'get');
+    const prepared = vi.spyOn(failure, 'preparedBytes', 'get');
+
+    expect(isNativeSaveRecoveryFailure(failure)).toBe(true);
+    expect(preimage).not.toHaveBeenCalled();
+    expect(prepared).not.toHaveBeenCalled();
+  });
+
+  it('inspects retained bytes without copying them and restores only the verified preimage', async () => {
+    const { test, signal, failure } = recoveryFixture('Books/Guide.cbz');
+    failure.preimage?.fill(9);
+    failure.preparedBytes.fill(9);
+    const preimage = vi.spyOn(failure, 'preimage', 'get');
+    const prepared = vi.spyOn(failure, 'preparedBytes', 'get');
+
+    const current = await test.boundary.inspectRecovery(failure, signal);
+    expect(test.vault.readBinary).toHaveBeenCalledOnce();
+    expect(preimage).not.toHaveBeenCalled();
+    expect(prepared).not.toHaveBeenCalled();
+
+    await test.boundary.recover(failure, current, vi.fn(), signal);
+    expect(preimage).toHaveBeenCalledOnce();
+    expect(test.bytes).toEqual(Uint8Array.of(0));
+  });
+
+  it('refuses inspection without a verified copy before reading the vault', async () => {
+    const test = fixture();
+    const failure = new SaveVerificationError({
+      path: test.source.path,
+      stage: 'pre-read',
+      preparedBytes: test.bytes,
+    });
+    const preimage = vi.spyOn(failure, 'preimage', 'get');
+    await expect(
+      test.boundary.inspectRecovery(failure, new AbortController().signal),
+    ).rejects.toBeInstanceOf(TypeError);
+    expect(preimage).not.toHaveBeenCalled();
+    expect(test.vault.readBinary).not.toHaveBeenCalled();
   });
 
   it('offers explicit guarded recovery only after acknowledging a fresh current token', async () => {
