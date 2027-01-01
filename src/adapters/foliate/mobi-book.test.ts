@@ -112,7 +112,7 @@ function linkedChapter(chapter: string, label = '[1]') {
   const html = `<p>Word<sup><a filepos="0000000000">${label}</a></sup></p><mbp:pagebreak/>${chapter}`;
   const offset = new TextEncoder().encode(html.slice(0, html.indexOf('|'))).length;
   return openMobi(
-    sample(html.replace('0000000000', String(offset).padStart(10, '0')).replace('|', '')),
+    sample(html.replace('0000000000', String(offset).padStart(10, '0')).replaceAll('|', '')),
   );
 }
 
