@@ -6650,6 +6650,104 @@ describe('ReaderController', () => {
     await controller.close();
   });
 
+  it('opens the selected passage in exactly the requested book and retains Default search', async () => {
+    const path = 'Stories/Stars.epub';
+    const app = App.createConfigured__({ files: { [path]: '' } });
+    const vp = viewport(0);
+    const book = session(path, vp);
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(path, book).value]),
+      shell.createShell,
+    );
+    const view = new AbyssDocumentView(WorkspaceLeaf.create2__(app).asOriginalType3__(), {
+      createController: () => controller,
+    });
+    await view.setState({ file: path }, { history: false });
+    const passage = {
+      section: 1,
+      source: 'b.xhtml',
+      exact: 'night',
+      prefix: 'again ',
+      suffix: '!',
+      start: 17,
+      end: 22,
+      kind: 'literal',
+      version: 'v2',
+      heading: 'Night',
+    };
+    const state = { hybridSearchPath: path, hybridSearchPassage: passage, hybridSearchSection: 1 };
+    view.setEphemeralState({ ...state, hybridSearchPath: 'Other.epub' });
+    expect(vp.selectSearchHit).not.toHaveBeenCalled();
+    view.setEphemeralState(state);
+    expect(vp.selectSearchHit).toHaveBeenCalledWith(expect.objectContaining({ passage }), '');
+    const lifetime = new AbortController();
+    const search = vi.fn(async () => [
+      { page: 2, snippet: 'again night!', passage },
+      {
+        page: 2,
+        snippet: 'night mark',
+        passage: { ...passage, kind: 'annotation', annotation: 'book-mark' },
+      },
+    ]);
+    view.contentEl.addEventListener('hybrid-search:document-v1', (event) => {
+      (event as CustomEvent<(v: unknown) => void>).detail({
+        supportsBooks: true,
+        signal: lifetime.signal,
+        search,
+      });
+    });
+    controller.searchDocument();
+    const panel = shell.created.sidebar?.searchPanel;
+    if (panel === undefined) throw new Error('Missing panel');
+    const choices = new Map<string, () => void>();
+    captureMenuChoices(choices);
+    vi.spyOn(Menu.prototype, 'showAtMouseEvent').mockReturnThis();
+    view.contentEl
+      .querySelector('[data-sidebar-tab="search"]')
+      ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    choices.get('Fulltext')?.();
+    panel.restoreQuery('night');
+    await vi.waitFor(() => {
+      expect(panel.root.textContent).toContain('again night!');
+    });
+    expect(panel.root.textContent).toContain('Night');
+    panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(vp.selectSearchHit).toHaveBeenCalledTimes(2);
+    const resolveMark = vi.spyOn(controller, 'resolveAnnotationLink').mockResolvedValue(true);
+    panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    expect(resolveMark).toHaveBeenCalledExactlyOnceWith({ id: 'book-mark' });
+    expect(vp.goTo).not.toHaveBeenCalled();
+    lifetime.abort();
+    expect(vp.search).toHaveBeenCalledWith('night');
+    await controller.close();
+  });
+
+  it('passes the chosen literal occurrence to the PDF highlighter', async () => {
+    const { view, path, reveal, shell, controller } = hybridSearchReader();
+    await view.setState({ file: path }, { history: false });
+    const passage = {
+      section: 1,
+      source: '2',
+      exact: 'night',
+      prefix: 'again ',
+      suffix: '!',
+      start: 17,
+      end: 22,
+      kind: 'literal',
+      version: 'v2',
+      heading: '',
+    };
+    view.setEphemeralState({
+      subpath: '#page=2',
+      hybridSearchPath: path,
+      hybridSearchSnippet: 'again night!',
+      hybridSearchPassage: passage,
+    });
+    await Promise.resolve();
+    expect(reveal).toHaveBeenCalledWith(shell.created.documentHost, 2, 'again night!', passage);
+    await controller.close();
+  });
   it('keeps document search query, selected PDF match, and target page synchronized', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');

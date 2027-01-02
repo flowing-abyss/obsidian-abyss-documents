@@ -13,6 +13,7 @@ import {
   DocumentImportOffer,
   type DocumentImportProgress,
 } from '../document-core/errors.js';
+import { isPassage } from '../document-core/passage.js';
 import type { ReadingPreferences } from '../document-core/reading.js';
 import { createTextButton } from '../ui/text-button.js';
 import { parseAnnotationHref } from './annotation-transfer.js';
@@ -34,6 +35,30 @@ declare global {
       subpath: string;
     }>;
   }
+}
+
+function passageLink(info: Record<string, unknown>): { reference: ReaderLink } | null {
+  const { hybridSearchPassage, hybridSearchPath, hybridSearchSnippet, subpath } = info;
+  if (!isPassage(hybridSearchPassage) || typeof hybridSearchPath !== 'string') return null;
+  const fallback = typeof subpath === 'string' ? parseAnnotationHref(subpath) : null;
+  const id = hybridSearchPassage.annotation ?? fallback?.id;
+  return {
+    reference: {
+      hybridSearchPassage,
+      hybridSearchPath,
+      ...(id === undefined ? {} : { id }),
+      ...(/\.pdf$/iu.test(hybridSearchPath) ? { page: hybridSearchPassage.section + 1 } : {}),
+      ...(typeof hybridSearchSnippet === 'string' ? { hybridSearchSnippet } : {}),
+    },
+  };
+}
+
+function abortedLink(cause: unknown): boolean {
+  return cause instanceof DOMException && cause.name === 'AbortError';
+}
+
+function sectionIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 export interface ReaderViewController {
@@ -516,13 +541,13 @@ export class AbyssDocumentView extends FileView {
 
   private captureAnnotationReference(state: unknown): void {
     if (typeof state !== 'object' || state === null) return;
-    const { subpath, hybridSearchSnippet, hybridSearchSection } = state as Record<string, unknown>;
-    if (
-      subpath === undefined &&
-      typeof hybridSearchSection === 'number' &&
-      Number.isSafeInteger(hybridSearchSection) &&
-      hybridSearchSection >= 0
-    )
+    const info = state as Record<string, unknown>;
+    const { subpath, hybridSearchSnippet, hybridSearchSection } = info;
+    if (info['hybridSearchPassage'] !== undefined) {
+      this.pendingAnnotationReference = passageLink(info);
+      return;
+    }
+    if (subpath === undefined && sectionIndex(hybridSearchSection))
       this.pendingAnnotationReference = { reference: { hybridSearchSection } };
     if (typeof subpath !== 'string') return;
     const reference = parseAnnotationHref(subpath);
@@ -538,18 +563,23 @@ export class AbyssDocumentView extends FileView {
           };
   }
 
+  private isCurrentFile(reference: ReaderLink, file: TFile): boolean {
+    return reference.hybridSearchPath === undefined || reference.hybridSearchPath === file.path;
+  }
+
   private async resolvePendingAnnotation(): Promise<void> {
     const pending = this.pendingAnnotationReference;
     const file = this.file;
     const generation = this.loadGeneration;
     if (pending === null || file === null || this.openedGeneration !== generation) return;
     this.pendingAnnotationReference = null;
+    if (!this.isCurrentFile(pending.reference, file)) return;
     const isCurrent = (): boolean => generation === this.loadGeneration && this.file === file;
     let resolved: boolean;
     try {
       resolved = await this.controller.resolveAnnotationLink(pending.reference);
     } catch (cause) {
-      if (!isCurrent() || (cause instanceof DOMException && cause.name === 'AbortError')) return;
+      if (!isCurrent() || abortedLink(cause)) return;
       console.error('[abyss-documents] Could not resolve annotation link', {
         path: file.path,
         cause,

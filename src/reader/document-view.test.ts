@@ -1120,3 +1120,37 @@ describe('in-reader conversion', () => {
     f.view.unload();
   });
 });
+
+it('resolves PDF annotation subpaths and book mark IDs without accepting stale passage state', async () => {
+  const reader = controller();
+  const { view, file } = viewFixture(reader.reader);
+  await view.setState({ file: file.path }, { history: false });
+  const passage = {
+    section: 1,
+    source: '2',
+    exact: 'EAST',
+    prefix: '',
+    suffix: '',
+    start: 2,
+    end: 6,
+    kind: 'annotation',
+    heading: '',
+    version: 'v2',
+  };
+  const state = {
+    hybridSearchPath: file.path,
+    hybridSearchPassage: passage,
+    subpath: '#page=2&annotation=10R',
+  };
+  view.setEphemeralState({ ...state, hybridSearchPath: 'Other.pdf' });
+  view.setEphemeralState({ ...state, hybridSearchPassage: { ...passage, start: -1 } });
+  expect(reader.resolveAnnotationLink).not.toHaveBeenCalled();
+  view.setEphemeralState(state);
+  expect(reader.resolveAnnotationLink).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: '10R', page: 2 }),
+  );
+  view.setEphemeralState({ ...state, hybridSearchPassage: { ...passage, annotation: '7R' } });
+  expect(reader.resolveAnnotationLink).toHaveBeenLastCalledWith(
+    expect.objectContaining({ id: '7R', page: 2 }),
+  );
+});

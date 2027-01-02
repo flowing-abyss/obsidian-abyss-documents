@@ -18,6 +18,10 @@ import { PROFILE_OPTIONS, resolveReadingProfile } from './reading-profiles.js';
 import { RovingButtons } from './roving-buttons.js';
 import { applyInputHints } from './text-editing-guard.js';
 
+function sidebarIcon({ tabs }: ReaderFeatures): IconName {
+  return tabs.length === 1 && tabs[0] === 'search' ? 'search' : 'panel-left';
+}
+
 export type ReaderToolbarIntent =
   | {
       readonly type: 'edit-preferences';
@@ -283,6 +287,7 @@ export class ReaderToolbar {
     this.available = features;
     this.configureTextEdit(features.textEdit === true);
     this.sidebarButton.hidden = features.tabs.length === 0;
+    setIcon(this.sidebarButton, sidebarIcon(features));
     this.navigation.hidden = !(features.pages || features.reflow === true);
     if (features.reflow === true && this.progress === undefined) {
       this.configureProgress();

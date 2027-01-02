@@ -1,11 +1,17 @@
 import { Menu, Notice } from 'obsidian';
 import type { SearchHit } from '../document-core/document.js';
+import { isPassage, type Passage } from '../document-core/passage.js';
 import { ownerWindow } from './owner-dom.js';
 import type { SearchPanel } from './search-panel.js';
 
 const modes = ['Default', 'Hybrid', 'Semantic', 'Fulltext'] as const;
 type Mode = (typeof modes)[number];
-type Rows = ReadonlyArray<{ page: number; snippet: string; annotation?: string }>;
+type Rows = ReadonlyArray<{
+  page: number;
+  snippet: string;
+  annotation?: string;
+  passage?: Passage;
+}>;
 interface Batch {
   hits: Rows;
   complete: boolean;
@@ -16,21 +22,48 @@ interface Request {
   query: string;
   mode: string;
   current: () => boolean;
+  signal: AbortSignal;
 }
 interface Provider {
   readonly signal: AbortSignal;
-  reveal?(root: HTMLElement, page: number, snippet: string): void;
+  readonly supportsBooks?: boolean;
+  reveal?(root: HTMLElement, page: number, snippet: string, passage?: Passage): void;
   search(path: string, query: string, mode: string): Promise<Rows>;
-  searchPage?(path: string, query: string, mode: string, offset: number): Promise<Batch>;
+  searchPage?(
+    path: string,
+    query: string,
+    mode: string,
+    offset: number,
+    signal?: AbortSignal,
+  ): Promise<Batch>;
 }
 
-async function batch({ provider, path, query, mode }: Request, offset: number): Promise<Batch> {
-  if (provider.searchPage !== undefined) return provider.searchPage(path, query, mode, offset);
+async function batch(
+  { provider, path, query, mode, signal }: Request,
+  offset: number,
+): Promise<Batch> {
+  if (provider.searchPage !== undefined) {
+    if (provider.supportsBooks === true)
+      return provider.searchPage(path, query, mode, offset, signal);
+    return provider.searchPage(path, query, mode, offset);
+  }
   const hits = await provider.search(path, query, mode);
   return { hits, complete: hits.length < 20 };
 }
 
-function findProvider(root: HTMLElement): Provider | undefined {
+function label(pdf: boolean, page: number, heading = ''): Pick<SearchHit, 'pageIndex' | 'chapter'> {
+  if (pdf) return { pageIndex: page - 1 };
+  return { chapter: heading.length > 0 ? heading : `Section ${String(page)}` };
+}
+
+function supports(service: Provider, path: string): boolean {
+  return (
+    /\.pdf$/iu.test(path) ||
+    (service.supportsBooks === true && /\.(?:epub|fb2|html?|txt|mobi|prc|azw3)$/iu.test(path))
+  );
+}
+
+export function documentSearchProvider(root: HTMLElement): Provider | undefined {
   let provider: Provider | undefined;
   const offer = (service: Provider): void => {
     provider = service;
@@ -44,10 +77,16 @@ function findProvider(root: HTMLElement): Provider | undefined {
   return provider;
 }
 
-export function revealDocumentHit(root: HTMLElement, page: number, snippet: string): void {
-  const provider = findProvider(root);
+export function revealDocumentHit(
+  root: HTMLElement,
+  page: number,
+  snippet: string,
+  passage?: Passage,
+): void {
+  const provider = documentSearchProvider(root);
   if (provider === undefined || provider.signal.aborted) return;
-  provider.reveal?.(root, page, snippet);
+  if (passage === undefined) provider.reveal?.(root, page, snippet);
+  else provider.reveal?.(root, page, snippet, passage);
 }
 
 // The provider only exists while its plugin is enabled. No desktop imports
@@ -55,6 +94,7 @@ export function revealDocumentHit(root: HTMLElement, page: number, snippet: stri
 export class DocumentSearch {
   private mode: Mode = 'Default';
   private generation = 0;
+  private abort: AbortController | undefined;
   private timer: number | undefined;
   private provider: Provider | undefined;
   private disposed = false;
@@ -72,8 +112,7 @@ export class DocumentSearch {
     return this.mode !== 'Default';
   }
 
-  menu(event: MouseEvent): void {
-    const service = findProvider(this.panel.root);
+  menu(event: MouseEvent, service = documentSearchProvider(this.panel.root)): void {
     if (service === undefined) return;
     event.preventDefault();
     event.stopPropagation();
@@ -85,9 +124,9 @@ export class DocumentSearch {
           .setChecked(mode === this.mode)
           .onClick(() => {
             if (this.disposed) return;
-            if (mode !== 'Default' && !/\.pdf$/iu.test(this.path() ?? '')) {
+            if (mode !== 'Default' && !supports(service, this.path() ?? '')) {
               new Notice(
-                'Hybrid search is available for indexed PDFs. Use Default for this document.',
+                'Hybrid Search does not support this document. Choose Default to search it.',
               );
               return;
             }
@@ -117,6 +156,7 @@ export class DocumentSearch {
 
   private cancel(): void {
     ++this.generation;
+    this.abort?.abort();
     this.annotations.clear();
     ownerWindow(this.panel.root).clearTimeout(this.timer);
   }
@@ -138,7 +178,8 @@ export class DocumentSearch {
     const generation = this.generation;
     const current = (): boolean =>
       generation === this.generation && path === this.path() && !provider.signal.aborted;
-    const request = { provider, path, query, mode, current };
+    this.abort = new AbortController();
+    const request = { provider, path, query, mode, current, signal: this.abort.signal };
     this.timer = ownerWindow(this.panel.root).setTimeout(() => {
       const hits: SearchHit[] = [];
       this.load(request, hits).catch(() => {
@@ -164,20 +205,21 @@ export class DocumentSearch {
       const key = JSON.stringify(rows);
       if (seen.has(key) || (rows.length === 0 && !complete)) return;
       seen.add(key);
-      this.append(hits, rows);
+      this.append(hits, rows, /\.pdf$/iu.test(request.path));
       this.panel.setResults({ query: request.query, hits: hits.slice(), complete });
       if (complete || request.provider.searchPage === undefined) return;
     }
   }
 
-  private append(hits: SearchHit[], rows: Rows): void {
-    for (const { page, snippet, annotation } of rows) {
+  private append(hits: SearchHit[], rows: Rows, pdf: boolean): void {
+    for (const { page, snippet, annotation, passage } of rows) {
       const id = `document-${String(this.generation)}-${String(hits.length)}`;
       if (annotation !== undefined && /^[1-9]\d{0,9}R(?:[1-9]\d{0,4})?$/u.test(annotation))
         this.annotations.set(id, annotation);
       hits.push({
         id,
-        pageIndex: page - 1,
+        ...label(pdf, page, passage?.heading),
+        ...(isPassage(passage) ? { passage } : {}),
         matchIndex: hits.length,
         preview: snippet,
         previewMatches: [],

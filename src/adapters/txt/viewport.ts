@@ -46,7 +46,7 @@ function extent(scroll: HTMLElement): number {
   return Math.max(0, scroll.scrollHeight - scroll.clientHeight);
 }
 
-export class TxtViewport implements DocumentViewport {
+class TextViewport implements DocumentViewport {
   readonly pageCount = 0;
   readonly selectionObserver = new TxtSelection();
   private readonly owner = new Component();
@@ -63,12 +63,9 @@ export class TxtViewport implements DocumentViewport {
 
   constructor(
     private readonly text: string,
-    private readonly edit: (snapshot: () => string) => void,
+    private readonly edit?: (snapshot: () => string) => void,
   ) {}
 
-  get textEditor(): NonNullable<DocumentViewport['textEditor']> {
-    return this;
-  }
   get editing(): boolean {
     return this.enabled;
   }
@@ -79,7 +76,7 @@ export class TxtViewport implements DocumentViewport {
   async mount(host: HTMLElement, signal?: AbortSignal): Promise<void> {
     signal?.throwIfAborted();
     this.owner.load();
-    this.enabled = !host.doc.body.hasClass('is-mobile');
+    this.enabled = this.edit !== undefined && !host.doc.body.hasClass('is-mobile');
     const endings = lineEndings(this.text);
     const editor = new EditorView({
       parent: host,
@@ -166,7 +163,7 @@ export class TxtViewport implements DocumentViewport {
     this.inComposition = false;
     const read = this.pending;
     this.pending = undefined;
-    if (read !== undefined) this.edit(read);
+    if (read !== undefined) this.edit?.(read);
   }
 
   flush(): void {
@@ -180,7 +177,7 @@ export class TxtViewport implements DocumentViewport {
   }
 
   setEditing(enabled: boolean): void {
-    if (this.enabled === enabled) return;
+    if (this.edit === undefined || this.enabled === enabled) return;
     const editor = this.editor;
     this.enabled = enabled;
     if (editor === undefined) return;
@@ -313,5 +310,15 @@ export class TxtViewport implements DocumentViewport {
     this.editor = undefined;
     this.find = undefined;
     this.listeners.clear();
+  }
+}
+
+export function readOnlyText(text: string): DocumentViewport {
+  return new TextViewport(text);
+}
+
+export class TxtViewport extends TextViewport {
+  get textEditor(): NonNullable<DocumentViewport['textEditor']> {
+    return this;
   }
 }

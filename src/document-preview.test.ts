@@ -1,5 +1,6 @@
+import { strToU8, zipSync } from 'fflate';
 import { EPUB } from 'foliate-js/epub.js';
-import type { PluginManifest, TFile } from 'obsidian';
+import type { PluginManifest } from 'obsidian';
 import { App, TFile as MockFile, WorkspaceLeaf } from 'obsidian-test-mocks/obsidian';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { EpubArchive } from './adapters/foliate/epub-archive.js';
@@ -10,17 +11,7 @@ import { PdfRuntimeLoader, type PdfRuntime } from './adapters/pdf/pdf-runtime.js
 import AbyssDocumentsPlugin from './main.js';
 import { DOCUMENT_VIEW_TYPE } from './reader/document-view.js';
 
-type Preview =
-  | { kind: 'pdf'; pdf: unknown; TextLayer: unknown }
-  | {
-      kind: 'epub';
-      sections: string[];
-      initialSection: number;
-      chapter(index: number): Promise<string>;
-    };
-interface Provider {
-  open(file: TFile, signal: AbortSignal): Promise<Preview>;
-}
+type Provider = Parameters<DocumentEventMap['abyss-documents:preview-v1']['detail']>[0];
 
 function discover(owner: Document): Provider | undefined {
   let service: Provider | undefined;
@@ -184,3 +175,83 @@ it('does not read unsupported files or start work after cancellation', async () 
   await expect(service.open(file, request.signal)).rejects.toMatchObject({ name: 'AbortError' });
   expect(read).not.toHaveBeenCalled();
 });
+
+const passage = {
+  source: 'b.xhtml',
+  section: 1,
+  heading: 'Night',
+  version: 'v1',
+  kind: 'literal',
+  exact: 'blue light',
+  start: 4,
+  end: 14,
+  prefix: '🧭 again ',
+  suffix: '.',
+} as const;
+
+it('locates the selected EPUB passage by spine ID, without reparsing the chapter', async () => {
+  const body = `<p>blue light.</p><p>${'o'.repeat(15000)}🧭 again <i>blue</i> light.</p>`;
+  const bytes = sampleBook('Opening', 'reflowable', body);
+  const { service, file, request, read } = fixture('Night.epub', Uint8Array.from(bytes));
+  const book = await service.open(file, request.signal);
+  if (book.kind !== 'epub') throw new Error('Expected epub');
+  const text = await book.chapter(1);
+  const start = text.lastIndexOf('blue light');
+  expect(await book.resolve(0, passage)).toEqual({ text, section: 1, start, end: start + 10 });
+  expect(await book.resolve(1, { ...passage, source: 'missing' })).toBeUndefined();
+  expect(await book.resolve(1, { ...passage, exact: 'missing' })).toBeUndefined();
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it('reads native DOCX runs, table cells and footnotes as a read-only publication', async () => {
+  const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const data = zipSync({
+    'word/document.xml': strToU8(`<w:document xmlns:w="${ns}"><w:body>
+    <w:p><w:r><w:t>blue light.</w:t></w:r></w:p>
+    <w:p><w:r><w:t>🧭 again </w:t></w:r><w:r><w:t>blue</w:t></w:r><w:r><w:t> light.</w:t></w:r>
+    <w:r><w:rPr><w:vanish/></w:rPr><w:t>hidden</w:t></w:r><w:del><w:r><w:t>deleted</w:t></w:r></w:del></w:p>
+    <w:tbl><w:tr><w:tc><w:p><w:r><w:t>Station</w:t></w:r></w:p></w:tc>
+    <w:tc><w:p><w:r><w:t>East</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+    </w:body></w:document>`),
+    'word/footnotes.xml': strToU8(
+      `<w:footnotes xmlns:w="${ns}"><w:footnote w:id="1"><w:p><w:r><w:t>Footnote</w:t></w:r></w:p></w:footnote></w:footnotes>`,
+    ),
+  });
+  const { service, file, request } = fixture('Report.docx', Uint8Array.from(data));
+  expect(service.canOpen(file)).toBe(false);
+  const preview = await service.open(file, request.signal);
+  expect(service.canOpen(file)).toBe(true);
+  if (preview.kind !== 'word' || !('chapter' in preview)) throw new Error('Expected local DOCX');
+  const text = 'blue light.\n🧭 again blue light.\nStation\tEast\nFootnote';
+  expect(await preview.chapter(0)).toEqual(text);
+  const start = text.lastIndexOf('blue light');
+  expect(await preview.resolve(0, { ...passage, section: 0, source: 'body' })).toEqual({
+    text,
+    start,
+    end: start + 10,
+    section: 0,
+  });
+  await expect(preview.chapter(1)).rejects.toThrow();
+  request.abort();
+  await expect(preview.chapter(0)).rejects.toThrow();
+});
+
+it.each(['doc', 'docx'])(
+  'uses bounded OHS windows for %s and cancels outstanding reads on unload',
+  async (ext) => {
+    const { service, plugin, file, request, read } = fixture(`Report.${ext}`);
+    await expect(service.open(file, request.signal)).rejects.toThrow();
+    const source = { read: vi.fn(async (start: number) => ({ text: 'data', start, total: 45 })) };
+    const preview = await service.open(file, request.signal, source);
+    expect(service.canOpen(file)).toBe(false);
+    if (preview.kind !== 'word' || !('read' in preview)) throw new Error('Expected OHS document');
+    expect(await preview.read(18, 4)).toMatchObject({ text: 'data', start: 18, total: 45 });
+    await expect(preview.read(0, 32769)).rejects.toThrow();
+    if (ext === 'doc') expect(read).not.toHaveBeenCalled();
+    const pending = preview.read(2, 4);
+    plugin.unload();
+    await expect(pending).rejects.toThrow();
+    await expect(preview.read(0, 4)).rejects.toThrow();
+    expect(service.signal.aborted).toBe(true);
+  },
+);

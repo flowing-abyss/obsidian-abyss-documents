@@ -1,15 +1,13 @@
 import type { EPUB } from 'foliate-js/epub.js';
+import {
+  publicationPreview,
+  type PublicationPreview,
+} from '../../document-core/publication-preview.js';
+import type { FoliateBook } from './book.js';
+import { hiddenBookContent } from './book.js';
 import { EpubArchive } from './epub-archive.js';
 import { readPosition } from './epub-state.js';
 import { openPublication } from './publication.js';
-
-interface EpubPreview {
-  kind: 'epub';
-  sections: string[];
-  initialSection: number;
-  chapter(index: number): Promise<string>;
-}
-
 function initialSection(book: EPUB, archive: EpubArchive): number {
   const saved = readPosition(archive)?.value;
   if (saved != null) {
@@ -26,12 +24,9 @@ function initialSection(book: EPUB, archive: EpubArchive): number {
   );
 }
 
-function paragraphs(doc: Document): string {
+export function paragraphs(doc: Document): string {
   const body = doc.body;
-  for (const hidden of body.querySelectorAll(
-    '[hidden],[aria-hidden=true],script,style,svg,template',
-  ))
-    hidden.remove();
+  for (const hidden of body.querySelectorAll(hiddenBookContent)) hidden.remove();
   // Preserve inline formatting boundaries without turning XHTML source line breaks into paragraphs.
   const text = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION);
   for (let node = text.nextNode(); node !== null; node = text.nextNode())
@@ -52,9 +47,17 @@ function paragraphs(doc: Document): string {
 export async function openEpubPreview(
   bytes: ArrayBuffer,
   signal: AbortSignal,
-): Promise<EpubPreview> {
+): Promise<PublicationPreview> {
   const archive = new EpubArchive(new Uint8Array(bytes));
   const book = await openPublication(archive);
+  return previewBook(book, signal, initialSection(book, archive));
+}
+
+export function previewBook(
+  book: FoliateBook,
+  signal: AbortSignal,
+  initial?: number,
+): PublicationPreview {
   if (signal.aborted) {
     book.destroy();
     signal.throwIfAborted();
@@ -66,17 +69,19 @@ export async function openEpubPreview(
     },
     { once: true },
   );
-  return {
-    kind: 'epub',
-    sections: book.sections.map((section) => section.id),
-    initialSection: initialSection(book, archive),
-    async chapter(index) {
-      signal.throwIfAborted();
+  return publicationPreview(
+    {
+      kind: initial === undefined ? 'book' : 'epub',
+      sections: book.sections.map((section) => section.id),
+      initialSection: initial ?? 0,
+    },
+    async (index) => {
       const section = book.sections[index];
-      if (section === undefined) throw new RangeError('Unknown EPUB section.');
-      const doc = await section.createDocument();
+      if (section === undefined) throw new RangeError('Unknown document section.');
+      const doc = await section.createDocument('text');
       signal.throwIfAborted();
       return paragraphs(doc);
     },
-  };
+    signal,
+  );
 }

@@ -5,8 +5,10 @@ import type {
   SearchResultSet,
   TextLocation,
 } from '../../document-core/document.js';
+import { findPassage, type Passage } from '../../document-core/passage.js';
 import { createSearchPreview } from '../../document-core/search-preview.js';
 import type { FoliateBook } from './book.js';
+import { hiddenBookContent } from './book.js';
 import { BookOutline } from './outline.js';
 
 export function typography(
@@ -39,6 +41,7 @@ export class Navigation {
   private readonly texts = new WeakMap<Document, SearchText>();
   private query = '';
   private generation = 0;
+  private clearCue: (() => void) | undefined;
   constructor(private readonly book: FoliateBook) {
     const weights = book.sections.map((s) => (s.linear === 'no' ? 0 : Math.max(s.size, 1)));
     const total = weights.reduce((sum, n) => sum + n, 0);
@@ -86,12 +89,56 @@ export class Navigation {
     const span = (this.starts[index + 1] ?? 1) - (this.starts[index] ?? 0);
     return { index, anchor: span > 0 ? (fraction - (this.starts[index] ?? 0)) / span : 0 };
   }
-  match(hit: SearchHit, query: string): BookTarget {
+  private cue(doc: Document, match: Match, range: Range, owner?: Window | null): void {
+    this.clearCue?.();
+    this.matches.set('passage', match);
+    const win = doc.defaultView;
+    if (typeof win?.Highlight === 'function')
+      win.CSS.highlights.set('book-search', new win.Highlight(range));
+    const clear = (): void => {
+      owner?.clearTimeout(timer);
+      this.matches.delete('passage');
+      this.clearCue = undefined;
+      if (typeof win?.Highlight === 'function')
+        win.CSS.highlights.set(
+          'book-search',
+          new win.Highlight(...this.ranges(doc, match.section)),
+        );
+    };
+    const timer = owner?.setTimeout(clear, 5000);
+    this.clearCue = clear;
+  }
+
+  private passageTarget(passage: Passage, owner?: Window | null): BookTarget {
+    const index = this.book.sections.findIndex((section) => section.id === passage.source);
+    if (index < 0) throw new Error('The selected section is no longer available.');
+    const generation = ++this.generation;
+    return {
+      index,
+      anchor: (doc) => {
+        if (generation !== this.generation) return null;
+        const { raw } = this.searchText(doc, index);
+        const offsets = findPassage(raw, passage);
+        if (offsets === undefined) throw new Error('The selected passage could not be located.');
+        const match = { ...offsets, section: index };
+        const range = searchRanges(doc, [match])[0];
+        if (range === undefined) return null;
+        this.cue(doc, match, range, owner);
+        return range;
+      },
+    };
+  }
+
+  match(hit: SearchHit, query: string, owner?: Window | null): BookTarget {
+    this.clearCue?.();
+    if (hit.passage !== undefined) return this.passageTarget(hit.passage, owner);
     const item = this.matches.get(hit.id);
     if (query !== this.query || item === undefined) throw new Error('Search result expired.');
     return { index: item.section, anchor: (doc) => searchRanges(doc, [item])[0] ?? null };
   }
   ranges(doc: Document, section: number): Range[] {
+    const cue = this.matches.get('passage');
+    if (cue?.section === section) return searchRanges(doc, [cue]);
     return searchRanges(
       doc,
       [...this.matches.values()].filter((m) => m.section === section),
@@ -131,6 +178,7 @@ export class Navigation {
     }
   }
   cancel(): void {
+    this.clearCue?.();
     this.generation++;
   }
   private async readChapter(
@@ -156,6 +204,7 @@ export class Navigation {
   async search(query: string, publish: (results: SearchResultSet) => void): Promise<void> {
     const generation = ++this.generation;
     this.query = query;
+    this.clearCue?.();
     this.matches.clear();
     const hits: SearchHit[] = [];
     if (query.trim().length === 0) {
@@ -196,7 +245,7 @@ function* searchNodes(doc: Document): Generator<Node, void> {
     NodeFilter.SHOW_TEXT | NodeFilter.SHOW_CDATA_SECTION,
   );
   for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-    if (node.parentElement?.closest('[hidden],style,script') == null) yield node;
+    if (node.parentElement?.closest(hiddenBookContent) == null) yield node;
   }
 }
 

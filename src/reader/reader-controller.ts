@@ -26,6 +26,7 @@ import type {
   ViewportEvent,
 } from '../document-core/document.js';
 import { DocumentCancelledError, DocumentOpenError } from '../document-core/errors.js';
+import type { Passage } from '../document-core/passage.js';
 import {
   DEFAULT_READER_LAYOUT,
   DEFAULT_TEXT_PREFERENCES,
@@ -123,6 +124,8 @@ import type { ReaderSidebarCallbacks, ReaderSidebarTab } from './sidebar.js';
 export interface ReaderLink extends AnnotationHrefReference {
   readonly hybridSearchSnippet?: string;
   readonly hybridSearchSection?: number;
+  readonly hybridSearchPassage?: Passage;
+  readonly hybridSearchPath?: string;
 }
 
 export type ShellFactory = (
@@ -821,12 +824,23 @@ export class ReaderController {
   }
 
   private followReaderLink(reference: ReaderLink, session: DocumentSession): boolean {
+    const passage = reference.hybridSearchPassage;
+    if (passage !== undefined && reference.page === undefined) {
+      this.navigateSearchResult({
+        id: 'passage',
+        matchIndex: 0,
+        preview: passage.exact,
+        previewMatches: [],
+        passage,
+      });
+      return true;
+    }
     if (reference.hybridSearchSection !== undefined) {
       const location = session.sectionLocation?.(reference.hybridSearchSection);
       if (location === undefined) return false;
       this.navigateToLocation(location);
     } else if (reference.page !== undefined)
-      this.navigateTo(reference.page - 1, reference.hybridSearchSnippet);
+      this.navigateTo(reference.page - 1, reference.hybridSearchSnippet ?? passage?.exact, passage);
     return true;
   }
 
@@ -3973,10 +3987,18 @@ export class ReaderController {
 
   private navigateDocumentHit(hit: SearchHit, shell: ReaderShell): void {
     const pageIndex = hit.pageIndex;
-    if (pageIndex === undefined) return;
-    const id = shell.sidebar?.documentSearch?.annotation(hit.id);
+    if (pageIndex === undefined) {
+      const annotation = hit.passage?.annotation;
+      if (annotation === undefined) this.navigateSearchResult(hit);
+      else
+        this.resolveAnnotationLink({ id: annotation }).catch((cause: unknown) => {
+          this.navigationError(cause);
+        });
+      return;
+    }
+    const id = shell.sidebar?.documentSearch?.annotation(hit.id) ?? hit.passage?.annotation;
     if (id === undefined) {
-      this.navigateTo(pageIndex, hit.preview);
+      this.navigateTo(pageIndex, hit.preview, hit.passage);
       return;
     }
     void this.resolveAnnotationLink({ page: pageIndex + 1, id }).catch(() => {
@@ -4022,13 +4044,13 @@ export class ReaderController {
     if (intent.type === 'go-to-page') this.navigateTo(intent.pageIndex);
     else this.navigatePassage('fraction', intent.fraction);
   }
-  private navigateTo(pageIndex: number, snippet?: string): void {
+  private navigateTo(pageIndex: number, snippet?: string, passage?: Passage): void {
     this.navigateToLocation(
       { pageIndex },
       {
         onArrive: () => {
           if (snippet !== undefined && snippet.trim().length > 0 && this.shell !== null)
-            revealDocumentHit(this.shell.documentHost, pageIndex + 1, snippet);
+            revealDocumentHit(this.shell.documentHost, pageIndex + 1, snippet, passage);
         },
       },
     );

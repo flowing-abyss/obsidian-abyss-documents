@@ -42,7 +42,7 @@ class Header {
   }
 }
 
-type ZipPolicy = 'epub' | 'cbz';
+type ZipPolicy = 'epub' | 'cbz' | 'docx';
 
 export interface Entry {
   rawName: Uint8Array;
@@ -134,7 +134,7 @@ function zipNames(
   policy: ZipPolicy,
 ): { name: string; legacyName: string } {
   const utf8 = (flags & 0x800) !== 0 || policy === 'epub';
-  if (policy === 'cbz') check(filename.length <= 4096);
+  if (policy !== 'epub') check(filename.length <= 4096);
   const legacyName = utf8
     ? decoder.decode(filename)
     : Array.from(filename, (b) => (b < 128 ? String.fromCharCode(b) : cp437.charAt(b - 128))).join(
@@ -269,7 +269,7 @@ function parseEntry(bytes: Uint8Array, h: Header, p: number, policy: ZipPolicy):
   };
   entry.local = bytes.subarray(offset, localEnd(h, entry, local.extended, flags));
   if (policy === 'epub') checkMime(entry, localFields);
-  else checkComicRecord(h, p, entry);
+  else if (policy === 'cbz') checkComicRecord(h, p, entry);
   return entry;
 }
 
@@ -286,7 +286,7 @@ function folded(path: string): string {
 }
 function normalized(name: string, policy: ZipPolicy): string {
   const path = folded(name).replace(/\/$/u, '');
-  if (policy === 'cbz') {
+  if (policy !== 'epub') {
     check(name.length <= 4096 && !/[\\:\p{Cc}]/u.test(name));
     const segments = path.split('/');
     check(
@@ -372,7 +372,7 @@ export function indexZip(
   }
   check(p === dir.end);
   checkPaths(entries.keys(), policy);
-  if (policy === 'cbz') checkAliases(entries.values());
+  if (policy !== 'epub') checkAliases(entries.values());
   let next = 0;
   for (const entry of [...entries.values()].sort((a, b) => a.offset - b.offset)) {
     check(entry.offset === next);

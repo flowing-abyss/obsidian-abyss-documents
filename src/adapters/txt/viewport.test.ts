@@ -579,3 +579,60 @@ it('drains the final composition DOM mutation before publishing a revision', asy
   await Promise.resolve();
   expect(snapshots.map((read) => read())).toEqual(['日hello\nworld']);
 });
+
+it('highlights a passage across CRLF and emoji without editing or selecting it', async () => {
+  const { view, editor, contentDOM, snapshots } = await setup('night\r\n🧭 again night!');
+  const passage = {
+    section: 0,
+    source: 'body',
+    exact: 'night',
+    prefix: '🧭 again ',
+    suffix: '!',
+    start: 0,
+    end: 5,
+    kind: 'literal',
+    version: '1',
+    heading: 'Night',
+  } as const;
+  const hit = { id: 'doc', matchIndex: 1, preview: 'night', previewMatches: [], passage };
+  await view.selectSearchHit(hit, '');
+  expect(contentDOM.querySelector('.abyss-txt-current')?.textContent).toBe('night');
+  expect(contentDOM.querySelector('.cm-line:last-child .abyss-txt-current')).not.toBeNull();
+  expect(editor.state.selection.main.empty).toBe(true);
+  expect(snapshots).toHaveLength(0);
+  await expect(
+    view.selectSearchHit({ ...hit, passage: { ...passage, exact: 'absent' } }, ''),
+  ).rejects.toThrow();
+  expect(contentDOM.querySelector('.abyss-txt-current')).toBeNull();
+  await expect(
+    view.selectSearchHit({ ...hit, passage: { ...passage, source: 'other' } }, ''),
+  ).rejects.toThrow();
+});
+
+it('restores native decorations after an external passage cue expires', async () => {
+  const { view, contentDOM } = await setup('night again night!');
+  view.search('again');
+  const passage = {
+    section: 0,
+    source: 'body',
+    exact: 'night',
+    prefix: 'again ',
+    suffix: '!',
+    start: 0,
+    end: 5,
+    kind: 'literal',
+    version: '1',
+    heading: 'Night',
+  } as const;
+  const hit = { id: 'doc', matchIndex: 1, preview: 'night', previewMatches: [], passage };
+  vi.useFakeTimers();
+  try {
+    await view.selectSearchHit(hit, '');
+    expect(contentDOM.querySelector('.abyss-txt-current')?.textContent).toBe('night');
+    vi.advanceTimersByTime(5100);
+    expect(contentDOM.querySelector('.abyss-txt-current')).toBeNull();
+    expect(contentDOM.querySelector('.abyss-txt-match')?.textContent).toBe('again');
+  } finally {
+    vi.useRealTimers();
+  }
+});

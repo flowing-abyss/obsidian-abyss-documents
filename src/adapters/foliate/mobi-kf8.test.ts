@@ -51,3 +51,9 @@ it('opens and resolves a KF8 link with uppercase FID and OFF tokens', async () =
   expect(book.resolveHref(link ?? '')).toMatchObject({ index: 0 });
   book.destroy();
 });
+
+it('projects HTML character references in a KF8 fragment that is not well-formed XHTML', async () => {
+  const book = await openMobi(kf8Fixture(['<p>Coast&nbsp;road</p><script>hidden</script>']));
+  expect(book.sections[0]?.sourceText).toBe('Coast\u00a0road');
+  book.destroy();
+});

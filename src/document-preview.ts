@@ -1,17 +1,21 @@
 import type { App, Plugin, TFile, Workspace } from 'obsidian';
 import type { PDFDocumentProxy } from 'pdfjs-dist/build/pdf.mjs';
-import { openEpubPreview } from './adapters/foliate/epub-preview.js';
+import { openBookPreview, supportsBook } from './adapters/book-preview.js';
 import { openPdfPreview } from './adapters/pdf/pdf-preview.js';
 import type { PdfRuntime, PdfRuntimeLoader } from './adapters/pdf/pdf-runtime.js';
+import { type WordPreviews, type WordSource } from './adapters/word/preview.js';
 import { DOCUMENT_VIEW_TYPE } from './reader/document-view.js';
 import { ownerWindow } from './reader/owner-dom.js';
 
 type Preview =
   | { kind: 'pdf'; pdf: PDFDocumentProxy; TextLayer: PdfRuntime['pdfjsLib']['TextLayer'] }
-  | Awaited<ReturnType<typeof openEpubPreview>>;
+  | Awaited<ReturnType<typeof openBookPreview>>
+  | Awaited<ReturnType<WordPreviews['preview']>>;
 
 interface PreviewProvider {
-  open(file: TFile, signal: AbortSignal): Promise<Preview>;
+  signal: AbortSignal;
+  canOpen(file: TFile): boolean;
+  open(file: TFile, signal: AbortSignal, source?: WordSource): Promise<Preview>;
 }
 
 declare global {
@@ -46,12 +50,12 @@ async function openPreview(
 ): Promise<Preview> {
   signal.throwIfAborted();
   const format = file.extension.toLowerCase();
-  if (format === 'epub') {
+  if (supportsBook(format)) {
     const bytes = await app.vault.readBinary(file);
     signal.throwIfAborted();
-    return openEpubPreview(bytes, signal);
+    return openBookPreview(format, bytes, signal);
   }
-  if (format !== 'pdf') throw new TypeError('Expected a PDF or EPUB.');
+  if (format !== 'pdf') throw new TypeError('Unsupported preview format.');
   const engine = await runtime.load();
   signal.throwIfAborted();
   const TextLayer = engine.pdfjsLib.TextLayer;
@@ -63,14 +67,26 @@ async function openPreview(
   return { kind: 'pdf', pdf, TextLayer };
 }
 
-export function registerDocumentPreviews(plugin: Plugin, runtime: PdfRuntimeLoader): void {
+export function registerDocumentPreviews(
+  plugin: Plugin,
+  runtime: PdfRuntimeLoader,
+  word: WordPreviews,
+): void {
   const closed = new AbortController();
   plugin.register(() => {
     closed.abort();
   });
+
   const service: PreviewProvider = {
-    open: (file, signal) =>
-      openPreview(plugin.app, runtime, file, AbortSignal.any([signal, closed.signal])),
+    signal: closed.signal,
+    canOpen: (file) => word.canOpen(file),
+    async open(file, signal, source) {
+      const current = AbortSignal.any([signal, closed.signal]);
+      current.throwIfAborted();
+      if (['doc', 'docx'].includes(file.extension.toLowerCase()))
+        return word.preview(file, current, source);
+      return openPreview(plugin.app, runtime, file, current);
+    },
   };
   const listen = (doc: Document): void => {
     plugin.registerDomEvent(doc, 'abyss-documents:preview-v1', (event) => {

@@ -19,6 +19,7 @@ import { installPdfEditorDocumentMetrics, PdfRuntimeLoader } from './adapters/pd
 import { createPdfDocumentViewport } from './adapters/pdf/pdf-viewport.js';
 import { baseTokenFor, PdfWriteBoundary } from './adapters/pdf/pdf-write-boundary.js';
 import { TxtAdapter } from './adapters/txt/session.js';
+import { WordPreviews } from './adapters/word/preview.js';
 import { AnnotationCache } from './annotation-cache.js';
 import { AnnotationExportFlow } from './annotation-export.js';
 import { DocumentAdapterRegistry } from './document-core/document-adapter.js';
@@ -399,6 +400,7 @@ function corePdfPath(leaf: WorkspaceLeaf): string | undefined {
 
 export default class AbyssDocumentsPlugin extends Plugin {
   private store: PluginDataStore | null = null;
+  private readonly word = new WordPreviews(this.app.vault);
 
   get data(): PluginData {
     return this.store?.snapshot ?? DEFAULT_DATA;
@@ -411,7 +413,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       this.register(() => {
         runtime.dispose();
       });
-      registerDocumentPreviews(this, runtime);
+      registerDocumentPreviews(this, runtime, this.word);
       let services: AbyssDocumentViewServices | undefined;
       this.registerView(DOCUMENT_VIEW_TYPE, (leaf) => {
         services ??= this.createReaderServices(runtime);
@@ -424,6 +426,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
         ...HtmlAdapter.extensions,
         ...ComicAdapter.extensions,
         TxtAdapter.extension,
+        this.word.id,
       ]) {
         try {
           this.registerExtensions([extension], DOCUMENT_VIEW_TYPE);
@@ -449,6 +452,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
       new HtmlAdapter(this.app.vault),
       new ComicAdapter(this.app.vault),
       new TxtAdapter(this.app.vault),
+      this.word,
     ]);
   }
 
