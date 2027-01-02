@@ -28,6 +28,7 @@ import {
   tokensEqual,
   type BaseToken,
 } from './document-core/save-coordinator.js';
+import { registerDocumentPreviews } from './document-preview.js';
 import * as desktopOcr from './ocr/desktop-ocr.js';
 import { runOcr, type OcrContext, type OcrServices } from './ocr/ocr-job.js';
 import { DEFAULT_DATA, PluginDataStore, type PluginData } from './plugin-data.js';
@@ -406,9 +407,14 @@ export default class AbyssDocumentsPlugin extends Plugin {
   override onload(): Promise<void> | void {
     beginPluginActivation(this.manifest.version);
     try {
+      const runtime = new PdfRuntimeLoader();
+      this.register(() => {
+        runtime.dispose();
+      });
+      registerDocumentPreviews(this, runtime);
       let services: AbyssDocumentViewServices | undefined;
       this.registerView(DOCUMENT_VIEW_TYPE, (leaf) => {
-        services ??= this.createReaderServices();
+        services ??= this.createReaderServices(runtime);
         return new AbyssDocumentView(leaf, services);
       });
       for (const extension of [
@@ -446,7 +452,7 @@ export default class AbyssDocumentsPlugin extends Plugin {
     ]);
   }
 
-  private createReaderServices(): AbyssDocumentViewServices {
+  private createReaderServices(runtimeLoader: PdfRuntimeLoader): AbyssDocumentViewServices {
     const annotationCache = new AnnotationCache();
     this.registerAnnotationCacheInvalidation(annotationCache);
     this.register(installPdfEditorDocumentMetrics(this.app.workspace.containerEl.ownerDocument));
@@ -458,7 +464,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
       this.app.fileManager,
     );
     this.registerLinkSuggestionInvalidation(linkSuggestions);
-    const runtimeLoader = new PdfRuntimeLoader();
     const pdfAdapter = new PdfDocumentAdapter(
       this.app.vault,
       runtimeLoader,
@@ -482,7 +487,6 @@ export default class AbyssDocumentsPlugin extends Plugin {
     const recovery = new RecoveryCopies(this);
     this.register(() => {
       this.store = null;
-      runtimeLoader.dispose();
     });
     return {
       displayName: TxtAdapter.displayName,

@@ -6,11 +6,32 @@ const modes = ['Default', 'Hybrid', 'Semantic', 'Fulltext'] as const;
 type Mode = (typeof modes)[number];
 interface Provider {
   readonly signal: AbortSignal;
+  reveal?(root: HTMLElement, page: number, snippet: string): void;
   search(
     path: string,
     query: string,
     mode: string,
   ): Promise<ReadonlyArray<{ page: number; snippet: string; annotation?: string }>>;
+}
+
+function findProvider(root: HTMLElement): Provider | undefined {
+  let provider: Provider | undefined;
+  const offer = (service: Provider): void => {
+    provider = service;
+  };
+  root.dispatchEvent(
+    new (ownerWindow(root).CustomEvent)('hybrid-search:document-v1', {
+      bubbles: true,
+      detail: offer,
+    }),
+  );
+  return provider;
+}
+
+export function revealDocumentHit(root: HTMLElement, page: number, snippet: string): void {
+  const provider = findProvider(root);
+  if (provider === undefined || provider.signal.aborted) return;
+  provider.reveal?.(root, page, snippet);
 }
 
 // The provider only exists while its plugin is enabled. No desktop imports
@@ -36,19 +57,8 @@ export class DocumentSearch {
   }
 
   menu(event: MouseEvent): void {
-    let provider: Provider | undefined;
-    const offer = (service: Provider): void => {
-      provider = service;
-    };
-    const root = this.panel.root;
-    root.dispatchEvent(
-      new (ownerWindow(root).CustomEvent)('hybrid-search:document-v1', {
-        bubbles: true,
-        detail: offer,
-      }),
-    );
-    if (provider === undefined) return;
-    const service: Provider = provider;
+    const service = findProvider(this.panel.root);
+    if (service === undefined) return;
     event.preventDefault();
     event.stopPropagation();
     const menu = new Menu();

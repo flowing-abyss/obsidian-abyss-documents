@@ -6521,6 +6521,135 @@ describe('ReaderController', () => {
     await controller.close();
   });
 
+  function hybridSearchReader() {
+    const path = 'Books/Guide.pdf';
+    const app = App.createConfigured__({ files: { [path]: '' } });
+    const vp = viewport();
+    const shell = capturingShellFactory();
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(path, session(path, vp)).value]),
+      shell.createShell,
+    );
+    const leaf = WorkspaceLeaf.create2__(app).asOriginalType3__();
+    const view = new AbyssDocumentView(leaf, { createController: () => controller });
+    const reveal = vi.fn();
+    const lifetime = new AbortController();
+    const search = vi.fn(async () => [
+      { page: 2, snippet: 'Birds change course in flight' },
+      { page: 1, snippet: 'The northern route' },
+    ]);
+    const provider = { signal: lifetime.signal, search, reveal };
+    view.contentEl.addEventListener('hybrid-search:document-v1', (event) => {
+      (event as CustomEvent<(value: unknown) => void>).detail(provider);
+    });
+    return { path, vp, shell, controller, view, reveal, lifetime, search };
+  }
+
+  it('reveals the selected semantic preview on Enter only after navigation arrives', async () => {
+    const { path, vp, shell, controller, view, reveal, lifetime, search } = hybridSearchReader();
+    await view.setState({ file: path }, { history: false });
+    controller.searchDocument();
+    const panel = shell.created.sidebar?.searchPanel;
+    if (panel === undefined) throw new Error('Expected a search panel.');
+    const choices = new Map<string, () => void>();
+    captureMenuChoices(choices);
+    vi.spyOn(Menu.prototype, 'showAtMouseEvent').mockReturnThis();
+    view.contentEl
+      .querySelector('[data-sidebar-tab="search"]')
+      ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    choices.get('Semantic')?.();
+    panel.restoreQuery('migration');
+    await vi.waitFor(() => {
+      expect(panel.root.textContent).toContain('Birds change course');
+    });
+    expect(vp.goTo).not.toHaveBeenCalled();
+    const arrival = deferred<undefined>();
+    vp.goTo.mockReturnValueOnce(arrival.promise);
+    panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    expect(vp.goTo).toHaveBeenCalledExactlyOnceWith({ pageIndex: 1 });
+    expect(reveal).not.toHaveBeenCalled();
+    arrival.resolve(undefined);
+    await arrival.promise;
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(
+      shell.created.documentHost,
+      2,
+      'Birds change course in flight',
+    );
+    expect(vp.selectSearchHit).not.toHaveBeenCalled();
+    panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await Promise.resolve();
+    expect(reveal).toHaveBeenLastCalledWith(shell.created.documentHost, 1, 'The northern route');
+    const list = panel.root.querySelector('ul');
+    if (list === null) throw new Error('Expected the search result list.');
+    list.scrollTop = 42;
+    controller.showOutline();
+    controller.searchDocument();
+    shell.created.closeSidebar();
+    controller.searchDocument();
+    expect(shell.created.sidebar?.searchPanel?.input.value).toBe('migration');
+    expect(list.scrollTop).toBe(42);
+    expect(list.querySelector('[aria-current=true]')?.textContent).toContain('The northern route');
+    expect(search).toHaveBeenCalledOnce();
+    panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    lifetime.abort();
+    await Promise.resolve();
+    expect(reveal).toHaveBeenCalledTimes(2);
+    await controller.close();
+  });
+
+  it('reveals ephemeral search snippets on opening and reusing a PDF without replaying stale hits', async () => {
+    const { path, vp, shell, controller, view, reveal } = hybridSearchReader();
+    const mount = deferred<undefined>();
+    vp.mount.mockReturnValueOnce(mount.promise);
+    const opening = view.setState({ file: path }, { history: false });
+    await vi.waitFor(() => {
+      expect(vp.mount).toHaveBeenCalledOnce();
+    });
+    view.setEphemeralState({ subpath: '#page=3', hybridSearchSnippet: 'Opening hit' });
+    expect(reveal).not.toHaveBeenCalled();
+    mount.resolve(undefined);
+    await opening;
+    expect(vp.goTo).toHaveBeenCalledWith({ pageIndex: 2 });
+    expect(reveal).toHaveBeenCalledExactlyOnceWith(shell.created.documentHost, 3, 'Opening hit');
+    const delayed = deferred<undefined>();
+    vp.goTo.mockReturnValueOnce(delayed.promise);
+    view.setEphemeralState({ subpath: '#page=1', hybridSearchSnippet: 'Superseded' });
+    view.setEphemeralState({ subpath: '#page=2', hybridSearchSnippet: 'Latest hit' });
+    delayed.resolve(undefined);
+    await delayed.promise;
+    expect(vp.goTo).toHaveBeenLastCalledWith({ pageIndex: 1 });
+    expect(reveal).toHaveBeenLastCalledWith(shell.created.documentHost, 2, 'Latest hit');
+    view.setEphemeralState({ subpath: '#page=1' });
+    await Promise.resolve();
+    expect(vp.goTo).toHaveBeenLastCalledWith({ pageIndex: 0 });
+    expect(reveal).toHaveBeenCalledTimes(2);
+    expect(shell.created.sidebar).toBeNull();
+    await controller.close();
+  });
+
+  it('opens the previewed EPUB section from ephemeral state and ignores invalid destinations', async () => {
+    const path = 'Stars.epub';
+    const app = App.createConfigured__({ files: { [path]: '' } });
+    const vp = viewport(0);
+    const book = session(path, vp);
+    const second = { coordinateSpace: 'text', section: 1, address: 'epubcfi(/6/4)' };
+    Object.assign(book.value, {
+      sectionLocation: (section: number) => (section === 1 ? second : undefined),
+    });
+    const controller = new ReaderController(
+      new DocumentAdapterRegistry([adapterFor(path, book).value]),
+      capturingShellFactory().createShell,
+    );
+    const leaf = WorkspaceLeaf.create2__(app).asOriginalType3__();
+    const view = new AbyssDocumentView(leaf, { createController: () => controller });
+    await view.setState({ file: path }, { history: false });
+    view.setEphemeralState({ hybridSearchSection: 1 });
+    view.setEphemeralState({ hybridSearchSection: 7 });
+    view.setEphemeralState({ hybridSearchSection: '1' });
+    expect(vp.goTo).toHaveBeenCalledExactlyOnceWith(second);
+    await controller.close();
+  });
+
   it('keeps document search query, selected PDF match, and target page synchronized', async () => {
     const [pdf] = files('Books/First.pdf');
     if (pdf === undefined) throw new Error('Expected a PDF fixture.');

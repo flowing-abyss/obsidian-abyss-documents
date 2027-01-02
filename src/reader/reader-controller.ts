@@ -100,6 +100,7 @@ import {
   annotationResolutionError,
   type AnnotationPanelActivation,
 } from './annotations-panel.js';
+import { revealDocumentHit } from './document-search.js';
 import {
   canWriteAnnotations,
   hasAnnotationListing,
@@ -118,6 +119,11 @@ import type { MergeAvailability, SaveConflictAction } from './save-conflict-moda
 import { SaveFailureNoticeBoundary } from './save-failure-boundary.js';
 import type { TranslationService } from './selection-translation.js';
 import type { ReaderSidebarCallbacks, ReaderSidebarTab } from './sidebar.js';
+
+export interface ReaderLink extends AnnotationHrefReference {
+  readonly hybridSearchSnippet?: string;
+  readonly hybridSearchSection?: number;
+}
 
 export type ShellFactory = (
   host: HTMLElement,
@@ -814,14 +820,21 @@ export class ReaderController {
     return { ...this.annotationLoadTestSnapshotState };
   }
 
-  async resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean> {
+  private followReaderLink(reference: ReaderLink, session: DocumentSession): boolean {
+    if (reference.hybridSearchSection !== undefined) {
+      const location = session.sectionLocation?.(reference.hybridSearchSection);
+      if (location === undefined) return false;
+      this.navigateToLocation(location);
+    } else if (reference.page !== undefined)
+      this.navigateTo(reference.page - 1, reference.hybridSearchSnippet);
+    return true;
+  }
+
+  async resolveAnnotationLink(reference: ReaderLink): Promise<boolean> {
     const shell = this.shell;
     const session = this.session;
     if (shell === null || session === null) return false;
-    if (reference.id === undefined) {
-      if (reference.page !== undefined) this.navigateToLocation({ pageIndex: reference.page - 1 });
-      return true;
-    }
+    if (reference.id === undefined) return this.followReaderLink(reference, session);
     if (!shell.features.tabs.includes('annotations') || !hasAnnotationListing(session))
       return false;
     const link = ++this.linkRequest;
@@ -3963,7 +3976,7 @@ export class ReaderController {
     if (pageIndex === undefined) return;
     const id = shell.sidebar?.documentSearch?.annotation(hit.id);
     if (id === undefined) {
-      this.navigateToLocation({ pageIndex });
+      this.navigateTo(pageIndex, hit.preview);
       return;
     }
     void this.resolveAnnotationLink({ page: pageIndex + 1, id }).catch(() => {
@@ -4009,8 +4022,16 @@ export class ReaderController {
     if (intent.type === 'go-to-page') this.navigateTo(intent.pageIndex);
     else this.navigatePassage('fraction', intent.fraction);
   }
-  private navigateTo(pageIndex: number): void {
-    this.navigateToLocation({ pageIndex });
+  private navigateTo(pageIndex: number, snippet?: string): void {
+    this.navigateToLocation(
+      { pageIndex },
+      {
+        onArrive: () => {
+          if (snippet !== undefined && snippet.trim().length > 0 && this.shell !== null)
+            revealDocumentHit(this.shell.documentHost, pageIndex + 1, snippet);
+        },
+      },
+    );
   }
 
   private navigatePassage(action: 'fraction' | 'turn', value: number): void {

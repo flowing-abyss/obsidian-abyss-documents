@@ -1141,7 +1141,15 @@ export class PdfDocumentViewport implements DocumentViewport {
     });
   }
 
+  // Hybrid Search may render a preview from this proxy. The session keeps ownership.
+  private readonly lendPdf = (event: Event): void => {
+    if (this.destroyPromise !== null || event.target !== this.root) return;
+    const receive = (event as CustomEvent<((pdf: PDFDocumentProxy) => void) | undefined>).detail;
+    if (typeof receive === 'function') receive(this.pdf);
+  };
+
   private registerRootListeners(root: HTMLElement): void {
+    root.addEventListener('hybrid-search:borrow-pdf-v1', this.lendPdf);
     root.addEventListener('scroll', this.onRootScroll);
     root.addEventListener('pointerdown', this.onRootPointerDown, { capture: true });
     root.addEventListener('mousedown', this.onRootMouseDown, { capture: true });
@@ -1150,6 +1158,7 @@ export class PdfDocumentViewport implements DocumentViewport {
   }
 
   private unregisterRootListeners(root: HTMLElement): void {
+    root.removeEventListener('hybrid-search:borrow-pdf-v1', this.lendPdf);
     this.pinch?.unload();
     this.cancelAnnotationDrag?.();
     root.removeEventListener('pointerdown', this.armAnnotationDrag, true);

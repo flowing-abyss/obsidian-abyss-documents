@@ -33,6 +33,12 @@ it('opens an EPUB with text controls, persists highlights and resumes in the sec
   const { adapter, file, readBinary } = fixture();
   expect(adapter.supports(file)).toBe(true);
   const session = await adapter.open(file, signal);
+  expect(session.sectionLocation?.(1)).toEqual({
+    coordinateSpace: 'text',
+    section: 1,
+    address: 'epubcfi(/6/4)',
+  });
+  expect(session.sectionLocation?.(2)).toBeUndefined();
   const viewport = await session.createViewport();
   expect(readerFeatures(session, viewport, false).translation).toBe(true);
   expect(readerFeatures(session, viewport, false)).toMatchObject({

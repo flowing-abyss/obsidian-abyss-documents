@@ -663,6 +663,24 @@ async function annotationBarrierFixture(
 }
 
 describe('PdfDocumentViewport', () => {
+  it('lends only the live PDF to search previews without loading any page', async () => {
+    const { host, viewport, documentProxy } = await mountedViewport(2);
+    const root = host.querySelector('[data-document-viewport]');
+    if (root === null) throw new Error('Expected the PDF viewport.');
+    const getPage = vi.spyOn(documentProxy, 'getPage');
+    const receive = vi.fn();
+    const borrow = () =>
+      root.dispatchEvent(new CustomEvent('hybrid-search:borrow-pdf-v1', { detail: receive }));
+    borrow();
+    expect(receive).toHaveBeenCalledExactlyOnceWith(documentProxy);
+    expect(getPage).not.toHaveBeenCalled();
+    const closing = viewport.destroy();
+    borrow();
+    await closing;
+    borrow();
+    expect(receive).toHaveBeenCalledOnce();
+  });
+
   it('zooms around the previous pinch midpoint inside an offset pane and follows both fingers', async () => {
     const { viewport, root, page, viewer, updateScale } = await pinchViewport();
     const events: ViewportEvent[] = [];
