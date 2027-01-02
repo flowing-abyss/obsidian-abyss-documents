@@ -82,3 +82,23 @@ it('rejects active XML declarations, invalid namespaces, blank text and malforme
   ])
     expect(() => readDocx(sample)).toThrow();
 });
+
+it('accepts a Word window moved back one UTF-16 unit only to keep a surrogate pair intact', async () => {
+  const { file, adapter, request } = setup();
+  Object.assign(file, { extension: 'doc' });
+  const result = { text: '🧭!', start: 5, total: 8 };
+  const read = vi.fn(async () => result);
+  const remote = await adapter.preview(file, request.signal, { read });
+  if (!('read' in remote)) throw new Error('Expected remote');
+  expect(await remote.read(6, 3)).toEqual(result);
+  await expect(remote.read(6, 2)).rejects.toThrow();
+  await expect(remote.read(7, 3)).rejects.toThrow();
+  read.mockResolvedValueOnce({ ...result, total: 7 });
+  await expect(remote.read(6, 3)).rejects.toThrow();
+  read.mockResolvedValueOnce({ ...result, text: 'abc' });
+  await expect(remote.read(6, 3)).rejects.toThrow();
+  read.mockResolvedValueOnce({ ...result, text: '' });
+  await expect(remote.read(6, 3)).rejects.toThrow();
+  read.mockResolvedValueOnce({ ...result, start: -1 });
+  await expect(remote.read(0, 3)).rejects.toThrow();
+});

@@ -15,25 +15,32 @@ interface WindowedWord extends WordSource {
   kind: 'word';
 }
 
+function validWindow(start: number, length: number): boolean {
+  return (
+    Number.isSafeInteger(start) &&
+    start >= 0 &&
+    Number.isSafeInteger(length) &&
+    length > 0 &&
+    length <= 32768
+  );
+}
+
 function windowed(source: WordSource, signal: AbortSignal): WindowedWord {
   return {
     kind: 'word',
     async read(start, length) {
       signal.throwIfAborted();
-      if (
-        !Number.isSafeInteger(start) ||
-        start < 0 ||
-        !Number.isSafeInteger(length) ||
-        length < 1 ||
-        length > 32768
-      )
-        throw new RangeError('Invalid Word preview window.');
+      if (!validWindow(start, length)) throw new RangeError('Invalid Word preview window.');
       const result = await source.read(start, length);
       signal.throwIfAborted();
+      // A boundary inside a surrogate pair moves back to the leading code unit.
+      const aligned =
+        start > 0 && result.start === start - 1 && (result.text.codePointAt(0) ?? 0) > 0xffff;
       if (
-        result.start !== start ||
+        (result.start !== start && !aligned) ||
         result.text.length > length ||
-        start + result.text.length > result.total
+        !Number.isSafeInteger(result.total) ||
+        result.start + result.text.length > result.total
       )
         throw new Error('Word preview changed.');
       return result;
