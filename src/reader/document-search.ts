@@ -1,17 +1,33 @@
 import { Menu, Notice } from 'obsidian';
+import type { SearchHit } from '../document-core/document.js';
 import { ownerWindow } from './owner-dom.js';
 import type { SearchPanel } from './search-panel.js';
 
 const modes = ['Default', 'Hybrid', 'Semantic', 'Fulltext'] as const;
 type Mode = (typeof modes)[number];
+type Rows = ReadonlyArray<{ page: number; snippet: string; annotation?: string }>;
+interface Batch {
+  hits: Rows;
+  complete: boolean;
+}
+interface Request {
+  provider: Provider;
+  path: string;
+  query: string;
+  mode: string;
+  current: () => boolean;
+}
 interface Provider {
   readonly signal: AbortSignal;
   reveal?(root: HTMLElement, page: number, snippet: string): void;
-  search(
-    path: string,
-    query: string,
-    mode: string,
-  ): Promise<ReadonlyArray<{ page: number; snippet: string; annotation?: string }>>;
+  search(path: string, query: string, mode: string): Promise<Rows>;
+  searchPage?(path: string, query: string, mode: string, offset: number): Promise<Batch>;
+}
+
+async function batch({ provider, path, query, mode }: Request, offset: number): Promise<Batch> {
+  if (provider.searchPage !== undefined) return provider.searchPage(path, query, mode, offset);
+  const hits = await provider.search(path, query, mode);
+  return { hits, complete: hits.length < 20 };
 }
 
 function findProvider(root: HTMLElement): Provider | undefined {
@@ -122,34 +138,50 @@ export class DocumentSearch {
     const generation = this.generation;
     const current = (): boolean =>
       generation === this.generation && path === this.path() && !provider.signal.aborted;
+    const request = { provider, path, query, mode, current };
     this.timer = ownerWindow(this.panel.root).setTimeout(() => {
-      if (!current()) return;
-      void provider
-        .search(path, query, mode)
-        .then((rows) => {
-          if (!current()) return;
-          const hits = rows.map(({ page, snippet }, index) => ({
-            id: `document-${String(generation)}-${String(page)}`,
-            pageIndex: page - 1,
-            matchIndex: index,
-            preview: snippet,
-            previewMatches: [],
-          }));
-          for (const [index, hit] of hits.entries()) {
-            const id = rows[index]?.annotation;
-            if (id !== undefined && /^[1-9]\d{0,9}R(?:[1-9]\d{0,4})?$/u.test(id))
-              this.annotations.set(hit.id, id);
-          }
-          this.panel.setResults({ query, hits, complete: true });
-        })
-        .catch(() => {
-          if (!current()) return;
-          this.panel.setResults({ query, hits: [], complete: true, failed: true });
-          new Notice(
-            'Document search unavailable. Check Hybrid Search and the index, or choose Default.',
-          );
-        });
+      const hits: SearchHit[] = [];
+      this.load(request, hits).catch(() => {
+        if (!current()) return;
+        if (hits.length === 0)
+          this.panel.setResults({ query, hits: [], complete: false, failed: true });
+        new Notice(
+          hits.length === 0
+            ? 'Document search unavailable. Check Hybrid Search and the index, or choose Default.'
+            : 'Could not load more search results. Showing partial results.',
+        );
+      });
     }, 160);
     return true;
+  }
+
+  private async load(request: Request, hits: SearchHit[]): Promise<void> {
+    const seen = new Set<string>();
+    while (request.current()) {
+      const { hits: rows, complete } = await batch(request, hits.length);
+      if (!request.current()) return;
+      // A provider ignoring the offset must not keep the reader fetching forever.
+      const key = JSON.stringify(rows);
+      if (seen.has(key) || (rows.length === 0 && !complete)) return;
+      seen.add(key);
+      this.append(hits, rows);
+      this.panel.setResults({ query: request.query, hits: hits.slice(), complete });
+      if (complete || request.provider.searchPage === undefined) return;
+    }
+  }
+
+  private append(hits: SearchHit[], rows: Rows): void {
+    for (const { page, snippet, annotation } of rows) {
+      const id = `document-${String(this.generation)}-${String(hits.length)}`;
+      if (annotation !== undefined && /^[1-9]\d{0,9}R(?:[1-9]\d{0,4})?$/u.test(annotation))
+        this.annotations.set(id, annotation);
+      hits.push({
+        id,
+        pageIndex: page - 1,
+        matchIndex: hits.length,
+        preview: snippet,
+        previewMatches: [],
+      });
+    }
   }
 }
