@@ -1,4 +1,6 @@
+import { Menu } from 'obsidian';
 import { describe, expect, it, vi } from 'vitest';
+import { captureMenuItems } from '../../tests/mocks/capture-menu-items.js';
 import type { DocumentAnnotation } from '../document-core/annotations.js';
 import { ReaderShell, type ReaderShellIntent } from './reader-shell.js';
 import { ReaderSidebar, type ReaderSidebarCallbacks } from './sidebar.js';
@@ -707,4 +709,89 @@ it('uncovers a selected text heading on mobile and reveals the current row on re
   sidebar.open('outline');
   expect(reveal).toHaveBeenCalled();
   sidebar.destroy();
+});
+
+describe('optional document search', () => {
+  it('retains the query, discards late results and restores Default on unload', async () => {
+    vi.useFakeTimers();
+    const host = document.body.createDiv();
+    const base = callbacks();
+    const path = vi.fn<() => string | undefined>(() => 'Книги/A B.pdf');
+    const sidebar = new ReaderSidebar(host, { ...base, searchPath: path });
+    const lifetime = new AbortController();
+    const choices = captureMenuItems();
+    vi.spyOn(Menu.prototype, 'showAtMouseEvent').mockReturnThis();
+    const button = host.querySelector('[data-sidebar-tab="search"]');
+    const panel = sidebar.searchPanel;
+    if (button === null || panel === undefined) throw new Error('Missing search tab');
+    const menu = (): void => {
+      choices.length = 0;
+      button.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    };
+    type Rows = Array<{ page: number; snippet: string }>;
+    let finish: (value: Rows) => void = (_rows: Rows) => undefined;
+    const pending = new Promise<Rows>((resolve) => {
+      finish = resolve;
+    });
+    const search = vi
+      .fn()
+      .mockReturnValueOnce(pending)
+      .mockResolvedValue([{ page: 7, snippet: 'A second place', annotation: '23R' }]);
+    const listen = (event: Event): void => {
+      (event as CustomEvent<(value: unknown) => void>).detail({ signal: lifetime.signal, search });
+    };
+    try {
+      sidebar.open('search');
+      menu();
+      expect(choices).toHaveLength(0);
+      panel.restoreQuery('letters');
+      expect(base.onSearchQuery).toHaveBeenCalledWith('letters');
+      document.addEventListener('hybrid-search:document-v1', listen);
+      menu();
+      expect(choices.map((i) => i.title)).toEqual(['Default', 'Hybrid', 'Semantic', 'Fulltext']);
+      expect(choices.map((i) => i.checked)).toEqual([true, false, false, false]);
+      choices[1]?.click();
+      await vi.advanceTimersByTimeAsync(170);
+      expect(search).toHaveBeenCalledWith(path(), 'letters', 'hybrid');
+      menu();
+      expect(choices.map((i) => i.checked)).toEqual([false, true, false, false]);
+      choices[2]?.click();
+      await vi.advanceTimersByTimeAsync(170);
+      finish([{ page: 1, snippet: 'stale' }]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(panel.input.value).toBe('letters');
+      expect(panel.root.textContent).toContain('Page 7');
+      expect(panel.root.textContent).not.toContain('stale');
+      const id =
+        panel.root.querySelector<HTMLButtonElement>('[data-search-result]')?.dataset[
+          'searchResult'
+        ] ?? '';
+      expect(sidebar.documentSearch?.annotation(id)).toBe('23R');
+      panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(base.onSearchNavigate).toHaveBeenCalled();
+      panel.restoreQuery('abandoned');
+      path.mockReturnValue('new.pdf');
+      await vi.advanceTimersByTimeAsync(170);
+      expect(search).toHaveBeenCalledTimes(2);
+      panel.restoreQuery('');
+      search.mockRejectedValueOnce(new Error('unavailable'));
+      panel.restoreQuery('retry');
+      await vi.advanceTimersByTimeAsync(170);
+      expect(panel.root.textContent).toContain('Search failed');
+      lifetime.abort();
+      expect(sidebar.documentSearch?.active).toBe(false);
+      expect(base.onSearchQuery).toHaveBeenLastCalledWith('retry');
+      path.mockReturnValue('story.epub');
+      menu();
+      choices[3]?.click();
+      expect(sidebar.documentSearch?.active).toBe(false);
+      path.mockReturnValue(undefined);
+      sidebar.destroy();
+      choices[0]?.click();
+    } finally {
+      document.removeEventListener('hybrid-search:document-v1', listen);
+      host.remove();
+      vi.useRealTimers();
+    }
+  });
 });

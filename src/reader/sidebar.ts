@@ -7,6 +7,7 @@ import {
   type AnnotationPanelActivation,
   type AnnotationsPanelOptions,
 } from './annotations-panel.js';
+import { DocumentSearch } from './document-search.js';
 import { OutlinePanel } from './outline-panel.js';
 import { ownerWindow } from './owner-dom.js';
 import { PagePreviews, type PagePreviewOptions } from './page-previews.js';
@@ -42,6 +43,7 @@ export interface ReaderSidebarCallbacks {
   readonly onTabChange: (tab: ReaderSidebarTab) => void;
   readonly onOutlineNavigate: (location: DocumentLocation, label: string) => void;
   readonly onSearchNavigate: (hit: SearchHit, index: number, kind: SearchNavigationKind) => void;
+  readonly searchPath?: () => string | undefined;
   readonly onSearchQuery: (query: string) => void;
 }
 
@@ -57,6 +59,7 @@ export class ReaderSidebar {
   readonly root: HTMLElement;
   readonly previews: PagePreviews | undefined;
   readonly outlinePanel: OutlinePanel | undefined;
+  readonly documentSearch: DocumentSearch | undefined;
   readonly searchPanel: SearchPanel | undefined;
   readonly annotationsPanel: AnnotationsPanel | undefined;
 
@@ -119,15 +122,43 @@ export class ReaderSidebar {
         callbacks.onSearchNavigate(hit, index, kind);
         if (kind === 'direct') this.dismissOverlay();
       },
-      onQuery: callbacks.onSearchQuery,
+      onQuery: (query) => {
+        if (this.documentSearch?.request(query) !== true) callbacks.onSearchQuery(query);
+      },
     };
     if (this.supports('search'))
       this.searchPanel = new SearchPanel(this.panelHost, searchCallbacks, options.pages);
+    this.documentSearch = this.bindDocumentSearch(callbacks);
     this.bindPanels();
     this.bindDismissal(host, options);
     this.activateTab(this.tabs[0]?.id ?? 'outline');
   }
 
+  private bindDocumentSearch(callbacks: ReaderSidebarCallbacks): DocumentSearch | undefined {
+    const button = this.tabButtons.get('search');
+    if (
+      button !== undefined &&
+      this.searchPanel !== undefined &&
+      callbacks.searchPath !== undefined
+    ) {
+      const search = new DocumentSearch(
+        this.searchPanel,
+        callbacks.searchPath,
+        callbacks.onSearchQuery,
+        () => {
+          this.selectTab('search', true);
+        },
+      );
+      this.listeners.registerDomEvent(button, 'contextmenu', (event) => {
+        search.menu(event);
+      });
+      this.listeners.register(() => {
+        search.dispose();
+      });
+      return search;
+    }
+    return undefined;
+  }
   private bindDismissal(host: HTMLElement, options: ReaderSidebarOptions): void {
     if (this.root.hasClass('is-mobile')) {
       const dismiss = host.createDiv({ cls: 'abyss-sidebar-dismiss' });

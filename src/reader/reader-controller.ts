@@ -3676,7 +3676,16 @@ export class ReaderController {
           },
         });
       },
+      searchPath: () =>
+        this.session === session && this.viewport === viewport
+          ? session.descriptor.path
+          : undefined,
       onSearchNavigate: (hit) => {
+        if (shell.sidebar?.documentSearch?.active === true) {
+          if (this.session === session && this.viewport === viewport)
+            this.navigateDocumentHit(hit, shell);
+          return;
+        }
         this.navigateSearchResult(hit);
       },
       onSearchQuery: (query) => {
@@ -3947,6 +3956,19 @@ export class ReaderController {
           cause,
         });
       });
+  }
+
+  private navigateDocumentHit(hit: SearchHit, shell: ReaderShell): void {
+    const pageIndex = hit.pageIndex;
+    if (pageIndex === undefined) return;
+    const id = shell.sidebar?.documentSearch?.annotation(hit.id);
+    if (id === undefined) {
+      this.navigateToLocation({ pageIndex });
+      return;
+    }
+    void this.resolveAnnotationLink({ page: pageIndex + 1, id }).catch(() => {
+      if (this.shell === shell) this.navigateToLocation({ pageIndex });
+    });
   }
 
   private navigateSearchResult(hit: SearchHit): void {
@@ -4738,7 +4760,8 @@ export class ReaderController {
     shell: ReaderShell,
     results: Extract<ViewportEvent, { readonly type: 'search-results' }>['results'],
   ): void {
-    shell.sidebar?.searchPanel?.setResults(results);
+    if (shell.sidebar?.documentSearch?.active !== true)
+      shell.sidebar?.searchPanel?.setResults(results);
   }
 
   private handleThemeChange(
