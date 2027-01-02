@@ -37,8 +37,11 @@ export function annotationVersions(archive: EpubArchive): Map<string, string> {
   }
   return versions;
 }
+export function readPosition(archive: EpubArchive): ReturnType<typeof positionData> | null {
+  return read(archive, metadata, positionData);
+}
 export function readState(archive: EpubArchive): EpubState {
-  const position = read(archive, metadata, positionData);
+  const position = readPosition(archive);
   const set = read(archive, annotations, annotationData);
   return {
     position: position?.value ?? null,

@@ -31,7 +31,7 @@ function loadingTaskAbort(signal: AbortSignal, reject: (reason: Error) => void):
   };
 }
 
-function waitForDocument(
+export function waitForDocument(
   loadingTask: PDFDocumentLoadingTask,
   signal: AbortSignal,
 ): Promise<PDFDocumentProxy> {

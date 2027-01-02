@@ -15,12 +15,13 @@ import {
 } from '../document-core/errors.js';
 import type { ReadingPreferences } from '../document-core/reading.js';
 import { createTextButton } from '../ui/text-button.js';
-import { parseAnnotationHref, type AnnotationHrefReference } from './annotation-transfer.js';
+import { parseAnnotationHref } from './annotation-transfer.js';
 import { ownerWindow } from './owner-dom.js';
 import type {
   AnnotationLoadTestFault,
   AnnotationLoadTestSnapshot,
   AnnotationSaveLifecycleSnapshot,
+  ReaderLink,
 } from './reader-controller.js';
 
 export const DOCUMENT_VIEW_TYPE = 'abyss-document-view';
@@ -48,7 +49,7 @@ export interface ReaderViewController {
   showOutline(): void;
   searchDocument(): void;
   refreshReadingSettings(field?: keyof ReadingPreferences | 'translation'): void;
-  resolveAnnotationLink(reference: AnnotationHrefReference): Promise<boolean>;
+  resolveAnnotationLink(reference: ReaderLink): Promise<boolean>;
   setTranslationActive?(active: boolean): void;
   setReadingMode?(enabled: boolean): void;
   checkpointReadingPosition?(): void;
@@ -188,8 +189,8 @@ export class AbyssDocumentView extends FileView {
   private openedGeneration = -1;
   private lastOpenFailureNoticeKey: string | null = null;
   private pendingAnnotationReference: {
-    reference: AnnotationHrefReference;
-    subpath: string;
+    reference: ReaderLink;
+    subpath?: string;
   } | null = null;
 
   constructor(
@@ -515,10 +516,26 @@ export class AbyssDocumentView extends FileView {
 
   private captureAnnotationReference(state: unknown): void {
     if (typeof state !== 'object' || state === null) return;
-    const subpath = (state as Record<string, unknown>)['subpath'];
+    const { subpath, hybridSearchSnippet, hybridSearchSection } = state as Record<string, unknown>;
+    if (
+      subpath === undefined &&
+      typeof hybridSearchSection === 'number' &&
+      Number.isSafeInteger(hybridSearchSection) &&
+      hybridSearchSection >= 0
+    )
+      this.pendingAnnotationReference = { reference: { hybridSearchSection } };
     if (typeof subpath !== 'string') return;
     const reference = parseAnnotationHref(subpath);
-    this.pendingAnnotationReference = reference === null ? null : { reference, subpath };
+    this.pendingAnnotationReference =
+      reference === null
+        ? null
+        : {
+            reference:
+              typeof hybridSearchSnippet === 'string'
+                ? { ...reference, hybridSearchSnippet }
+                : reference,
+            subpath,
+          };
   }
 
   private async resolvePendingAnnotation(): Promise<void> {
@@ -540,10 +557,14 @@ export class AbyssDocumentView extends FileView {
       new Notice(`Could not open the annotation in ${file.name}. Reopen the link to retry.`);
       return;
     }
-    if (!resolved || !isCurrent()) return;
+    if (resolved && isCurrent()) this.acknowledgeLink(file, pending.subpath);
+  }
+
+  private acknowledgeLink(file: TFile, subpath: string | undefined): void {
+    if (subpath === undefined) return;
     const event = new (ownerWindow(this.contentEl).CustomEvent)(ANNOTATION_LINK_RESOLVED_EVENT, {
       bubbles: true,
-      detail: { path: file.path, subpath: pending.subpath },
+      detail: { path: file.path, subpath },
     });
     this.contentEl.dispatchEvent(event);
   }

@@ -16,6 +16,7 @@ import type { EpubState } from './epub-state.js';
 import type { Fb2Source } from './fb2-source.js';
 import type { MobiSource } from './mobi-source.js';
 import { Navigation } from './navigation.js';
+import { point } from './publication.js';
 import { BookSave, savedLocation } from './save.js';
 import { FoliateViewport } from './viewport.js';
 type Source<A> = { archive: A; token: BaseToken };
@@ -146,6 +147,10 @@ async function createSession<A>(
         fixed || writable ? null : { message: 'This document cannot safely store highlights.' },
     },
     getOutline: async () => nav.outline,
+    sectionLocation: (section) =>
+      book.sections[section] === undefined
+        ? undefined
+        : { coordinateSpace: 'text', section, address: point(book, section) },
     listAnnotations: async (abort, sink) => {
       abort.throwIfAborted();
       sink(marks.list());

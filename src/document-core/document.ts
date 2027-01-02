@@ -234,6 +234,7 @@ export interface ReadingPositionPolicy {
 }
 
 export interface DocumentSession {
+  sectionLocation?(section: number): TextLocation | undefined;
   readonly readingDirection?: 'rtl' | 'ltr';
   readonly liveAnnotations?: boolean;
   readonly readingWarning?: string;
