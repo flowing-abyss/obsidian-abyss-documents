@@ -432,7 +432,7 @@ describe('AbyssDocumentsPlugin', () => {
     await plugin.onload();
 
     expect(registerExtensions).toHaveBeenCalledWith(['epub'], DOCUMENT_VIEW_TYPE);
-    for (const ext of ['fb2', 'mobi', 'prc', 'azw3', 'cbz', 'cbr', 'html', 'htm', 'txt'])
+    for (const ext of ['fb2', 'mobi', 'prc', 'azw3', 'cbz', 'cbr', 'html', 'htm', 'txt', 'docx'])
       expect(registerExtensions).toHaveBeenCalledWith([ext], DOCUMENT_VIEW_TYPE);
     const registration = registerView.mock.calls.find(([type]) => type === DOCUMENT_VIEW_TYPE);
     expect(registration).toBeDefined();
@@ -2769,4 +2769,65 @@ describe('TXT reader in a vault', () => {
       r.plugin.unload();
     },
   );
+});
+
+it('opens DOCX without Hybrid Search, reveals the second passage, and cannot edit or save it', async () => {
+  const path = 'Stories/Stars.docx';
+  const app = App.createConfigured__({ files: { [path]: '' } });
+  const file = pdfFile(app, path);
+  const plugin = new AbyssDocumentsPlugin(app.asOriginalType__(), manifest);
+  const registered = vi.spyOn(plugin, 'registerView');
+  vi.spyOn(plugin, 'loadData').mockResolvedValue(null);
+  const vault = plugin.app.vault;
+  const { zipSync, strToU8 } = await import('fflate');
+  const bytes = Uint8Array.from(
+    zipSync({
+      'word/document.xml': strToU8(
+        '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>night</w:t></w:r></w:p><w:p><w:r><w:t>🧭 again night!</w:t></w:r></w:p></w:body></w:document>',
+      ),
+    }),
+  );
+  file.stat.size = bytes.byteLength;
+  vi.spyOn(vault, 'readBinary').mockResolvedValue(bytes.buffer);
+  const write = vi.spyOn(vault, 'modifyBinary');
+  const create = vi.spyOn(vault, 'createBinary');
+  plugin.load();
+  const make = registered.mock.calls.find(([id]) => id === DOCUMENT_VIEW_TYPE)?.[1];
+  const view = make?.(WorkspaceLeaf.create2__(app).asOriginalType3__());
+  if (!(view instanceof AbyssDocumentView)) throw new Error('View unavailable');
+  view.load();
+  try {
+    await view.setState({ file: path }, { history: false });
+    expect(view.supportsTab('search')).toBe(false);
+    const surface = view.contentEl.querySelector<HTMLElement>('.cm-content');
+    const cm = surface === null ? null : EditorView.findFromDOM(surface);
+    if (cm == null) throw new Error('Missing DOCX text');
+    expect(cm.state.readOnly).toBe(true);
+    cm.dispatch({ changes: { from: 0, insert: 'accidental edit' } });
+    expect(cm.state.doc.toString()).toBe('night\n🧭 again night!');
+    view.setEphemeralState({
+      hybridSearchPath: path,
+      hybridSearchPassage: {
+        section: 0,
+        source: 'body',
+        heading: '',
+        version: '1',
+        start: 0,
+        end: 5,
+        exact: 'night',
+        prefix: '🧭 again ',
+        suffix: '!',
+        kind: 'literal',
+      },
+    });
+    expect(surface?.querySelector('.cm-line:last-child .abyss-txt-current')?.textContent).toBe(
+      'night',
+    );
+    await view.onUnloadFile(file);
+    expect(write).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  } finally {
+    view.unload();
+    plugin.unload();
+  }
 });

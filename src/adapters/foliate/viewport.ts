@@ -627,7 +627,9 @@ export class FoliateViewport implements DocumentViewport {
       win.CSS.highlights.set('book-search', new win.Highlight(...this.nav.ranges(doc, index)));
   }
   selectSearchHit(hit: SearchHit, query: string): Promise<void> {
-    return this.enqueue((renderer) => renderer.goTo(this.nav.match(hit, query)));
+    return this.enqueue((renderer) =>
+      renderer.goTo(this.nav.match(hit, query, this.frame?.ownerDocument.defaultView)),
+    );
   }
   focus(): void {
     this.frame?.focus();

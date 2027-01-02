@@ -625,7 +625,7 @@ export class HtmlViewport implements DocumentViewport {
       });
   }
   async selectSearchHit(hit: SearchHit, query: string): Promise<void> {
-    this.jump(this.nav.match(hit, query));
+    this.jump(this.nav.match(hit, query, this.surface?.frame.ownerDocument.defaultView));
   }
 
   indicateLocation(location: DocumentLocation): void {

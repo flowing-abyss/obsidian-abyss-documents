@@ -795,3 +795,64 @@ describe('optional document search', () => {
     }
   });
 });
+
+it('offers the same menu on the single search control in a plain text reader', async () => {
+  const host = document.body.createDiv();
+  const base = callbacks();
+  const shell = new ReaderShell(host, (intent) => {
+    if (intent.type === 'open-sidebar')
+      shell.openSidebar('search', { ...base, searchPath: () => 'Blue.txt' });
+  });
+  shell.configureSurface({ ...shell.features, tabs: ['search'], pages: false }, undefined);
+  const choices = captureMenuItems();
+  vi.spyOn(Menu.prototype, 'showAtMouseEvent').mockReturnThis();
+  const context = () =>
+    shell.toolbar.sidebarButton.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true }),
+    );
+  expect(context()).toBe(true);
+  expect(shell.sidebar).toBeNull();
+  const lifetime = new AbortController();
+  const search = vi.fn().mockResolvedValue([
+    {
+      page: 1,
+      snippet: 'blue',
+      passage: {
+        section: 0,
+        source: 'body',
+        heading: '',
+        version: '1',
+        start: 0,
+        end: 4,
+        exact: 'blue',
+        prefix: '',
+        suffix: '',
+        kind: 'literal',
+      },
+    },
+  ]);
+  host.addEventListener('hybrid-search:document-v1', (event) => {
+    (event as CustomEvent<(v: unknown) => void>).detail({
+      supportsBooks: true,
+      signal: lifetime.signal,
+      search,
+    });
+  });
+  expect(context()).toBe(false);
+  expect(choices.map((i) => i.title)).toEqual(['Default', 'Hybrid', 'Semantic', 'Fulltext']);
+  choices[3]?.click();
+  const panel = shell.sidebar?.searchPanel;
+  if (panel === undefined) throw new Error('Missing single search panel');
+  panel.restoreQuery('blue');
+  await vi.waitFor(() => {
+    expect(search).toHaveBeenCalledWith('Blue.txt', 'blue', 'fulltext');
+  });
+  expect(panel.root.textContent).toContain('Section 1');
+  expect(
+    panel.input.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
+  ).toBe(true);
+  lifetime.abort();
+  expect(base.onSearchQuery).toHaveBeenLastCalledWith('blue');
+  shell.destroy();
+  host.remove();
+});

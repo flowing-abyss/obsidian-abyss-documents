@@ -186,6 +186,19 @@ async function navigation(
   return { toc, targets };
 }
 
+// Foliate retries malformed KF8 XHTML as HTML only in loadSection. The text
+// projection needs the same fallback without loading any publisher resources.
+function chapterParser(parser: DOMParser): DOMParser {
+  return {
+    parseFromString(source, type) {
+      const doc = parser.parseFromString(source, type);
+      if (doc.querySelector('parsererror') !== null)
+        return parser.parseFromString(source, 'text/html');
+      return doc;
+    },
+  };
+}
+
 export async function openMobi(source: MobiSource): Promise<FoliateBook> {
   // Foliate uses unzlib only for FONT records. Never inflate a publisher font via an image link.
   const parser = new MOBI({ unzlib: () => new Uint8Array() });
@@ -195,6 +208,7 @@ export async function openMobi(source: MobiSource): Promise<FoliateBook> {
     if (book.rendition?.layout === 'pre-paginated')
       throw new Error('Fixed-layout MOBI is unsupported.');
     const kf8 = parser.headers.mobi.version >= 8;
+    if (kf8) book.parser = chapterParser(book.parser);
     const { chapters, dir } = await chaptersOf(book, projection, kf8);
     const { toc, targets } = await navigation(book, chapters, projection, kf8);
     const sections = chapters.map(section);

@@ -5,6 +5,7 @@ import type {
   TextSelection,
 } from './annotation-interaction.js';
 import type { AnnotationGeometry, AnnotationSink, DocumentAnnotation } from './annotations.js';
+import type { Passage } from './passage.js';
 import type { ReaderLayout, ReaderScale, ReadingAppearance } from './reading.js';
 
 export type DocumentCapability =
@@ -95,6 +96,7 @@ export interface PreviewMatchRange {
 }
 
 export interface SearchHit {
+  readonly passage?: Passage;
   readonly id: string;
   readonly pageIndex?: number;
   readonly chapter?: string;

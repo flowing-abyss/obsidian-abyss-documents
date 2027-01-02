@@ -136,11 +136,7 @@ export class ReaderSidebar {
 
   private bindDocumentSearch(callbacks: ReaderSidebarCallbacks): DocumentSearch | undefined {
     const button = this.tabButtons.get('search');
-    if (
-      button !== undefined &&
-      this.searchPanel !== undefined &&
-      callbacks.searchPath !== undefined
-    ) {
+    if (this.searchPanel !== undefined && callbacks.searchPath !== undefined) {
       const search = new DocumentSearch(
         this.searchPanel,
         callbacks.searchPath,
@@ -149,9 +145,10 @@ export class ReaderSidebar {
           this.selectTab('search', true);
         },
       );
-      this.listeners.registerDomEvent(button, 'contextmenu', (event) => {
-        search.menu(event);
-      });
+      if (button !== undefined)
+        this.listeners.registerDomEvent(button, 'contextmenu', (event) => {
+          search.menu(event);
+        });
       this.listeners.register(() => {
         search.dispose();
       });

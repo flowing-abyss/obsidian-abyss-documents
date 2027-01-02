@@ -1,3 +1,4 @@
+import { hiddenBookContent } from './book.js';
 import type { MobiSource } from './mobi-source.js';
 
 const xhtml = 'http://www.w3.org/1999/xhtml';
@@ -122,6 +123,7 @@ export class MobiProjection {
     const el = doc.createElementNS(xhtml, tags.has(name) ? name : 'span');
     if (name === 'img' && !images.add(el, resource(child), this.source)) return null;
     if (name === 'a') this.link(child, el);
+    if (child.matches(hiddenBookContent)) el.setAttribute('hidden', '');
     // KF8 fragment selectors can use any of id, name and aid.
     for (const attr of ['id', 'name', 'aid', 'dir', 'lang', 'alt', 'colspan', 'rowspan', 'align']) {
       const value = child.getAttribute(attr);

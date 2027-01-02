@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { SearchResultSet } from '../../document-core/document.js';
 import { EpubArchive } from './epub-archive.js';
 import { sampleBook } from './fixture.test-support.js';
@@ -236,4 +236,91 @@ it('reuses unchanged source text and assigns hits to headings in reading order',
   ]);
   expect(walks).not.toHaveBeenCalled();
   book.destroy();
+});
+
+it('targets the repeated quote by source and context in a newly mounted document', async () => {
+  const book = await openPublication(
+    new EpubArchive(
+      sampleBook('again night', 'reflowable', '<p>night</p><p>🧭 again <em>ni</em>ght!</p>'),
+    ),
+  );
+  const nav = new Navigation(book);
+  const passage = {
+    section: 0,
+    source: 'b.xhtml',
+    exact: 'night',
+    prefix: '🧭 again ',
+    suffix: '!',
+    start: 0,
+    end: 5,
+    kind: 'literal',
+    version: '1',
+    heading: 'Night',
+  } as const;
+  const hit = { id: 'doc', matchIndex: 1, preview: 'night', previewMatches: [], passage };
+  const target = nav.match(hit, '');
+  expect(target.index).toBe(1);
+  const doc = await book.sections[1]?.createDocument();
+  if (doc === undefined || typeof target.anchor !== 'function') throw new Error('Missing target');
+  const range = target.anchor(doc) as Range;
+  expect(range.toString()).toBe('night');
+  expect(range.startContainer.parentElement?.localName).toBe('em');
+  expect(nav.ranges(doc, 1)[0]?.toString()).toBe('night');
+  expect(() => nav.match({ ...hit, passage: { ...passage, source: 'missing' } }, '')).toThrow();
+  const stale = nav.match({ ...hit, passage: { ...passage, exact: 'absent' } }, '');
+  if (typeof stale.anchor !== 'function') throw new Error('Missing anchor');
+  expect(() => (stale.anchor as (doc: Document) => unknown)(doc)).toThrow();
+  book.destroy();
+});
+
+it('keeps native search usable after a transient external result', async () => {
+  const book = await openPublication(new EpubArchive(sampleBook('again night')));
+  const nav = new Navigation(book);
+  const publish = vi.fn<(results: SearchResultSet) => void>();
+  await nav.search('again', publish);
+  const native = publish.mock.lastCall?.[0].hits[0];
+  const doc = await book.sections[0]?.createDocument();
+  if (native === undefined || doc === undefined) throw new Error('Missing native result');
+  const passage = {
+    section: 0,
+    source: 'a.xhtml',
+    exact: 'night',
+    prefix: 'again ',
+    suffix: '',
+    start: 6,
+    end: 11,
+    kind: 'literal',
+    version: '1',
+    heading: 'Night',
+  } as const;
+  vi.useFakeTimers();
+  const frame = document.body.createEl('iframe');
+  onTestFinished(() => {
+    frame.remove();
+    book.destroy();
+    vi.useRealTimers();
+  });
+  const mounted = frame.contentDocument;
+  if (mounted === null || mounted.defaultView === null) throw new Error('Missing content document');
+  mounted.body.textContent = doc.body.textContent;
+  const highlights = new Map<string, Set<Range>>();
+  Object.assign(mounted.defaultView, {
+    CSS: { highlights },
+    Highlight: class extends Set<Range> {
+      constructor(...ranges: Range[]) {
+        super(ranges);
+      }
+    },
+  });
+  const selected = (): string[] => Array.from(highlights.get('book-search') ?? [], String);
+  const target = nav.match({ ...native, passage }, '', window);
+  if (typeof target.anchor !== 'function') throw new Error('Missing target');
+  const range = target.anchor(mounted) as Range;
+  expect(range.toString()).toBe('night');
+  expect(selected()).toEqual(['night']);
+  vi.advanceTimersByTime(5000);
+  expect(selected()).toEqual(['again']);
+  expect(nav.match(native, 'again').index).toBe(0);
+  nav.cancel();
+  expect(target.anchor(mounted)).toBeNull();
 });

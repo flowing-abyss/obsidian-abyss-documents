@@ -14,6 +14,7 @@ type Batch = { hits: typeof rows; complete: boolean };
 
 function runSearch(
   searchPage?: (path: string, query: string, mode: string, offset: number) => Promise<Batch>,
+  supportsBooks = false,
 ) {
   vi.useFakeTimers();
   const search = vi.fn().mockResolvedValue(rows.slice(0, 20));
@@ -36,6 +37,7 @@ function runSearch(
   panel.root.addEventListener('hybrid-search:document-v1', (event) => {
     (event as CustomEvent<(value: unknown) => void>).detail({
       signal: new AbortController().signal,
+      supportsBooks,
       search,
       searchPage,
     });
@@ -132,4 +134,65 @@ it('stops if an older service repeats the same batch for every offset', async ()
   await vi.advanceTimersByTimeAsync(170);
   expect(count()).toBe('20+ results');
   expect(page).toHaveBeenCalledTimes(2);
+});
+
+it('aborts enhanced requests as soon as the user changes the query', async () => {
+  const page = vi.fn().mockResolvedValue({ hits: rows, complete: true });
+  const { panel } = runSearch(page, true);
+  await vi.advanceTimersByTimeAsync(170);
+  const signal = page.mock.calls[0]?.[4] as AbortSignal;
+  expect(signal.aborted).toBe(false);
+  panel.restoreQuery('updated');
+  expect(signal.aborted).toBe(true);
+});
+
+it('visits both literal occurrences on the last page and ignores an earlier request for the same query', async () => {
+  const occurrences = Array.from({ length: 50 }, (_, index) => {
+    const section = Math.floor(index / 2);
+    const start = index % 2 === 0 ? 0 : 50;
+    return {
+      page: section + 1,
+      snippet: query,
+      passage: {
+        source: String(section + 1),
+        section,
+        heading: '',
+        prefix: '',
+        exact: query,
+        suffix: '',
+        start,
+        end: start + query.length,
+        kind: 'literal',
+        version: 'v2',
+      },
+    };
+  });
+  let finish = () => {};
+  const first = new Promise<Batch>((resolve) => {
+    finish = () => {
+      resolve({ hits: rows, complete: true });
+    };
+  });
+  const page = vi.fn(async (_path: string, _query: string, _mode: string, offset: number) => ({
+    hits: occurrences.slice(offset, offset + 20),
+    complete: offset + 20 >= occurrences.length,
+  }));
+  const lookup = vi.fn().mockReturnValueOnce(first).mockImplementation(page);
+  const { count, panel, navigate } = runSearch(lookup, true);
+  await vi.advanceTimersByTimeAsync(170);
+  panel.restoreQuery(query.slice(0, -1));
+  panel.restoreQuery(query);
+  await vi.advanceTimersByTimeAsync(170);
+  finish();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(page.mock.calls.map((call) => call[3])).toEqual([0, 20, 40]);
+  expect(count()).toBe('50 results');
+  for (const index of [49, 48]) {
+    panel.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true }));
+    expect(navigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ pageIndex: 24, passage: occurrences[index]?.passage }),
+      index,
+      'previous',
+    );
+  }
 });

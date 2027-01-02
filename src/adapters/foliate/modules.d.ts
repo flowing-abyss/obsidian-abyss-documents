@@ -91,6 +91,7 @@ declare module 'foliate-js/fixed-layout.js' {
 declare module 'foliate-js/mobi.js' {
   import type { BookHeading, BookTarget } from 'foliate-js/epub.js';
   export interface MobiPublication {
+    parser: DOMParser;
     sections: Array<{ size: number; createDocument(): Promise<Document> } | { linear: 'no' }>;
     dir?: string;
     rendition?: { layout: string };

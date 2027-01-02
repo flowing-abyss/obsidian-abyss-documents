@@ -20,6 +20,7 @@ import type {
   AnnotationCardAction,
   ResolvedAnnotationPanelActivation,
 } from './annotations-panel.js';
+import { documentSearchProvider } from './document-search.js';
 import type { AnnotationSuggestionProvider } from './link-suggestions.js';
 import { PageTurns } from './page-turns.js';
 import { type ReaderFeatures } from './reader-features.js';
@@ -102,6 +103,7 @@ export class ReaderShell implements AnnotationInteractionHost {
       },
     });
     this.toolbar = new ReaderToolbar(toolbarHost, onIntent);
+    this.bindSingleSearchMenu();
 
     this.body = this.root.createDiv({ cls: 'abyss-reader-body' });
     this.documentHost = this.body.createDiv({ attr: { 'data-region': 'document' } });
@@ -146,6 +148,22 @@ export class ReaderShell implements AnnotationInteractionHost {
     this.cleanups.push(() => {
       this.root.removeEventListener('keydown', onKeyDown, true);
       this.root.removeEventListener('keydown', onEscape);
+    });
+  }
+
+  private bindSingleSearchMenu(): void {
+    const button = this.toolbar.sidebarButton;
+    const show = (event: MouseEvent): void => {
+      const { tabs } = this.features;
+      if (tabs.length !== 1 || tabs[0] !== 'search') return;
+      const provider = documentSearchProvider(this.root);
+      if (provider === undefined) return;
+      this.intentHandler({ type: 'open-sidebar', tab: 'search' });
+      this.sidebar?.documentSearch?.menu(event, provider);
+    };
+    button.addEventListener('contextmenu', show);
+    this.cleanups.push(() => {
+      button.removeEventListener('contextmenu', show);
     });
   }
 

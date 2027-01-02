@@ -5,6 +5,7 @@ import type {
   SearchHit,
   SearchResultSet,
 } from '../../document-core/document.js';
+import { findPassage } from '../../document-core/passage.js';
 import { createSearchPreview } from '../../document-core/search-preview.js';
 
 const paint = StateEffect.define<DecorationSet>();
@@ -24,6 +25,7 @@ export class TxtSearch {
   private query = '';
   private ranges: PreviewMatchRange[] = [];
   private timer: number | undefined;
+  private cue: number | undefined;
   private visible = true;
   private stale = false;
 
@@ -34,6 +36,7 @@ export class TxtSearch {
 
   cancel(): void {
     this.editor.dom.win.clearTimeout(this.timer);
+    this.editor.dom.win.clearTimeout(this.cue);
     this.ranges = [];
   }
 
@@ -95,6 +98,27 @@ export class TxtSearch {
   }
 
   select(hit: SearchHit, query: string): void {
+    this.editor.dom.win.clearTimeout(this.cue);
+    if (hit.passage !== undefined) {
+      const match =
+        hit.passage.source === 'body'
+          ? findPassage(this.editor.state.sliceDoc(), hit.passage)
+          : undefined;
+      if (match === undefined) {
+        this.editor.dispatch({ effects: this.marks(-1) });
+        throw new Error('The selected passage could not be located.');
+      }
+      this.editor.dispatch({
+        effects: [
+          paint.of(Decoration.set([current.range(match.start, match.end)])),
+          EditorView.scrollIntoView(match.start, { y: 'center' }),
+        ],
+      });
+      this.cue = this.editor.dom.win.setTimeout(() => {
+        this.editor.dispatch({ effects: this.marks(-1) });
+      }, 5000);
+      return;
+    }
     const range = this.ranges[hit.matchIndex];
     if (range === undefined || query !== this.query || String(range.start) !== hit.id) return;
     this.editor.dispatch({

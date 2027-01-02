@@ -3,6 +3,9 @@ import type { EpubMark } from './epub-state.js';
 
 export type { FoliateBook };
 
+export const hiddenBookContent =
+  '[hidden],[aria-hidden=true],style,script,svg,template,[style*="display:none" i],[style*="display: none" i],[style*="visibility:hidden" i],[style*="visibility: hidden" i]';
+
 // The source and XML DOM use UTF-16. Selectors count Unicode scalars.
 // Keep allocation bounded even for books that use one very long section.
 export function matchesSource(text: string, mark: EpubMark): boolean {
